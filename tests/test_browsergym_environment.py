@@ -16,7 +16,7 @@ from multivac_rsi.adapters import EnvironmentAdapterBridge
 from multivac_rsi.environment_runtime import (EnvironmentRuntimeError,
                                          default_environment_registry,
                                          environment_adapter_from_config)
-from multivac_rsi.environments.browsergym import (DRIVER_SHA256, DRIVER_TEMPLATE, PROTOCOL,
+from multivac_rsi_evals_frameworks.browsergym import (DRIVER_SHA256, DRIVER_TEMPLATE, PROTOCOL,
                                              BrowsergymEnvironmentAdapter,
                                              BrowsergymEnvironmentError,
                                              BrowsergymProtocolError)

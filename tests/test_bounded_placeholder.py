@@ -25,7 +25,7 @@ from multivac_rsi_runtime_rjob.rjob_rlaunch import RjobRlaunchBackend
 from multivac_rsi.compute.lease import ExecResult, LeaseSpec, LeaseState, Role
 from multivac_rsi.compute.placeholder import LIFETIME_MARGIN_S, PlaceholderBound
 from multivac_rsi.host import Host
-from multivac_rsi.sandboxes.brainbox import environment_spec
+from multivac_rsi_evals_harbor.sandboxes.brainbox import environment_spec
 from multivac_rsi.site_profile import OPTIONAL_SITE_FIELDS, backend_site_options
 
 ROOT = Path(__file__).resolve().parents[1]

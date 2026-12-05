@@ -62,7 +62,7 @@ import shutil
 from pathlib import Path, PurePosixPath
 
 # The sampling keys a harness may set are exactly what the proxy fixes.
-from multivac_rsi.harbor_runtime.token_sampling_proxy import FIXED_KEYS as SAMPLING_KEYS
+from multivac_rsi_evals_harbor.harbor_runtime.token_sampling_proxy import FIXED_KEYS as SAMPLING_KEYS
 from multivac_rsi_evals_harbor.harbor_weights import HarborWeightsScorer
 
 NAME = "harbor_harness"

@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 
 import pytest
 
-from multivac_rsi.runtime_adapters.minicpm5_tools import (
+from multivac_rsi_evals_harness_support.tool_parsers.minicpm5_tools import (
     Incomplete, Malformed, ParsedCall, StreamScanner, convert_value, parse_call, split_complete, typed_arguments,
 )
 
@@ -164,8 +164,8 @@ def glue(monkeypatch):
     }
     for name, module in modules.items():
         monkeypatch.setitem(sys.modules, name, module)
-    monkeypatch.delitem(sys.modules, "multivac_rsi.runtime_adapters.minicpm5_tool_parser", raising=False)
-    module = importlib.import_module("multivac_rsi.runtime_adapters.minicpm5_tool_parser")
+    monkeypatch.delitem(sys.modules, "multivac_rsi_evals_harness_support.tool_parsers.minicpm5_tool_parser", raising=False)
+    module = importlib.import_module("multivac_rsi_evals_harness_support.tool_parsers.minicpm5_tool_parser")
     assert ToolParserManager.registered["minicpm5"] is module.MiniCPM5ToolParser
     return module.MiniCPM5ToolParser
 

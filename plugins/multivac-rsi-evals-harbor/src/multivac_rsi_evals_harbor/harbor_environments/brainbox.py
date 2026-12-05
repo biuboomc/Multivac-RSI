@@ -59,7 +59,7 @@ from harbor.environments.base import ExecResult
 from harbor.environments.capabilities import EnvironmentCapabilities
 from harbor.environments.opensandbox import OpenSandboxEnvironment
 
-from multivac_rsi.sandboxes.brainbox import (BrainboxClient, environment_spec, resolve_credential, safe_name,
+from multivac_rsi_evals_harbor.sandboxes.brainbox import (BrainboxClient, environment_spec, resolve_credential, safe_name,
                                         sdk_domain)
 
 NETWORK_MODES = ("task", "none")

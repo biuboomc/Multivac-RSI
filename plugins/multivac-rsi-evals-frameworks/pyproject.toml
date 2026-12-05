@@ -43,5 +43,8 @@ swebench = "multivac_rsi_evals_frameworks.registrations:swebench"
 tau_bench = "multivac_rsi_evals_frameworks.registrations:tau_bench"
 vlmevalkit = "multivac_rsi_evals_frameworks.registrations:vlmevalkit"
 
+[project.entry-points."multivac_rsi.environments"]
+browsergym = "multivac_rsi_evals_frameworks.browsergym:registration"
+
 [tool.setuptools.packages.find]
 where = ["src"]

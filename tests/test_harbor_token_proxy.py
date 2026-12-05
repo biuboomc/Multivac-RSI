@@ -2,7 +2,7 @@
 import hashlib,json,threading,urllib.request
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import pytest
-from multivac_rsi.harbor_runtime.token_sampling_proxy import TokenSampler,load_codec,make_handler
+from multivac_rsi_evals_harbor.harbor_runtime.token_sampling_proxy import TokenSampler,load_codec,make_handler
 
 CODEC='''import json
 def normalize_messages_for_qwen(messages):return [dict(m) for m in messages]
@@ -215,7 +215,7 @@ def test_every_request_is_logged_with_what_its_cut_did(upstream,codec,tmp_path):
 def test_an_empty_key_on_stdin_refuses_to_start(tmp_path,monkeypatch):
     """Asked for a key and given none, the proxy must not serve the cluster openly."""
     import io
-    from multivac_rsi.harbor_runtime import token_sampling_proxy as tsp
+    from multivac_rsi_evals_harbor.harbor_runtime import token_sampling_proxy as tsp
     config=tmp_path/"proxy.json"
     config.write_text(json.dumps({"tokenizer":"/nonexistent","codec":"/nonexistent","codec_sha256":"0"*64,
                                   "upstream":"http://127.0.0.1:1/v1","served_model":"candidate","fixed":FIXED,

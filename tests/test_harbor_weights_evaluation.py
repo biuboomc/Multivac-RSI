@@ -164,13 +164,14 @@ def test_the_job_runner_reaches_a_lease_placed_proxy_directly():
 def test_staged_runtime_imports_without_the_platform_package(tmp_path):
     root=stage_runtime(tmp_path/"rt")
     assert (root/"multivac_rsi/__init__.py").read_text()==""
-    code="import multivac_rsi.harbor_runtime.token_sampling_proxy,multivac_rsi.sandboxes.brainbox,multivac_rsi.harbor_environments as e;print(e.available())"
+    assert (root/"multivac_rsi_evals_harbor/__init__.py").read_text()==""
+    code="import multivac_rsi_evals_harbor.harbor_runtime.token_sampling_proxy,multivac_rsi_evals_harbor.sandboxes.brainbox,multivac_rsi_evals_harbor.harbor_environments as e;print(e.available())"
     result=subprocess.run([sys.executable,"-c",code],env={**os.environ,"PYTHONPATH":str(root)},cwd=tmp_path,
                           capture_output=True,text=True)
     assert result.returncode==0 and "brainbox" in result.stdout
     # v02gpu-c2-aime26-20261115a: every trial died on the keep-alive import that a template
     # without an entrypoint makes lazily, so build one the way the Harbor environment does.
-    code=("from multivac_rsi.sandboxes.brainbox import environment_spec\n"
+    code=("from multivac_rsi_evals_harbor.sandboxes.brainbox import environment_spec\n"
           "spec=environment_spec('img@sha256:'+'0'*64,cpu='1',memory='2Gi',lifecycle_minutes=120)\n"
           "print(spec['entrypoint'])")
     result=subprocess.run([sys.executable,"-c",code],env={**os.environ,"PYTHONPATH":str(root)},cwd=tmp_path,
@@ -232,6 +233,7 @@ def test_configured_placement_runs_the_proxy_on_the_serving_worker(tmp_path):
     assert api_base=="http://10.0.0.2:8123/v1" and healthy==["http://10.0.0.2:8123"]
     # The proxy runs the staged platform runtime and the pinned codec, from the lease.
     assert puts["/job/proxy/multivac_rsi"].name=="multivac_rsi"
+    assert puts["/job/proxy/multivac_rsi_evals_harbor"].name=="multivac_rsi_evals_harbor"
     assert puts["/job/proxy/codec.py"].read_text()=="# codec\n"
     config=json.loads((tmp_path/"proxy.json").read_text())
     # The proxy's own address is the worker's, reachable from the Host; its
@@ -241,7 +243,7 @@ def test_configured_placement_runs_the_proxy_on_the_serving_worker(tmp_path):
     assert config["bind"]=="0.0.0.0" and config["port"]==8123
     assert config["max_prompt"]==61439 and config["fixed"]=={"max_tokens":4096}
     shell=execs[-1][0][-1]
-    assert "/opt/vllm/bin/python" in shell and "PYTHONPATH=/job/proxy" in shell and shell.endswith("proxy.pid")
+    assert "/opt/vllm/bin/python" in shell and "PYTHONPATH=/job/proxy" in shell and "multivac_rsi_evals_harbor.harbor_runtime.token_sampling_proxy" in shell and shell.endswith("proxy.pid")
     # The worker's proxy listens to the cluster, so it asks every completion for
     # a key. The key reaches it on stdin: never in the argv, never in the
     # configuration that is written to the lease and kept as evidence.

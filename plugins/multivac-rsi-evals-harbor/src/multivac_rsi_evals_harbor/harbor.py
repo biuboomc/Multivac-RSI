@@ -28,7 +28,7 @@ RETRY_FIELDS = ("max_retries", "include_exceptions", "min_wait_sec", "max_wait_s
 
 
 def retry_policy(retry):
-    from multivac_rsi.harbor_runtime.job_runner import SCORED_EXCEPTIONS
+    from multivac_rsi_evals_harbor.harbor_runtime.job_runner import SCORED_EXCEPTIONS
     if (not isinstance(retry, dict) or set(retry) - set(RETRY_FIELDS)
             or not {"max_retries", "include_exceptions"} <= set(retry)):
         raise ValueError(f"retry takes max_retries, include_exceptions and optional waits: {RETRY_FIELDS}")
@@ -60,7 +60,7 @@ class HarborWeightsEvaluation:
     compared with a number measured on other problems. Declaring more than one dataset also means a
     run node's measured baseline cannot be adopted, because such a baseline belongs to one split;
     ``agent``: Harbor ``{"name"|"import_path", "model_name", "kwargs"}``;
-    ``environment``: ``{"type"|"import_path", "kwargs"}`` (see ``multivac_rsi.harbor_environments``);
+    ``environment``: ``{"type"|"import_path", "kwargs"}`` (see ``multivac_rsi_evals_harbor.harbor_environments``);
     ``proxy``: ``{"codec", "codec_sha256", "fixed", "max_context", "max_prompt", "timeout_s"?, "extra_body"?}``;
     ``serve``: ``{"image", "python"?, "gpu"?, "cpu"?, "mem_gb"?, "port"?, "server_args"?, "environment"?,
     "ready_timeout_s"?, "triton_cache_manager"? ("native" | "same_directory"), "input_modalities"?}``.
@@ -208,7 +208,7 @@ class HarborWeightsEvaluation:
     def prepare(self, context):
         from multivac_rsi.agent_cpu import assert_image_digest_pinned
         from multivac_rsi_evals_harbor.harbor_evaluation import evaluator_fingerprint
-        from multivac_rsi.harbor_runtime.token_sampling_proxy import FIXED_KEYS
+        from multivac_rsi_evals_harbor.harbor_runtime.token_sampling_proxy import FIXED_KEYS
         package = context.package
         self.serve["image"] = assert_image_digest_pinned(self.serve["image"])
         from multivac_rsi_evals_harbor.harbor_weights import read_credentials

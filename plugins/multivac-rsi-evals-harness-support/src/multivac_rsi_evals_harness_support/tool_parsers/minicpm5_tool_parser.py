@@ -24,10 +24,17 @@ from vllm.entrypoints.openai.engine.protocol import (
 )
 from vllm.tool_parsers.abstract_tool_parser import ToolParser, ToolParserManager
 
-# vLLM imports a plugin file by path, so its sibling grammar module may not be
-# importable as part of the multivac_rsi package in the serving environment.
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from minicpm5_tools import StreamScanner, split_complete, typed_arguments  # noqa: E402
+try:
+    from multivac_rsi_evals_harness_support.tool_parsers.minicpm5_tools import (
+        StreamScanner,
+        split_complete,
+        typed_arguments,
+    )
+except ImportError:
+    # vLLM imports a plugin file by path, so its sibling grammar module may not be
+    # importable on PYTHONPATH in a standalone serving environment.
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from minicpm5_tools import StreamScanner, split_complete, typed_arguments  # noqa: E402
 
 
 @ToolParserManager.register_module("minicpm5")

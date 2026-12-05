@@ -28,18 +28,25 @@ from multivac_rsi.generation import PLATFORM_MOUNT_ROOT
 from multivac_rsi.plugin_trees import package_dir
 from multivac_rsi.serve import wait_serve_healthy
 
-# Platform modules the Harbor interpreter runs; staged alone so the Harbor
-# environment never imports the platform package's own dependencies.
-RUNTIME_SOURCES = ("harbor_runtime/__init__.py", "harbor_runtime/job_runner.py",
-                   "harbor_runtime/token_sampling_proxy.py", "harbor_environments/__init__.py",
-                   "harbor_environments/brainbox.py", "sandboxes/__init__.py", "sandboxes/brainbox.py",
-                   "compute/placeholder.py")
+# Platform and Harbor runtime modules the Harbor interpreter runs; staged alone so the
+# Harbor environment never imports the platform package's own dependencies.
+PLATFORM_RUNTIME_SOURCES = ("compute/placeholder.py",)
+HARBOR_RUNTIME_SOURCES = (
+    "harbor_runtime/__init__.py",
+    "harbor_runtime/job_runner.py",
+    "harbor_runtime/token_sampling_proxy.py",
+    "harbor_environments/__init__.py",
+    "harbor_environments/brainbox.py",
+    "sandboxes/__init__.py",
+    "sandboxes/brainbox.py",
+)
+RUNTIME_SOURCES = HARBOR_RUNTIME_SOURCES + PLATFORM_RUNTIME_SOURCES
 # Staged with an empty __init__.py: the real one imports the whole compute stack, and the staged
 # module (the finite keep-alive of a Brainbox sandbox) needs only the standard library.
 RUNTIME_EMPTY_PACKAGES = ("compute",)
-#: The platform package the staged modules above come from: they are platform
-#: runtime this plugin ships to its own Harbor interpreter, not plugin code.
+#: The platform and Harbor plugin packages the staged modules above come from.
 PLATFORM = package_dir("multivac_rsi")
+HARBOR_PACKAGE = package_dir("multivac_rsi_evals_harbor")
 TRITON_COMPAT = PLATFORM / "runtime_compat" / "triton_cache.py"
 TRITON_CACHE_MANAGERS = ("native", "same_directory")
 PROXY_PLACEMENTS = ("control_host", "serving_lease")
@@ -339,8 +346,15 @@ def is_adapter_candidate(path):
 
 
 def runtime_manifest():
-    root = PLATFORM
-    return {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in RUNTIME_SOURCES}
+    manifest = {
+        name: hashlib.sha256((HARBOR_PACKAGE / name).read_bytes()).hexdigest()
+        for name in HARBOR_RUNTIME_SOURCES
+    }
+    manifest.update({
+        name: hashlib.sha256((PLATFORM / name).read_bytes()).hexdigest()
+        for name in PLATFORM_RUNTIME_SOURCES
+    })
+    return manifest
 
 
 def proxy_prompts(log):
@@ -391,17 +405,23 @@ def proxy_prompts(log):
 
 
 def stage_runtime(directory):
-    root = PLATFORM
-    package = Path(directory) / "multivac_rsi"
-    package.mkdir(parents=True, exist_ok=True)
-    (package / "__init__.py").write_text("", encoding="utf-8")
+    root = Path(directory)
+    platform_package = root / "multivac_rsi"
+    platform_package.mkdir(parents=True, exist_ok=True)
+    (platform_package / "__init__.py").write_text("", encoding="utf-8")
     for name in RUNTIME_EMPTY_PACKAGES:
-        (package / name).mkdir(parents=True, exist_ok=True)
-        (package / name / "__init__.py").write_text("", encoding="utf-8")
-    for name in RUNTIME_SOURCES:
-        (package / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(root / name, package / name)
-    return Path(directory)
+        (platform_package / name).mkdir(parents=True, exist_ok=True)
+        (platform_package / name / "__init__.py").write_text("", encoding="utf-8")
+    for name in PLATFORM_RUNTIME_SOURCES:
+        (platform_package / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(PLATFORM / name, platform_package / name)
+    harbor_package = root / "multivac_rsi_evals_harbor"
+    harbor_package.mkdir(parents=True, exist_ok=True)
+    (harbor_package / "__init__.py").write_text("", encoding="utf-8")
+    for name in HARBOR_RUNTIME_SOURCES:
+        (harbor_package / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(HARBOR_PACKAGE / name, harbor_package / name)
+    return root
 
 
 def bypass_proxy_for(env, url):
@@ -691,7 +711,7 @@ class HarborWeightsScorer:
                   "log": str(evidence / "proxy_requests.jsonl")}
         (evidence / "proxy.json").write_text(json.dumps(config, indent=2) + "\n")
         with (evidence / "proxy.stderr").open("w") as stderr:
-            proxy = subprocess.Popen([self.harbor_python, "-m", "multivac_rsi.harbor_runtime.token_sampling_proxy",
+            proxy = subprocess.Popen([self.harbor_python, "-m", "multivac_rsi_evals_harbor.harbor_runtime.token_sampling_proxy",
                                       "--config", str(evidence / "proxy.json")], stdout=subprocess.PIPE, stderr=stderr,
                                      stdin=subprocess.DEVNULL, env=env, text=True, start_new_session=True)
         line = proxy.stdout.readline()
@@ -729,7 +749,9 @@ class HarborWeightsScorer:
                                "environment, and this compute backend does not declare env_out_of_band: its "
                                "transport could put the key in a command line. Place the proxy on the control host.")
         root = LEASE_PROXY_ROOT
-        compute.put(lease, stage_runtime(evidence / "lease_runtime") / "multivac_rsi", str(root / "multivac_rsi"))
+        staged_runtime = stage_runtime(evidence / "lease_runtime")
+        compute.put(lease, staged_runtime / "multivac_rsi", str(root / "multivac_rsi"))
+        compute.put(lease, staged_runtime / "multivac_rsi_evals_harbor", str(root / "multivac_rsi_evals_harbor"))
         compute.put(lease, Path(self.protocol["proxy"]["codec"]), str(root / "codec.py"))
         port = int(self.proxy_lease.get("port", DEFAULT_LEASE_PROXY_PORT))
         config = {**self._proxy_settings(fixed, system), "codec": str(root / "codec.py"), "tokenizer": str(worker_model),
@@ -739,7 +761,7 @@ class HarborWeightsScorer:
         compute.put(lease, evidence / "proxy.json", str(root / "proxy.json"))
         access_key = secrets.token_urlsafe(32)
         argv = [self.proxy_lease.get("python") or self.serve.get("python", "python3"), "-m",
-                "multivac_rsi.harbor_runtime.token_sampling_proxy", "--config", str(root / "proxy.json"),
+                "multivac_rsi_evals_harbor.harbor_runtime.token_sampling_proxy", "--config", str(root / "proxy.json"),
                 "--access-key-stdin"]
         # Background it so the exec returns; the health check gates the job.
         #
@@ -817,7 +839,7 @@ class HarborWeightsScorer:
             job = self.job_protocol(evidence / "environment_records.jsonl", variant, split=split)
             (evidence / "protocol.json").write_text(json.dumps(job, indent=2) + "\n")
             with (evidence / "job.log").open("w") as log:
-                runner = [self.harbor_python, "-m", "multivac_rsi.harbor_runtime.job_runner", "--protocol",
+                runner = [self.harbor_python, "-m", "multivac_rsi_evals_harbor.harbor_runtime.job_runner", "--protocol",
                           str(evidence / "protocol.json"), "--api-base", api_base, "--jobs-dir",
                           str(evidence / "jobs"), "--job-name", generation, "--output",
                           str(evidence / "scores.json"), "--attempts-log",
