@@ -11,5 +11,8 @@ license = { text = "MIT" }
 authors = [{ name = "biuboomc" }]
 dependencies = ["multivac-rsi"]
 
+[project.entry-points."multivac_rsi.tool_parsers"]
+minicpm5 = "multivac_rsi_evals_harness_support.tool_parsers:minicpm5_parser_path"
+
 [tool.setuptools.packages.find]
 where = ["src"]

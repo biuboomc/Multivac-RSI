@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 _REGISTRY: dict[str, str] = {
-    "brainbox": "multivac_rsi.harbor_environments.brainbox:BrainboxEnvironment",
+    "brainbox": "multivac_rsi_evals_harbor.harbor_environments.brainbox:BrainboxEnvironment",
 }
 
 

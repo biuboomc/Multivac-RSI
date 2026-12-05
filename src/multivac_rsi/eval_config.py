@@ -423,7 +423,6 @@ class AdapterDescriptor:
 #: Upstream benchmark suites that are descriptor-only (no installed distribution/EP).
 _DESCRIPTOR_ONLY_SHAPES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("agentbench", ("agent",), ("code", "weights", "final_model")),
-    ("browsergym", ("agent",), ("code", "final_model")),
 )
 
 
@@ -511,6 +510,33 @@ def adapter_catalog() -> tuple[AdapterDescriptor, ...]:
         )
         if desc is not None:
             by_id[shape_id] = desc
+
+    for ep in sorted(plugin_reference.installed("multivac_rsi.environments"), key=lambda item: (str(getattr(item, "name", "")), str(getattr(item, "value", "")))):
+        try:
+            reg = ep.load()
+        except ImportError:
+            continue
+        shape_fn = getattr(reg, "descriptor_shape", None)
+        shape = shape_fn() if callable(shape_fn) else shape_fn
+        if not isinstance(shape, tuple) or len(shape) != 2:
+            continue
+        env_id = str(getattr(ep, "name", "")).strip()
+        if not env_id or env_id in by_id:
+            continue
+        modalities = tuple(sorted(str(m) for m in shape[0]))
+        kinds = tuple(sorted(str(k) for k in shape[1]))
+        dist = getattr(ep, "dist", None)
+        project = str(dist.metadata["Name"]) if dist is not None else env_id
+        desc = _descriptor_for(
+            env_id,
+            modalities,
+            kinds,
+            catalog_by_id,
+            fallback_project=project,
+            fallback_entrypoint=f"registered:multivac_rsi.environments:{ep.name}",
+        )
+        if desc is not None:
+            by_id[env_id] = desc
 
     for identifier, modalities, kinds in _DESCRIPTOR_ONLY_SHAPES:
         if identifier not in by_id and identifier in catalog_by_id:

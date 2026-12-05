@@ -3,8 +3,8 @@ import json
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from multivac_rsi import harbor_environments
-from multivac_rsi.sandboxes.brainbox import (SYSTEM_PORT, BrainboxClient, BrainboxError, BrainboxHTTPError,
+from multivac_rsi_evals_harbor import harbor_environments
+from multivac_rsi_evals_harbor.sandboxes.brainbox import (SYSTEM_PORT, BrainboxClient, BrainboxError, BrainboxHTTPError,
                                         environment_spec, redact, resolve_credential, sdk_domain)
 
 CREDENTIAL = "ak-0123456789:sk-abcdefghijkl"
@@ -117,7 +117,7 @@ def test_sdk_domain_and_redaction():
 def test_registered_names_become_import_paths_and_others_pass_through():
     assert "brainbox" in harbor_environments.available()
     assert harbor_environments.harbor_environment_config({"type": "brainbox", "kwargs": {"project": "p"}}) == {
-        "import_path": "multivac_rsi.harbor_environments.brainbox:BrainboxEnvironment", "kwargs": {"project": "p"}}
+        "import_path": "multivac_rsi_evals_harbor.harbor_environments.brainbox:BrainboxEnvironment", "kwargs": {"project": "p"}}
     assert harbor_environments.harbor_environment_config({"type": "docker"}) == {"type": "docker", "kwargs": {}}
     with pytest.raises(ValueError):
         harbor_environments.harbor_environment_config({"type": "docker", "image": "x"})

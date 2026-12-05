@@ -3,7 +3,7 @@
 Runs under the interpreter that has the pinned Harbor installed. The protocol
 names the dataset directory, the agent (built-in ``name`` or ``import_path``,
 ``model_name``, ``kwargs`` and ``skills``), the environment section resolved
-through ``multivac_rsi.harbor_environments``, and the job shape. ``skills`` are
+through ``multivac_rsi_evals_harbor.harbor_environments``, and the job shape. ``skills`` are
 directories Harbor uploads into each task environment for the agent to
 discover, which is how a candidate harness reaches an agent that has its own
 skills mechanism. The agent's ``api_base``
@@ -226,7 +226,7 @@ def agent_kwargs(agent, *, api_base, access_key=None):
 def build_job_config(protocol, *, api_base, jobs_dir, job_name, access_key=None):
     from harbor.models.job.config import DatasetConfig, JobConfig
     from harbor.models.trial.config import AgentConfig, EnvironmentConfig
-    from multivac_rsi.harbor_environments import harbor_environment_config
+    from multivac_rsi_evals_harbor.harbor_environments import harbor_environment_config
 
     agent = dict(protocol["agent"])
     kwargs = agent_kwargs(agent, api_base=api_base, access_key=access_key)
