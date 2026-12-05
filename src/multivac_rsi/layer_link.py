@@ -930,6 +930,7 @@ class BaseLayerAction:
 
     OPERATIONS = gate_ops.LAYER_BASE
     MESSAGES_FILE = ("control", "idle_messages.json")
+    PENDING_RESET_FILE = ("control", "layer_pending_reset.json")
 
     def __init__(self, link: LayerLink, host, *, clock_s: float | None = None,
                  long_poll_s: float = IDLE_LONG_POLL_S):
@@ -1164,6 +1165,86 @@ class BaseLayerAction:
         except OSError:
             pass
 
+    def _pending_reset_path(self) -> Path:
+        return Path(self.host.run_dir).joinpath(*self.PENDING_RESET_FILE)
+
+    @staticmethod
+    def _is_unsafe_reset_path(path: Path) -> bool:
+        try:
+            if path.is_symlink() or path.parent.is_symlink():
+                return True
+            is_junction = getattr(path, "is_junction", None)
+            if callable(is_junction) and is_junction():
+                return True
+            parent_junction = getattr(path.parent, "is_junction", None)
+            if callable(parent_junction) and parent_junction():
+                return True
+        except OSError:
+            return True
+        return False
+
+    def _read_pending_reset_unlocked(self) -> dict | None:
+        path = self._pending_reset_path()
+        if self._is_unsafe_reset_path(path):
+            return None
+        try:
+            if not path.is_file():
+                return None
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return raw if isinstance(raw, dict) else None
+
+    def _peek_pending_reset(self) -> dict | None:
+        with self._messages_lock:
+            return self._read_pending_reset_unlocked()
+
+    def _record_pending_reset(self, released: Mapping, notice: str) -> None:
+        record = {
+            "seq": released.get("seq"),
+            "round": int(released.get("round") or 0),
+            "version": (released.get("harness") or {}).get("version"),
+            "notice": str(notice or ""),
+            "at": _now(),
+        }
+        path = self._pending_reset_path()
+        tmp = path.with_suffix(".tmp")
+        with self._messages_lock:
+            try:
+                if self._is_unsafe_reset_path(path) or self._is_unsafe_reset_path(tmp):
+                    return
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if self._is_unsafe_reset_path(path) or self._is_unsafe_reset_path(tmp):
+                    return
+                tmp.write_text(json.dumps(record, indent=2), encoding="utf-8")
+                tmp.replace(path)
+            except OSError:
+                pass
+
+    def _take_pending_reset(self) -> dict | None:
+        path = self._pending_reset_path()
+        with self._messages_lock:
+            record = self._read_pending_reset_unlocked()
+            if record is None:
+                return None
+            if not self._is_unsafe_reset_path(path):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            return record
+
+    def _ack_pending_reset_seq(self, pending: Mapping | None) -> None:
+        if not pending or pending.get("seq") is None:
+            return
+        key = str(pending["seq"])
+        with self._messages_lock:
+            messages = self._read_messages()
+            row = messages.get(key)
+            if isinstance(row, dict) and not row.get("delivered"):
+                row["delivered"] = True
+                self._write_messages(messages)
+
     def _keep_message(self, released: Mapping) -> None:
         """An idle boundary was released from above: keep what it says until a reply carries it.
 
@@ -1177,12 +1258,34 @@ class BaseLayerAction:
             if not tracker.hand_down(self._marker()):
                 tracker.restart_window("released")
         text = base_notice(released)
+        reset_session = bool((released.get("harness") or {}).get("reset_session"))
+        if reset_session:
+            self._record_pending_reset(released, text)
         if not text.strip():
             return
         with self._messages_lock:
             messages = self._read_messages()
             messages[str(released.get("seq"))] = {"text": text, "delivered": False, "at": _now()}
             self._write_messages(messages)
+
+    def _take_messages_with_keys(
+        self, seq: int | None = None, *, mark: bool = True
+    ) -> tuple[str, list[str]] | None:
+        with self._messages_lock:
+            messages = self._read_messages()
+            keys = sorted((key for key, row in messages.items() if isinstance(row, dict)
+                           and not row.get("delivered") and (seq is None or key == str(seq))), key=int)
+            if not keys:
+                return None
+            text = "\n\n".join(str(messages[key].get("text") or "") for key in keys)
+            if mark:
+                for key in keys:
+                    messages[key]["delivered"] = True
+                self._write_messages(messages)
+            return text, [str(key) for key in keys]
+
+    def _take_all_messages_with_keys(self) -> tuple[str, list[str]] | None:
+        return self._take_messages_with_keys(mark=True)
 
     def _take_message(self, seq: int | None = None, *, mark: bool = True) -> tuple[str, list] | str | None:
         """The undelivered messages (all, or boundary ``seq``'s).
@@ -1191,19 +1294,10 @@ class BaseLayerAction:
         read, and the keys come back for :meth:`_mark_delivered` once the reply
         carrying them has been written (review of rev 6.1, C).
         """
-        with self._messages_lock:
-            messages = self._read_messages()
-            keys = sorted((key for key, row in messages.items() if isinstance(row, dict)
-                           and not row.get("delivered") and (seq is None or key == str(seq))), key=int)
-            if not keys:
-                return None
-            text = "\n\n".join(str(messages[key].get("text") or "") for key in keys)
-            if not mark:
-                return text, keys
-            for key in keys:
-                messages[key]["delivered"] = True
-            self._write_messages(messages)
-            return text
+        taken = self._take_messages_with_keys(seq=seq, mark=mark)
+        if taken is None:
+            return None
+        return taken if not mark else taken[0]
 
     def _mark_delivered(self, keys: list) -> None:
         with self._messages_lock:
@@ -1246,7 +1340,7 @@ class BaseLayerAction:
             return
         try:
             tracker = self._idle_tracker()
-            if tracker is None or self._has_message():
+            if tracker is None or self._has_message() or self._peek_pending_reset() is not None:
                 return
             held = self._held()
             if held is not None and held.get("kind") == "idle":
@@ -1263,7 +1357,8 @@ class BaseLayerAction:
                 marks = progress_marks(status, self._agent_jobs())
                 if (marks != self._last_status_marks or marks["accepted"] == 0 or marks["running"]
                         or marks["jobs_active"] or status.get("finish_requested")
-                        or self._held() is not None or self._has_message()):
+                        or self._held() is not None or self._has_message()
+                        or self._peek_pending_reset() is not None):
                     return
                 time.sleep(min(5.0, max(0.0, deadline - time.monotonic())))
         except Exception as error:  # noqa: BLE001 - a hold is a courtesy; the call goes on
@@ -1344,6 +1439,20 @@ class BaseLayerAction:
                     "nothing changes until the review completes — end this turn now and wait for the review"
                 ),
             }
+        pending = self._peek_pending_reset()
+        if pending is not None:
+            info = {
+                "state": "reset_pending",
+                "note": (
+                    "the layer above committed a new harness and requested a fresh session — "
+                    "end this turn now (write .rsi/agent_next.json) so the fresh session can start"
+                ),
+            }
+            if pending.get("seq") is not None:
+                info["seq"] = pending["seq"]
+            if pending.get("version"):
+                info["version"] = pending["version"]
+            return info
         return None
 
     def _completed(self) -> tuple[int, bool]:
@@ -1399,7 +1508,51 @@ class BaseLayerAction:
             if boundary and boundary["state"] == "held":
                 return _hold_reply(boundary)
             stated = payload.get("stated") if isinstance(payload, Mapping) else None
-            return self._idle(stated) or {"hold": False}
+            idle_reply = self._idle(stated)
+            if idle_reply is not None:
+                return idle_reply
+            pending = self._take_pending_reset()
+            if pending is not None:
+                self._ack_pending_reset_seq(pending)
+            idle_taken = self._take_all_messages_with_keys()
+            idle_text = ""
+            if idle_taken is not None:
+                idle_text, idle_keys = idle_taken
+                self.host.trajectory_journal().append(
+                    "layer_idle_messages_delivered",
+                    via="turn_end",
+                    seqs=idle_keys,
+                )
+            if pending is not None:
+                pending_notice = str(pending.get("notice") or "")
+                if idle_text.strip() and pending_notice.strip():
+                    pending_seq = pending.get("seq")
+                    try:
+                        max_idle_seq = max(int(k) for k in idle_taken[1]) if idle_taken else -1
+                        pending_first = pending_seq is not None and int(pending_seq) < max_idle_seq
+                    except (TypeError, ValueError):
+                        pending_first = False
+                    combined = (
+                        f"{pending_notice}\n\n{idle_text}"
+                        if pending_first
+                        else f"{idle_text}\n\n{pending_notice}"
+                    )
+                else:
+                    combined = idle_text if idle_text.strip() else pending_notice
+                self.host.trajectory_journal().append(
+                    "layer_pending_reset_delivered",
+                    via="turn_end",
+                    seq=pending.get("seq"),
+                    version=pending.get("version"),
+                )
+                return {
+                    "hold": False,
+                    "reset_session": True,
+                    "notice": combined,
+                }
+            if idle_taken is not None and idle_text.strip():
+                return {"hold": False, "notice": idle_text}
+            return {"hold": False}
         if op == "resume":
             round_ = int(payload.get("round") or 0)
             seq = payload.get("seq")
@@ -1428,7 +1581,27 @@ class BaseLayerAction:
                     notice = base_notice(released)
             else:
                 notice = base_notice(released)
-            reset_session = bool((released.get("harness") or {}).get("reset_session"))
+            pending = self._take_pending_reset()
+            if pending is not None:
+                self._ack_pending_reset_seq(pending)
+                pending_notice = str(pending.get("notice") or "")
+                same_seq = (
+                    pending.get("seq") is not None
+                    and released.get("seq") is not None
+                    and str(pending.get("seq")) == str(released.get("seq"))
+                )
+                if same_seq:
+                    if not str(notice or "").strip() and pending_notice.strip():
+                        notice = pending_notice
+                elif pending_notice.strip():
+                    notice = (pending_notice + "\n\n" + notice) if str(notice or "").strip() else pending_notice
+                self.host.trajectory_journal().append(
+                    "layer_pending_reset_delivered",
+                    via="resume",
+                    seq=pending.get("seq"),
+                    version=pending.get("version"),
+                )
+            reset_session = bool((released.get("harness") or {}).get("reset_session")) or (pending is not None)
             reply = {"released": True, "round": round_, **named, "notice": notice}
             if reset_session:
                 reply["reset_session"] = True
