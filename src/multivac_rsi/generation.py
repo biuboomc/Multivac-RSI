@@ -2,7 +2,7 @@
 
 "Already served", harness attachment, and ``serve_url`` are written only by
 the platform. Models cannot self-report served status. Host orchestration
-(see ``multivac_rsi.host`` / ``multivac_rsi.serve``) copies weights, launches vLLM on
+(see ``multivac_rsi.host`` / ``multivac_rsi.serve``) copies weights, launches a model service on
 the deploy worker, health-checks, then records ``serve_url`` and marks served.
 """
 

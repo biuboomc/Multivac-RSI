@@ -551,7 +551,7 @@ class HarborWeightsScorer:
             if self.adapter_base is None:
                 raise ValueError("this evaluation scores whole checkpoints; an adapter candidate needs "
                                  "the base model it is served over (evaluation option adapter_base)")
-            from multivac_rsi.driver_services.vllm import lora_rank
+            from multivac_rsi_serving_builtin.vllm import lora_rank
             from multivac_rsi.self_iteration import validate_adapter
             # The rank decides whether vLLM can allocate slots for this adapter at
             # all. Checked here, before __call__ takes an evaluation slot and
@@ -611,7 +611,7 @@ class HarborWeightsScorer:
         adapter = is_adapter_candidate(candidate)
         worker_candidate = self._worker_path(compute, lease, candidate, "/job/frozen_model")
         if adapter:
-            from multivac_rsi.driver_services.vllm import lora_rank
+            from multivac_rsi_serving_builtin.vllm import lora_rank
             from multivac_rsi.self_iteration import validate_adapter
             worker_model = self._worker_path(compute, lease, self.adapter_base, "/job/base_model")
             served_name = served + "-base"
@@ -648,7 +648,7 @@ class HarborWeightsScorer:
                 "--served-model-name", served_name, "--host", bind, "--port", str(port),
                 "--max-model-len", str(self.protocol["proxy"]["max_context"]), *self.serve.get("server_args", []),
                 *input_modality_args(self.serve), *lora]
-        url = self.host.launch_vllm_serve(lease, weight_dir=str(worker_model), public_host=address.stdout.strip(),
+        url = self.host.launch_model_service(lease, weight_dir=str(worker_model), public_host=address.stdout.strip(),
                                           argv=argv, port=port)
         alive = getattr(self.host, "serve_process_alive", None)
         is_alive = (lambda: alive(lease, port=port)) if callable(alive) else None
@@ -870,7 +870,8 @@ class HarborWeightsScorer:
             return scores
         except Exception:
             try:
-                log = compute.connect_exec(lease, ["tail", "-n", "200", f"/tmp/vllm-serve-{int(self.serve.get('port', 8000))}.log"],
+                from multivac_rsi.serve import serve_log_path
+                log = compute.connect_exec(lease, ["tail", "-n", "200", serve_log_path(int(self.serve.get('port', 8000)))],
                                            timeout_s=30)
                 (evidence / "serve_diagnostics.log").write_text((log.stdout or "") + (log.stderr or ""))
             except Exception as error:

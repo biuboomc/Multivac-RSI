@@ -1,87 +1,109 @@
-"""Explicit target inference factory selection; no Driver or scheduler choices."""
-from collections.abc import Mapping
+"""Host assembly of explicitly configured offline batch inference plugins."""
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+
 from multivac_rsi.adapters import AdapterRegistry
 from multivac_rsi.config_snapshot import freeze_json, thaw_json
 from multivac_rsi.inference import InferenceCapabilities
 
+INFERENCER_ENTRY_POINT_GROUP = "multivac_rsi.inferencers"
+_ALLOWED_INFERENCE_LEASE_FIELDS = frozenset({"image", "timeout_s", "gpu", "gpu_mem_gb", "cpu", "mem_gb", "disk_gb"})
 
-def default_inference_registry():
-    from multivac_rsi.inferencers.vllm import VllmBatchAdapter
-    from multivac_rsi.compute.lease import LeaseSpec,Role
-    registry=AdapterRegistry()
-    def factory(configuration):
-        allowed={'adapter','lease','version','engine_args','sampling','dependencies','python','env','chat','triton_cache_manager','required_input_types'}
-        if set(configuration)-allowed:raise ValueError('unknown vLLM inference configuration fields')
-        lease=configuration.get('lease')
-        if not isinstance(lease,Mapping) or set(lease)-{'image','timeout_s','gpu','gpu_mem_gb','cpu','mem_gb','disk_gb'}:
-            raise ValueError('inference role is fixed; lease contains only supported resource fields')
-        kwargs={key:configuration[key] for key in ('engine_args','sampling','dependencies','python','env','chat','triton_cache_manager') if key in configuration}
-        return VllmBatchAdapter(LeaseSpec(role=Role.INFER,**lease),configuration['version'],**kwargs)
-    registry.register('inference','vllm_batch',factory)
-    def sglang_factory(configuration):
-        from multivac_rsi.inferencers.sglang import SglangBatchAdapter
-        allowed={'adapter','lease','version','engine_args','sampling','dependencies','python','env','chat','triton_cache_manager','required_input_types'}
-        if set(configuration)-allowed:raise ValueError('unknown SGLang inference configuration fields')
-        lease=configuration.get('lease')
-        if not isinstance(lease,Mapping) or set(lease)-{'image','timeout_s','gpu','gpu_mem_gb','cpu','mem_gb','disk_gb'}:
-            raise ValueError('inference role is fixed; lease contains only supported resource fields')
-        kwargs={key:configuration[key] for key in ('engine_args','sampling','dependencies','python','env','chat','triton_cache_manager') if key in configuration}
-        return SglangBatchAdapter(LeaseSpec(role=Role.INFER,**lease),configuration['version'],**kwargs)
-    registry.register('inference','sglang',sglang_factory)
-    def lmdeploy_factory(configuration):
-        from multivac_rsi.inferencers.lmdeploy import LmdeployBatchAdapter
-        allowed={'adapter','lease','version','backend','engine_args','sampling','dependencies','python','env','chat','triton_cache_manager','required_input_types'}
-        if set(configuration)-allowed:raise ValueError('unknown LMDeploy inference configuration fields')
-        lease=configuration.get('lease')
-        if not isinstance(lease,Mapping) or set(lease)-{'image','timeout_s','gpu','gpu_mem_gb','cpu','mem_gb','disk_gb'}:
-            raise ValueError('inference role is fixed; lease contains only supported resource fields')
-        kwargs={key:configuration[key] for key in ('backend','engine_args','sampling','dependencies','python','env','chat','triton_cache_manager') if key in configuration}
-        return LmdeployBatchAdapter(LeaseSpec(role=Role.INFER,**lease),configuration['version'],**kwargs)
-    registry.register('inference','lmdeploy',lmdeploy_factory)
-    def mlx_lm_factory(configuration):
-        from multivac_rsi.inferencers.mlx_lm import MlxLmBatchAdapter
-        allowed={'adapter','lease','version','sampling','dependencies','python','env','chat','required_input_types'}
-        if set(configuration)-allowed:raise ValueError('unknown MLX-LM inference configuration fields')
-        lease=configuration.get('lease')
-        if not isinstance(lease,Mapping) or set(lease)-{'image','timeout_s','gpu','gpu_mem_gb','cpu','mem_gb','disk_gb'}:
-            raise ValueError('inference role is fixed; lease contains only supported resource fields')
-        kwargs={key:configuration[key] for key in ('sampling','dependencies','python','env','chat') if key in configuration}
-        return MlxLmBatchAdapter(LeaseSpec(role=Role.INFER,**lease),configuration['version'],**kwargs)
-    # No engine_args: mlx-lm's load takes a path and a trust_remote_code the
-    # adapter pins off, so there is no engine configuration to pass through.
-    registry.register('inference','mlx_lm',mlx_lm_factory)
 
-    def tgi_factory(configuration):
-        from multivac_rsi.inferencers.tgi import TgiBatchAdapter
-        allowed={'adapter','lease','version','sampling','dependencies','python','env','chat',
-                 'launcher','launcher_args','server_env','port','ready_timeout_s','request_timeout_s',
-                 'triton_cache_manager','required_input_types'}
-        if set(configuration)-allowed:raise ValueError('unknown TGI inference configuration fields')
-        lease=configuration.get('lease')
-        if not isinstance(lease,Mapping) or set(lease)-{'image','timeout_s','gpu','gpu_mem_gb','cpu','mem_gb','disk_gb'}:
-            raise ValueError('inference role is fixed; lease contains only supported resource fields')
-        kwargs={key:configuration[key] for key in ('sampling','dependencies','python','env','chat',
-                'launcher','launcher_args','server_env','port','ready_timeout_s','request_timeout_s',
-                'triton_cache_manager')
-                if key in configuration}
-        return TgiBatchAdapter(LeaseSpec(role=Role.INFER,**lease),configuration['version'],**kwargs)
-    # No engine_args: TGI takes its engine configuration as launcher flags, and
-    # launcher_args is that passage -- with the three the contract binds refused.
-    registry.register('inference','tgi',tgi_factory)
+@dataclass(frozen=True)
+class InferenceRegistration:
+    """One offline batch inference adapter plugin registration."""
+
+    factory: Callable[[Mapping[str, object]], object]
+    catalog_entry_fn: Callable[[], object] | None = None
+
+    def __call__(self, configuration: Mapping[str, object]) -> object:
+        if not callable(self.factory):
+            raise TypeError("inferencer registration factory must be callable")
+        return self.factory(configuration)
+
+    def catalog_entry(self):
+        if self.catalog_entry_fn is None:
+            return None
+        if not callable(self.catalog_entry_fn):
+            raise TypeError("inferencer registration catalog_entry_fn must be callable")
+        return self.catalog_entry_fn()
+
+
+def inference_lease_from_config(configuration: Mapping[str, object]):
+    """Validate the inference lease section and fix its role to ``Role.INFER``."""
+    from multivac_rsi.compute.lease import LeaseSpec, Role
+
+    lease = configuration.get("lease")
+    if not isinstance(lease, Mapping) or set(lease) - _ALLOWED_INFERENCE_LEASE_FIELDS:
+        raise ValueError("inference role is fixed; lease contains only supported resource fields")
+    return LeaseSpec(role=Role.INFER, **lease)
+
+
+def _resolve_inferencer_factory(loaded: object, name: str) -> Callable[[Mapping[str, object]], object]:
+    if isinstance(loaded, InferenceRegistration):
+        factory = loaded.factory
+    elif hasattr(loaded, "factory") and callable(getattr(loaded, "factory")):
+        factory = getattr(loaded, "factory")
+    elif callable(loaded):
+        factory = loaded
+    else:
+        raise TypeError(f"{INFERENCER_ENTRY_POINT_GROUP}:{name} registration must be callable")
+    if not callable(factory):
+        raise TypeError(f"{INFERENCER_ENTRY_POINT_GROUP}:{name} factory must be callable")
+    return factory
+
+
+def default_inference_registry(*, discover: bool = True) -> AdapterRegistry:
+    from multivac_rsi import plugin_reference
+
+    registry = AdapterRegistry()
+    if not discover:
+        return registry
+
+    seen: set[str] = set()
+    entries = sorted(
+        plugin_reference.installed(INFERENCER_ENTRY_POINT_GROUP),
+        key=lambda item: (str(getattr(item, "name", "")), str(getattr(item, "value", ""))),
+    )
+    for entry in entries:
+        raw_name = getattr(entry, "name", None)
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            raise ValueError(f"{INFERENCER_ENTRY_POINT_GROUP} entry point name must be a non-empty string")
+        name = raw_name.strip()
+        if name in seen:
+            raise ValueError(f"duplicate {INFERENCER_ENTRY_POINT_GROUP} entry point {name!r}")
+        seen.add(name)
+        loaded = entry.load()
+        factory = _resolve_inferencer_factory(loaded, name)
+        registry.register(
+            "inference",
+            name,
+            factory,
+            metadata={"entry_point": str(getattr(entry, "value", "")), "group": INFERENCER_ENTRY_POINT_GROUP},
+        )
     return registry
 
 
-def inference_adapter_from_config(configuration,*,registry=None):
-    if not isinstance(configuration,Mapping):raise ValueError('inference configuration must be an object')
-    registry=registry if registry is not None else default_inference_registry()
-    configured=thaw_json(freeze_json(configuration))
-    adapter=registry.validate('inference',registry.create('inference',configured.get('adapter',''),configuration=configured))
-    caps=adapter.capabilities()
-    if not isinstance(caps,InferenceCapabilities) or caps.name!=configured.get('adapter'):
-        raise ValueError('inference capability identity differs')
-    if caps.asynchronous or caps.serving:raise ValueError('batch inference contract does not implement async or serving')
-    required=configured.get('required_input_types',[])
-    if (not isinstance(required,list) or any(not isinstance(name,str) or not name for name in required)
-            or len(set(required))!=len(required) or not set(required)<=caps.input_types):
-        raise ValueError('requested inference input types are unsupported')
+def inference_adapter_from_config(configuration, *, registry=None):
+    if not isinstance(configuration, Mapping):
+        raise ValueError("inference configuration must be an object")
+    registry = registry if registry is not None else default_inference_registry()
+    configured = thaw_json(freeze_json(configuration))
+    adapter = registry.validate("inference", registry.create("inference", configured.get("adapter", ""), configuration=configured))
+    caps = adapter.capabilities()
+    if not isinstance(caps, InferenceCapabilities) or caps.name != configured.get("adapter"):
+        raise ValueError("inference capability identity differs")
+    if caps.asynchronous or caps.serving:
+        raise ValueError("batch inference contract does not implement async or serving")
+    required = configured.get("required_input_types", [])
+    if (
+        not isinstance(required, list)
+        or any(not isinstance(name, str) or not name for name in required)
+        or len(set(required)) != len(required)
+        or not set(required) <= caps.input_types
+    ):
+        raise ValueError("requested inference input types are unsupported")
     return adapter

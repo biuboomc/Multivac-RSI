@@ -16,8 +16,8 @@ from multivac_rsi.compute.lease import LeaseSpec, Role
 from test_run_config import setup_config
 from multivac_rsi.driver_service import DriverServiceGuard, DriverServiceUnavailable
 from multivac_rsi.driver_services.contract import ADAPTER_TARGET, WEIGHTS_TARGET
-from multivac_rsi.driver_services.sglang import ManagedSglangService
-from multivac_rsi.driver_services.vllm import ManagedVllmService
+from multivac_rsi_serving_builtin.sglang import ManagedSglangService
+from multivac_rsi_serving_builtin.vllm import ManagedVllmService
 from multivac_rsi.eval_broker import EvalBroker
 from multivac_rsi.eval_contract import load_eval_profile
 from multivac_rsi.host import Host

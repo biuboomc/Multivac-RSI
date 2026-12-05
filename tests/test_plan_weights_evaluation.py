@@ -392,7 +392,7 @@ def test_the_candidates_server_loads_a_cache_manager_that_is_in_its_lease(tmp_pa
                               put=lambda lease, source, target: put.append((Path(source), str(target))))
     scorer.host.host_compute = lambda: compute
     scorer.host.request_deploy = lambda label, **kwargs: "lease-candidate-1"
-    scorer.host.launch_vllm_serve = lambda lease, *, weight_dir, port, argv: (
+    scorer.host.launch_model_service = lambda lease, *, weight_dir, port, argv: (
         launched.update(argv=list(argv), weight_dir=str(weight_dir)) or "http://ignored")
     scorer.host.backend = SimpleNamespace(_identity_file=str(tmp_path / "identity"))
     # The pristine arm: the configured base itself, which is what the run compares against.

@@ -14,7 +14,8 @@ def test_wheel_has_current_runtime_without_retired_modules():
         'multivac_rsi/score_backends/legacy_policies.py',
         # Evaluation plugins are their own distributions, never in the core wheel.
         'multivac_rsi/evaluators/group.py','multivac_rsi/evaluators/lm_eval_harness.py',
-        'multivac_rsi/task_evaluations/aime.py','multivac_rsi/score_backends/solver_checker.py'}
+        'multivac_rsi/task_evaluations/aime.py','multivac_rsi/score_backends/solver_checker.py',
+        'multivac_rsi/inferencers/vllm.py','multivac_rsi/driver_services/vllm.py','multivac_rsi/driver_services/sglang.py'}
     with zipfile.ZipFile(wheel) as archive:
         assert not forbidden.intersection(archive.namelist())
         for name in ['runner/main.py','runner/own_loop.py','run_resume.py','eval_broker.py','agent_cpu.py',
@@ -22,7 +23,7 @@ def test_wheel_has_current_runtime_without_retired_modules():
                      'evaluation_group.py','evaluation_execution.py','plugin_trees.py',
                      'training.py','training_runtime.py','trainers/python_method.py','services.py','compute/readiness.py',
                      'driver_proxy.py','training_action.py','training_launch.py','agent_gate.py','agent_cli.py','host.py','candidate.py',
-                     'inference.py','inference_runtime.py','inferencers/vllm.py','adapters.py','artifacts.py',
+                     'inference.py','inference_runtime.py','driver_services/contract.py','driver_services/reviewed_bounds.py','adapters.py','artifacts.py',
                      'inference_action.py','inference_launch.py','candidate_catalog.py','operation_jobs.py','controller_stop.py','workspace_inputs.py',
                      'service_receipts.py','service_execution.py','services.py','operation_compute.py','operation_execution_recovery.py','operation_evidence.py','compute/gateway.py','operation_startup.py','evaluation_handoff.py','research_recovery.py',
                      'compute/execution.py','compute/service_scope.py','compute/retention.py','compute/retention_journal.py','compute/backend.py','compute/client.py']:

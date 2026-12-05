@@ -264,3 +264,113 @@ class MlxLmBatchAdapter:
     def collect(self,candidate,items,*,service,artifacts,lease,request_id):
         self.validate_inputs(candidate,items,artifacts=artifacts)
         return self.validate_result(service.collect(lease,request_id),candidate,items,artifacts=artifacts)
+
+
+def create(configuration: Mapping[str, object]) -> MlxLmBatchAdapter:
+    from multivac_rsi.inference_runtime import inference_lease_from_config
+
+    allowed = {'adapter', 'lease', 'version', 'sampling', 'dependencies', 'python', 'env', 'chat', 'required_input_types'}
+    if set(configuration) - allowed:
+        raise ValueError('unknown MLX-LM inference configuration fields')
+    lease = inference_lease_from_config(configuration)
+    kwargs = {key: configuration[key] for key in ('sampling', 'dependencies', 'python', 'env', 'chat') if key in configuration}
+    return MlxLmBatchAdapter(lease, configuration['version'], **kwargs)
+
+
+def catalog_entry():
+    from multivac_rsi.library_catalog import LibraryEntry
+
+    return (
+    LibraryEntry("infer", "mlx_lm", "ml-explore/mlx-lm",
+                 "local inference and fine-tuning, on Apple Silicon and now on Linux too",
+                 status="smoke_verified", entrypoint="registered:multivac_rsi.inferencers:mlx_lm",
+                 notes="this row used to say no unit here could run it, because mlx was Apple"
+                       " silicon only. That stopped being true: mlx 0.32.4 publishes"
+                       " manylinux_2_35_x86_64 wheels and there is a Linux-only mlx-cpu build of"
+                       " the same version, which mlx-lm reaches through its mlx[cpu] extra -- the"
+                       " plain dependency is still Darwin-gated, so installing mlx-lm alone on"
+                       " Linux silently leaves mlx out. 0.32.2 is locked to 34 hashed wheels"
+                       " against python@sha256:78387bc3 and the image is built, pushed"
+                       " digest-pinned and probed. Inside that digest, with no network at all, it"
+                       " loaded a real 134,515,008-parameter checkpoint in 0.44s on"
+                       " Device(cpu, 0) and generated 48 tokens over two prompts in 11.4s; the"
+                       " first completion was correct and the second was arithmetically wrong,"
+                       " which is a 135M model being weak rather than mlx failing"
+                       " (docs/evidence/2026-10-31-framework-images-pushed.json). A platform"
+                       " inference adapter now exists, registered in default_inference_registry beside"
+                       " vllm_batch, sglang and lmdeploy and built to the same contract: one INFER"
+                       " lease, a worker that checks the candidate and items identities and the"
+                       " dependency pins both before and after generating, and a predictions.json whose"
+                       " protocol_sha256 covers the worker source. Its API facts were read off this"
+                       " pinned digest by two probe jobs rather than from upstream documentation"
+                       " (adpsmoke-mlxprobe-20261104-122906-47016727 and"
+                       " adpsmoke-mlxprobe2-20261104-123215-35911914, both Succeeded): mlx_lm.load"
+                       " takes a path and a trust_remote_code, which the adapter pins off because the"
+                       " candidate is the thing under test; TokenizerWrapper really does expose encode"
+                       " and apply_chat_template; stream_generate accepts a list of ids and yields one"
+                       " GenerationResponse per step whose text is incremental and whose prompt_tokens"
+                       " and generation_tokens are cumulative, so the last response is the"
+                       " measurement; and make_sampler takes temp, top_p, min_p, min_tokens_to_keep,"
+                       " top_k and three xtc arguments and nothing else, which the adapter checks"
+                       " because stream_generate's **kwargs would swallow a misspelling. Four things"
+                       " are mlx-lm's rather than a preference. The lease must carry gpu 0 and"
+                       " __post_init__ refuses anything else: what Linux got is mlx-cpu, the digest's"
+                       " own mx.default_device() is Device(cpu, 0), and a card asked for would be"
+                       " leased, charged and held at idle for the whole run, so this is the one"
+                       " adapter here that cannot take a GPU. The worker tokenizes and sends ids so"
+                       " that the alignment check is exact, and requires the library's own"
+                       " prompt_tokens to equal the number it sent -- measured equal on both probe"
+                       " rows, 25 and 21. The counters being cumulative means no number in the output"
+                       " is derived by counting pieces. And sampling.n is the adapter's, because"
+                       " stream_generate has no sample count; n above 1 is refused unless temp is"
+                       " above 0, since n greedy samples of one prompt are the same string n times."
+                       " The second probe also measured what a run will cost: the real 4B Qwen3"
+                       " checkpoint (4,022,468,096 parameters) loaded in 4.46s on four CPUs and"
+                       " generated 32 tokens over two prompts in 78.02s at a peak of 8.09 GB, so"
+                       " roughly 0.4 output tokens/s -- 127x31 came back as 3937, and the second"
+                       " prompt came back as an echo of itself, which is a small instruct model on a"
+                       " terse instruction. Contract tests are"
+                       " tests/test_mlx_lm_batch_adapter.py, with the library stubbed, so they could"
+                       " never catch anything that needs mlx itself. On 2026-11-04 the adapter ran end"
+                       " to end through the real platform path rather than the worker script by hand:"
+                       " scripts/adapter_smoke_platform.py built the compute backend from the site profile,"
+                       " registered the checkpoint and the items as artifacts, and called adapter.run with"
+                       " the inference service out of host.agent_context(), so the lease, the confined tar"
+                       " transfer, the exec and the release are all the platform's own"
+                       " (artifacts/adapter-smoke/mlx_lm.json). The unit was a CPU job, gpu=0, 4 CPU, 64"
+                       " GB, job adpsmoke-mlx-lm-20261104-130059-8787bb-60834699. The checkpoint is the"
+                       " same Qwen3-4B-Instruct-2507 the sglang, lmdeploy and training smokes used,"
+                       " 8,060,896,487 bytes, sha256 2c2a34fc. exit 0, the lease released and terminal,"
+                       " 554.5s of lease for a 575.4s stage; 8 items at one sample each, 146 prompt tokens"
+                       " -- the same 146 the sglang and lmdeploy adapters measured on these items, which"
+                       " is a cross-check on the chat template rather than a coincidence -- and 109"
+                       " completion tokens, every count a measured integer. All eight answers are right,"
+                       " 127x31=3937 among them, and predictions.json records Device(cpu, 0) with a 1.98s"
+                       " load. Two of the eight stopped on the 24-token limit rather than an end of text"
+                       " (finish_reason length), which is the configured limit and not a defect. Three"
+                       " things the run found, none of them in the adapter. The first two were the same"
+                       " defect twice over, and both are about leasing from a pool outside the site"
+                       " profile's namespace: the backend refuses to guess a worker interpreter when"
+                       " bash -lc command -v python3 fails and this image is one where it does"
+                       " (docs/CONFIGURED_WORKER_PYTHON.md records the same symptom for the ROLL digest),"
+                       " so the smoke driver gained a --worker-python it had never needed; and then,"
+                       " keyed interpreter in hand, the run still died one stage in because the backend"
+                       " builds the relay's ssh user from ssh_namespace while --namespace only moves the"
+                       " submit and the observations, so the pod was addressed in the site's namespace and"
+                       " answered Permission denied (publickey). That cost two leases before it was"
+                       " instrumented, and the message names a key rather than the namespace. The driver"
+                       " now defaults ssh_namespace to the submit namespace; whether the backend itself"
+                       " should derive or refuse that pair is left alone deliberately, because"
+                       " tests/test_rjob_rlaunch.py constructs the two as different on purpose. Third, 0.4"
+                       " output tokens/s on four CPUs is what this costs: the generation dominated the"
+                       " lease, not the 8 GB transfer, which is the opposite of every GPU adapter here."
+                       " What one run does not show: n>1 and therefore any sampler but greedy, a chat=None"
+                       " raw-prompt run, any model family but qwen3, mlx-lm's own batch_generate, and"
+                       " anything at all about mlx on Apple Silicon, which is the hardware this library"
+                       " exists for and which this deployment does not have")
+    )
+
+
+from multivac_rsi.inference_runtime import InferenceRegistration  # noqa: E402
+
+registration = InferenceRegistration(factory=create, catalog_entry_fn=catalog_entry)

@@ -80,11 +80,12 @@ def test_the_generated_entry_points_carry_every_declared_group_and_no_other():
     headers = [line[1:-1] for line in text.splitlines() if line.startswith("[")]
     declared = sorted(path[2] for path in tables
                       if len(path) == 3 and path[:2] == ("project", "entry-points"))
-    assert len(declared) == 6
+    assert len(declared) == 5
     assert headers == sorted(declared + [snapshot_metadata.SCRIPTS_GROUP])
     for undeclared in ("multivac_rsi.adapters", "multivac_rsi.agent_profiles",
                        "multivac_rsi.backend_deployments", "multivac_rsi.backends",
-                       "multivac_rsi.devices", "multivac_rsi.harness_engines",
+                       "multivac_rsi.devices", "multivac_rsi.driver_services",
+                       "multivac_rsi.harness_engines", "multivac_rsi.inferencers",
                        "multivac_rsi.layer_activations", "multivac_rsi.runtime_deployments",
                        "multivac_rsi.runtimes"):
         assert undeclared not in headers

@@ -107,7 +107,7 @@ def _free_port():
     the port: the launcher is started inside the adapter under test, so unlike
     the servers in loopback_ports there is nothing here that could retry on a
     fresh port. The consolation is that losing it fails loudly rather than
-    quietly -- src/multivac_rsi/inferencers/tgi.py checks the launcher's poll()
+    quietly -- plugins/multivac-rsi-inferencers-builtin/src/multivac_rsi_inferencers_builtin/tgi.py checks the launcher's poll()
     during startup and raises "tgi launcher exited during startup" -- instead of
     the silent stranger that cost test_driver_file_bridge_relay.py a
     thirty-second mystery on 2026-11-20.

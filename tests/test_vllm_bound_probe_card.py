@@ -16,11 +16,11 @@ from pathlib import Path
 
 import pytest
 
-import multivac_rsi.driver_services as services
+import multivac_rsi_serving_builtin as serving_builtin
 
 SPEC = importlib.util.spec_from_file_location(
     'multivac_rsi_vllm_bound_probe_under_test',
-    Path(services.__file__).with_name('vllm_bound_probe.py'))
+    Path(serving_builtin.__file__).with_name('vllm_bound_probe.py'))
 probe_module = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(probe_module)
 

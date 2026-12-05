@@ -18,6 +18,7 @@ from multivac_rsi.candidate import CandidateKind
 from multivac_rsi.compute.lease import LeaseSpec, Role
 from multivac_rsi.config_snapshot import freeze_json, thaw_json
 from multivac_rsi.inference import InferenceCapabilities
+from multivac_rsi.plugin_trees import package_file
 
 
 _WORKER='''import argparse,hashlib,json,pathlib
@@ -172,7 +173,7 @@ class VllmBatchAdapter:
     def run(self,candidate,items,*,service,artifacts):
         config,rows=self.validate_inputs(candidate,items,artifacts=artifacts)
         if self.triton_cache_manager=='same_directory':
-            config={**config,'triton_cache_source':(Path(__file__).parents[1]/'runtime_compat/triton_cache.py').read_text(encoding='utf-8')}
+            config={**config,'triton_cache_source':package_file('multivac_rsi/runtime_compat/triton_cache.py').read_text(encoding='utf-8')}
         source='import json\nCONFIG=json.loads('+repr(json.dumps(config,allow_nan=False))+')\n'+_WORKER
         runner=artifacts.add_text(source,'vllm_batch.py')
         result=service.run(candidate,items,runner=runner,gpu=self.lease.gpu,timeout_s=self.lease.timeout_s,
@@ -201,3 +202,31 @@ class VllmBatchAdapter:
     def collect(self,candidate,items,*,service,artifacts,lease,request_id):
         self.validate_inputs(candidate,items,artifacts=artifacts)
         return self.validate_result(service.collect(lease,request_id),candidate,items,artifacts=artifacts)
+
+
+def create(configuration: Mapping[str, object]) -> VllmBatchAdapter:
+    from multivac_rsi.inference_runtime import inference_lease_from_config
+
+    allowed = {'adapter', 'lease', 'version', 'engine_args', 'sampling', 'dependencies', 'python', 'env', 'chat', 'triton_cache_manager', 'required_input_types'}
+    if set(configuration) - allowed:
+        raise ValueError('unknown vLLM inference configuration fields')
+    lease = inference_lease_from_config(configuration)
+    kwargs = {key: configuration[key] for key in ('engine_args', 'sampling', 'dependencies', 'python', 'env', 'chat', 'triton_cache_manager') if key in configuration}
+    return VllmBatchAdapter(lease, configuration['version'], **kwargs)
+
+
+def catalog_entry():
+    from multivac_rsi.library_catalog import LibraryEntry
+
+    return (
+    LibraryEntry("infer", "vllm_batch", "vllm-project/vllm",
+                 "high-throughput batch generation on a frozen checkpoint",
+                 status="implemented", entrypoint="registered:multivac_rsi.inferencers:vllm_batch",
+                 notes="0.20.2 pinned prebuilt image verified; loads a checkpoint the training adapter "
+                       "produced. The Driver side is a separate service (managed-vllm)")
+    )
+
+
+from multivac_rsi.inference_runtime import InferenceRegistration  # noqa: E402
+
+registration = InferenceRegistration(factory=create, catalog_entry_fn=catalog_entry)

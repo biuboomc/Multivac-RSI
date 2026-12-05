@@ -324,7 +324,7 @@ def test_the_contract_carries_an_implementation_that_is_not_vllm(tmp_path, monke
     assert (str(weights), '/job/model') in calls['put']
     assert (str(Path(__file__)), '/job/service_bound_probe.py') in calls['put']
     assert calls['probe_argv'][1:] == ['/job/service_bound_probe.py', 'http://127.0.0.1:8111',
-                                       'served', '4096', '256', '/tmp/vllm-serve-8111.pid',
+                                       'served', '4096', '256', '/tmp/model-serve-8111.pid',
                                        '/job/service_bounds']
     # Three fixed infrastructure requests, each one token: the short reply and
     # the two reasoning-replay dialects. None of them is a research iteration.
@@ -388,8 +388,10 @@ def test_no_platform_module_names_the_second_implementation():
     registration. The only places ``sglang`` may appear are its own two
     modules, the entry point, the library catalogue and the tests."""
     root = Path(__file__).parents[1]
+    assert not [path.name for path in (root/'src/multivac_rsi/driver_services').rglob('*.py')
+                if 'sglang' in path.read_text(encoding='utf-8').lower() or 'vllm' in path.name]
     service = {'sglang.py', 'sglang_bound_probe.py'}
-    named = sorted(path.name for path in (root/'src/multivac_rsi/driver_services').rglob('*.py')
+    named = sorted(path.name for path in (root/'plugins/multivac-rsi-serving-builtin/src/multivac_rsi_serving_builtin').rglob('*.py')
                    if 'sglang' in path.read_text(encoding='utf-8').lower())
     assert set(named) == service, sorted(set(named) ^ service)
     # Nowhere on the managed-service path, and nowhere in src does anything
@@ -462,7 +464,7 @@ def test_a_shipped_configuration_selects_the_second_implementation():
     assert 'REPLACE_WITH' in options['image'], 'no pushed image carries SGLang, so say so'
     assert 'tool_parser' not in options, "tool_parser is vLLM's"
     # Every option it names is one this service really has.
-    from multivac_rsi.driver_services.sglang import ManagedSglangService
+    from multivac_rsi_serving_builtin.sglang import ManagedSglangService
     assert not set(options) - set(inspect.signature(ManagedSglangService).parameters)
 
 
@@ -476,7 +478,7 @@ def test_the_committed_configurations_keep_resolving_to_the_same_code():
         entry, = _selected_entries('multivac_rsi.driver_services', (raw['driver_service']['plugin'],))
         service = entry.load()
         assert service.__module__ + ':' + service.__name__ == \
-            'multivac_rsi.driver_services.vllm:ManagedVllmService', name
+            'multivac_rsi_serving_builtin.vllm:ManagedVllmService', name
         unknown = set(raw['driver_service']['options']) - set(inspect.signature(service).parameters)
         assert not unknown, (name, sorted(unknown))
         bounds, = _selected_entries('multivac_rsi.driver_bounds',
@@ -488,7 +490,7 @@ def test_the_vllm_implementation_keeps_the_argv_and_receipt_it_had(tmp_path):
     """The split must be invisible to a configuration that already works, so
     pin the two things such a configuration can observe: the command line the
     deployment runs, and the schema its reviewed receipt is written under."""
-    from multivac_rsi.driver_services.vllm import ManagedVllmService
+    from multivac_rsi_serving_builtin.vllm import ManagedVllmService
     weights = tmp_path/'weights'; weights.mkdir()
     service = ManagedVllmService(image=IMAGE, model_source=weights, runtime_source_root=tmp_path,
                                  context=131072, output_allowance=32768, ttl_s=259200,
@@ -735,7 +737,7 @@ def test_a_tool_call_returned_as_text_stops_the_service_before_it_is_used(tmp_pa
 
 
 def test_vllm_ships_qwen_parsers_by_name_with_no_plugin_file(tmp_path):
-    from multivac_rsi.driver_services.vllm import BUILTIN_TOOL_PARSERS, ManagedVllmService
+    from multivac_rsi_serving_builtin.vllm import BUILTIN_TOOL_PARSERS, ManagedVllmService
     assert 'qwen3_coder' in BUILTIN_TOOL_PARSERS and 'hermes' in BUILTIN_TOOL_PARSERS
     service = ManagedVllmService(image=IMAGE, model_source=tmp_path, runtime_source_root=tmp_path, context=16,
                                  output_allowance=8, ttl_s=60, tool_parser='qwen3_coder')

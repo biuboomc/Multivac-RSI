@@ -77,12 +77,12 @@ def test_a_server_key_travels_in_the_environment_and_in_no_argument():
 
 
 def test_the_pid_file_is_still_where_the_liveness_check_looks():
-    """``serve_process_alive`` reads /tmp/vllm-serve-<port>.pid; both paths write it."""
+    """``serve_process_alive`` reads /tmp/model-serve-<port>.pid; both paths write it."""
     for environment in (None, {"VLLM_API_KEY": KEY}):
         calls, _ = launch(environment=environment)
         shell = " ".join(calls[0]["argv"])
-        assert "/tmp/vllm-serve-8001.pid" in shell
-        assert "/tmp/vllm-serve-8001.log" in shell
+        assert "/tmp/model-serve-8001.pid" in shell
+        assert "/tmp/model-serve-8001.log" in shell
 
 
 def test_an_empty_environment_is_not_a_secret():

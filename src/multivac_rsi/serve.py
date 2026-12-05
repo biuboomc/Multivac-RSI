@@ -1,4 +1,4 @@
-"""Host-side model copy + vLLM serve helpers for RSI deploy/handover.
+"""Host-side model copy + model serving helpers for RSI deploy/handover.
 
 Platform owns copy and health-gated ``mark_served``. Agents never see the
 parent model-asset tree — only the allocated ``self/<generation>/`` copy
@@ -53,10 +53,8 @@ def resolve_deploy_image(image: str | None = None) -> str:
         )
     return resolved
 
-DEFAULT_VLLM_PORT = 8000
-DEFAULT_VLLM_BIND_HOST = "0.0.0.0"
-# Configurable shape; images may expose ``vllm serve`` instead — callers may override.
-DEFAULT_VLLM_MODULE = "vllm.entrypoints.openai.api_server"
+DEFAULT_SERVE_PORT = 8000
+DEFAULT_SERVE_BIND_HOST = "0.0.0.0"
 
 
 UrlOpener = Callable[..., object]
@@ -127,55 +125,6 @@ def link_model_tree(source: Path | str, dest: Path | str) -> Path:
                 ) from error
             raise
     return dst
-
-
-def build_vllm_serve_argv(
-    weight_dir: Path | str,
-    *,
-    host: str = DEFAULT_VLLM_BIND_HOST,
-    port: int = DEFAULT_VLLM_PORT,
-    module: str = DEFAULT_VLLM_MODULE,
-    extra: Sequence[str] = (),
-    adapter: Path | str | None = None,
-    adapter_name: str | None = None,
-    max_lora_rank: int | None = None,
-) -> list[str]:
-    """Build a configurable vLLM OpenAI-API server argv.
-
-    Default shape::
-
-        python -m vllm.entrypoints.openai.api_server --model <dir> --host 0.0.0.0 --port <port>
-
-    Override ``module`` / ``extra`` (or pass a full argv to Host.launch_vllm_serve)
-    when the image uses ``vllm serve`` instead.
-
-    With ``adapter``, the server serves ``weight_dir`` *with* that LoRA applied
-    and answers for it under ``adapter_name``, at the rank vLLM must allocate
-    its slots for. The weights stay the base model's: this is how a run scores
-    an adapter candidate without ever merging or copying a base model.
-    """
-    if (adapter is None) != (adapter_name is None) or (adapter is None) != (max_lora_rank is None):
-        raise ValueError("serving an adapter needs the adapter, the name it answers under and its rank")
-    lora = [] if adapter is None else [
-        "--enable-lora",
-        "--lora-modules",
-        f"{adapter_name}={adapter}",
-        "--max-lora-rank",
-        str(int(max_lora_rank)),
-    ]
-    return [
-        "python",
-        "-m",
-        module,
-        "--model",
-        str(weight_dir),
-        "--host",
-        host,
-        "--port",
-        str(int(port)),
-        *lora,
-        *[str(x) for x in extra],
-    ]
 
 
 def serve_url_for(host: str, port: int, *, scheme: str = "http") -> str:
@@ -269,20 +218,16 @@ def wait_serve_healthy(
 
 
 def serve_pid_path(port: int) -> str:
-    """Where ``Host.launch_model_service`` records the server's PID.
-
-    The filename keeps its historical ``vllm-serve-`` prefix: three callers and
-    the deployments they have already started read this exact path, so renaming
-    it would change observable behaviour for nothing. The *name* of this
-    function is neutral because the convention is the Host's, not any serving
-    library's -- a managed service implementation asks for the path instead of
-    writing the literal, which is how the model service contract stopped
-    spelling vLLM.
-    """
-    return f"/tmp/vllm-serve-{int(port)}.pid"
+    """Where ``Host.launch_model_service`` records the server's PID."""
+    return f"/tmp/model-serve-{int(port)}.pid"
 
 
-def worker_local_health_argv(port: int = DEFAULT_VLLM_PORT) -> list[str]:
+def serve_log_path(port: int) -> str:
+    """Where ``Host.launch_model_service`` redirects the server's output."""
+    return f"/tmp/model-serve-{int(port)}.log"
+
+
+def worker_local_health_argv(port: int = DEFAULT_SERVE_PORT) -> list[str]:
     """Argv for worker-local health probe via python3+urllib (no curl/wget).
 
     Worker denylist blocks ``^curl\b``. Returns argv suitable for
@@ -310,14 +255,13 @@ __all__ = [
     "DEFAULT_DEPLOY_IMAGE",
     "resolve_base_model_source",
     "resolve_deploy_image",
-    "DEFAULT_VLLM_BIND_HOST",
-    "DEFAULT_VLLM_MODULE",
-    "DEFAULT_VLLM_PORT",
+    "DEFAULT_SERVE_BIND_HOST",
+    "DEFAULT_SERVE_PORT",
     "UrlOpener",
-    "build_vllm_serve_argv",
     "copy_model_tree",
     "health_check_serve",
     "link_model_tree",
+    "serve_log_path",
     "serve_pid_path",
     "serve_url_for",
     "wait_serve_healthy",

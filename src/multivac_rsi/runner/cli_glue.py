@@ -321,7 +321,7 @@ class CliHarnessGlue:
         if self._serve_url:
             os.environ.setdefault("RSI_SERVE_URL", self._serve_url)
         # Agent driver is separate from the target generation serve URL.  A
-        # local vLLM/SGLang endpoint may drive Codex/DSH/OpenCode/Pi without
+        # local model-server endpoint may drive Codex/DSH/OpenCode/Pi without
         # making the trained model the controller by accident.
         driver_cfg = config.get("agent_driver") if config else None
         self._agent_driver_env = {}

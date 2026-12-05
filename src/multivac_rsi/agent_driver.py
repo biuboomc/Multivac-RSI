@@ -5,7 +5,7 @@ The RSI platform has two independent model roles:
 * the **agent driver** produces the controller's next turn; and
 * the **target model** is trained, deployed and evaluated by a task package.
 
-This module only implements the first role.  A local vLLM/SGLang endpoint is
+This module only implements the first role.  A local model-server endpoint is
 an ``OpenAICompatibleDriver`` with ``kind='local_serve'``; it is not inferred
 from a target generation's ``serve_url``.  Keeping the two explicit prevents
 an accidentally newly-trained model from becoming its own controller.
@@ -486,7 +486,7 @@ Opener = Callable[..., object]
 
 
 class OpenAICompatibleDriver:
-    """HTTP driver for vLLM, SGLang, LiteLLM, NewAPI, or similar servers.
+    """HTTP driver for OpenAI-compatible local or remote model servers.
 
     The implementation intentionally uses the standard library so the core
     platform does not require an SDK.  The server may be local or remote; the

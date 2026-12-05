@@ -53,4 +53,4 @@ def test_host_distinguishes_worker_exit_from_observation_failure():
                 Host.serve_process_alive(host,'lease-test',port=8000)
         else:
             assert Host.serve_process_alive(host,'lease-test',port=8000) is expected
-        assert commands[0][-1]=='/tmp/vllm-serve-8000.pid'
+        assert commands[0][-1]=='/tmp/model-serve-8000.pid'

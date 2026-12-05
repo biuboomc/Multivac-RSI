@@ -55,6 +55,7 @@ from multivac_rsi.candidate import CandidateKind
 from multivac_rsi.compute.lease import LeaseSpec, Role
 from multivac_rsi.config_snapshot import freeze_json, thaw_json
 from multivac_rsi.inference import InferenceCapabilities
+from multivac_rsi.plugin_trees import package_file
 
 
 _WORKER='''import argparse,hashlib,json,pathlib
@@ -231,7 +232,7 @@ class SglangBatchAdapter:
     def run(self,candidate,items,*,service,artifacts):
         config,rows=self.validate_inputs(candidate,items,artifacts=artifacts)
         if self.triton_cache_manager=='same_directory':
-            config={**config,'triton_cache_source':(Path(__file__).parents[1]/'runtime_compat/triton_cache.py').read_text(encoding='utf-8')}
+            config={**config,'triton_cache_source':package_file('multivac_rsi/runtime_compat/triton_cache.py').read_text(encoding='utf-8')}
         source='import json\nCONFIG=json.loads('+repr(json.dumps(config,allow_nan=False))+')\n'+_WORKER
         runner=artifacts.add_text(source,'sglang_batch.py')
         result=service.run(candidate,items,runner=runner,gpu=self.lease.gpu,timeout_s=self.lease.timeout_s,
@@ -260,3 +261,87 @@ class SglangBatchAdapter:
     def collect(self,candidate,items,*,service,artifacts,lease,request_id):
         self.validate_inputs(candidate,items,artifacts=artifacts)
         return self.validate_result(service.collect(lease,request_id),candidate,items,artifacts=artifacts)
+
+
+def create(configuration: Mapping[str, object]) -> SglangBatchAdapter:
+    from multivac_rsi.inference_runtime import inference_lease_from_config
+
+    allowed = {'adapter', 'lease', 'version', 'engine_args', 'sampling', 'dependencies', 'python', 'env', 'chat', 'triton_cache_manager', 'required_input_types'}
+    if set(configuration) - allowed:
+        raise ValueError('unknown SGLang inference configuration fields')
+    lease = inference_lease_from_config(configuration)
+    kwargs = {key: configuration[key] for key in ('engine_args', 'sampling', 'dependencies', 'python', 'env', 'chat', 'triton_cache_manager') if key in configuration}
+    return SglangBatchAdapter(lease, configuration['version'], **kwargs)
+
+
+def catalog_entry():
+    from multivac_rsi.library_catalog import LibraryEntry
+
+    return (
+    LibraryEntry("infer", "sglang", "sgl-project/sglang",
+                 "inference and serving with structured generation",
+                 status="smoke_verified", entrypoint="registered:multivac_rsi.inferencers:sglang",
+                 notes="0.5.6 locked to 46 hashed wheels against the digest-pinned GPU base; on one H200 it served "
+                       "the real 14B Qwen3 checkpoint at 453.9 output tokens/s over 8 concurrent requests, and its "
+                       "greedy decode came out byte-identical to transformers' own on all three probes. It installs "
+                       "torch 2.9.1+cu128 over the base's 2.10.0+cu130 (docs/evidence/2026-10-31-library-locks.json). "
+                       "A platform inference adapter now exists, registered in default_inference_registry beside "
+                       "vllm_batch and built to the same contract: one INFER lease, a worker that checks the "
+                       "candidate and items identities and the dependency pins both before and after generating, and "
+                       "a predictions.json whose protocol_sha256 covers the worker source. Two things in it are "
+                       "SGLang's rather than a preference. Engine.generate returns no prompt text, so there is no "
+                       "echoed prompt to compare the way the vLLM worker does: the worker tokenizes with the "
+                       "checkpoint's own tokenizer, sends input_ids, and requires SGLang's own meta_info "
+                       "prompt_tokens to equal the length it sent. And sampling.n is the adapter's, repeating each "
+                       "item's ids n times in one batch and grouping the completions back by position, so n means "
+                       "here what it means in the vLLM adapter without depending on how a release spells it. On "
+                       "2026-11-02, after the worker was guarded, the adapter ran end to end on one H200 through the "
+                       "real platform path rather than the worker script by hand: scripts/adapter_smoke_platform.py "
+                       "built the compute backend from the site profile, registered the checkpoint and the items as "
+                       "artifacts, and called adapter.run with the inference service out of host.agent_context(), so "
+                       "the lease, the confined tar transfer, the exec and the release are all the platform's own "
+                       "(artifacts/adapter-smoke/sglang.json). The checkpoint is Qwen3-4B-Instruct-2507, "
+                       "8,060,896,487 bytes, sha256 2c2a34fc, and deliberately not the 14B the lock used: the worker "
+                       "hashes the whole model directory twice and the artifact store and the transfer each read it "
+                       "again, so the tree is read five times per run, and 56 GB at the ~100 MB/s this storage gives "
+                       "would have been most of an hour of hashing alone. exit 0, the lease released and terminal, 8 "
+                       "items at one sample each, 146 prompt tokens and 155 completion tokens, every count a measured "
+                       "integer; all eight answers are right, 127x31=3937 among them. The first attempt did not get "
+                       "that far, and what it found is the reason the worker now carries an __main__ guard: Engine "
+                       "starts its scheduler and detokenizer with multiprocessing's spawn method, a spawned child "
+                       "re-imports the worker as __main__, and the unguarded body ran again in each child until "
+                       "multiprocessing refused a process started during that import. Both children died and the "
+                       "parent sat in pipe_read holding the card at 125 W and 0% utilisation until it was killed "
+                       "twelve minutes later, reporting nothing (artifacts/adapter-smoke/sglang-spawn-hang.txt). The "
+                       "second run also confirms the checks and not only the plumbing: predictions.json carried the "
+                       "model, items and protocol digests the adapter had computed before the lease existed; "
+                       "meta_info['prompt_tokens'] equalled the length of the ids each request was given on every "
+                       "row, which is the alignment check tokenizing in the worker was for; and validate_result "
+                       "accepted the shape, the alignment and the token counts. Decoding agrees with the lmdeploy "
+                       "adapter on the same checkpoint and the same prompts, text for text, with the same 146 prompt "
+                       "tokens; sglang's completion_tokens is one higher per row because it counts the stop token. "
+                       "The contract tests are unchanged (tests/test_sglang_batch_adapter.py, with the worker "
+                       "stubbed, so they could never have caught the spawn hang). What one run does not show: n>1, "
+                       "tp_size>1, any model family other than qwen3, and the server entry point -- only in-process "
+                       "Engine has run here. The adapter measures no generation time of its own, so there is no "
+                       "adapter-side tokens/s; the 418.6s lease was dominated by moving and hashing 8 GB, and the "
+                       "453.9 tok/s above is still the library's number and not the adapter's."
+                       " A second adapter for the same library now exists, against a different contract: managed-sglang "
+                       "in multivac_rsi.driver_services, one implementation of the managed model service "
+                       "(docs/MANAGED_DRIVER_SERVICES.md), which serves an OpenAI-compatible endpoint for a run's "
+                       "Driver rather than generating a batch. It has not served here. Every flag and response field "
+                       "it depends on was read out of this locked 0.5.6 release rather than guessed -- "
+                       "sglang.launch_server, the five CLI flags, the model card's max_model_len, /tokenize's "
+                       "prompt-string request, and the allow_auto_truncate-gated ValueError that the OpenAI serving "
+                       "base turns into a 400 -- but SGLang's HTTP server has never been launched on this cluster, "
+                       "only the in-process Engine has, and no digest-pinned image carries SGLang, so no configuration "
+                       "can name one for its image. SGLang's lock also replaces the GPU base's torch, so that image is "
+                       "a layer of its own. This row stays smoke_verified and keeps naming the batch adapter: the "
+                       "status is about the library, and one entry holds one entry point "
+                       "(docs/development_records/2026-11-04-model-service-contract.md)")
+    )
+
+
+from multivac_rsi.inference_runtime import InferenceRegistration  # noqa: E402
+
+registration = InferenceRegistration(factory=create, catalog_entry_fn=catalog_entry)

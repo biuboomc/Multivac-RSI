@@ -83,7 +83,7 @@ def _stream_usage_edit(driver, payload: bytes, request: dict[str, object]):
     evaluated harness does not ask: OpenClaw's rounds were all refused
     ``driver stream has no complete terminal usage receipt`` from
     ``driver_streams.finish()``. The server side cannot stand in for it --
-    vLLM 0.32.0's ``--enable-force-include-usage`` returns ``(True, True)`` and
+    Server-side ``--enable-force-include-usage`` returns ``(True, True)`` and
     so also turns on *continuous* usage, putting a different cumulative receipt
     on every chunk, which the metering then refuses as ``conflicting streaming
     usage receipts``. Measured on WildClaw #15-#18 (2026-11-23/24): six units

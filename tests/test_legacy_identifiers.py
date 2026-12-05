@@ -163,11 +163,11 @@ LIVE = {
     # a request a controller is waiting on, answered by a tool of the same checkout
     "src/multivac_rsi/human_step.py": 1,
     # the output of a batch job the same checkout has just run
-    "src/multivac_rsi/inferencers/lmdeploy.py": 1,
-    "src/multivac_rsi/inferencers/mlx_lm.py": 1,
-    "src/multivac_rsi/inferencers/sglang.py": 1,
-    "src/multivac_rsi/inferencers/tgi.py": 1,
-    "src/multivac_rsi/inferencers/vllm.py": 1,
+    "plugins/multivac-rsi-inferencers-builtin/src/multivac_rsi_inferencers_builtin/lmdeploy.py": 1,
+    "plugins/multivac-rsi-inferencers-builtin/src/multivac_rsi_inferencers_builtin/mlx_lm.py": 1,
+    "plugins/multivac-rsi-inferencers-builtin/src/multivac_rsi_inferencers_builtin/sglang.py": 1,
+    "plugins/multivac-rsi-inferencers-builtin/src/multivac_rsi_inferencers_builtin/tgi.py": 1,
+    "plugins/multivac-rsi-inferencers-builtin/src/multivac_rsi_inferencers_builtin/vllm.py": 1,
     "plugins/multivac-rsi-evals-frameworks/src/multivac_rsi_evals_frameworks/evalscope.py": 1,
     # the AAR judge's RPC, the protocol handed to its worker, an asset the plugin ships
     "plugins/multivac-rsi-evals-aar/src/multivac_rsi_evals_aar/aar_judge_rpc.py": 3,

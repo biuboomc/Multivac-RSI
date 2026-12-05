@@ -661,7 +661,7 @@ def test_a_hook_on_a_plugin_class_must_be_a_classmethod():
 
 
 def test_a_driver_service_that_reads_a_variable_is_checked_too(tmp_path, capsys, monkeypatch):
-    from multivac_rsi.driver_services.vllm import ManagedVllmService
+    from multivac_rsi_serving_builtin.vllm import ManagedVllmService
     _driver_key(monkeypatch, PLAN_HARNESS)
     monkeypatch.setattr(ManagedVllmService, "required_environment",
                         classmethod(lambda cls: ["RSI_P1_SERVICE_KEY"]), raising=False)

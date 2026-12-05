@@ -20,7 +20,7 @@ before.
 
 ``rsibench_gpqa_weights`` is the precedent for leasing and serving a model
 inside an evaluation; the readiness and model-listing checks here are
-:class:`multivac_rsi.driver_services.vllm.ManagedVllmService`'s, including the
+:class:`multivac_rsi_serving_builtin.vllm.ManagedVllmService`'s, including the
 one fact that cost ``v02lora-chain-20261117a`` a whole readiness window -- a
 LoRA card may report ``max_model_len: null``, which states no bound of its own
 rather than a different one.
@@ -187,7 +187,7 @@ class ServeSettings:
 
     def __post_init__(self) -> None:
         from multivac_rsi.agent_cpu import assert_image_digest_pinned
-        from multivac_rsi.driver_services.vllm import RESERVED_SERVER_ARGS, RESERVED_WITH_ADAPTER
+        from multivac_rsi_serving_builtin.vllm import RESERVED_SERVER_ARGS, RESERVED_WITH_ADAPTER
 
         object.__setattr__(self, "image", assert_image_digest_pinned(self.image))
         if not isinstance(self.served_model, str) or not self.served_model.strip():
@@ -296,7 +296,7 @@ _INTERPRETER = re.compile(r"/[A-Za-z0-9_./+-]+")
 def serving_interpreter(value, subject: str) -> str:
     """The interpreter that starts a weights server, as the serving image states it.
 
-    ``multivac_rsi.serve.build_vllm_serve_argv`` writes a bare ``python``, and a
+    ``multivac_rsi_serving_builtin.vllm.build_vllm_serve_argv`` writes a bare ``python``, and a
     vLLM serving image has none on its PATH: the server exits at once with
     "env: 'python': No such file or directory" (pkasmoke07-20261129a's pristine
     reference, three times). Which interpreter runs is the image's to state, so
@@ -310,7 +310,7 @@ def serving_interpreter(value, subject: str) -> str:
 
 def vllm_serve_command(python, weights, **options) -> list[str]:
     """``build_vllm_serve_argv`` run by the image's own interpreter: the one place both serve paths ask."""
-    from multivac_rsi.serve import build_vllm_serve_argv
+    from multivac_rsi_serving_builtin.vllm import build_vllm_serve_argv
     interpreter = serving_interpreter(python, "the serving interpreter")
     return [interpreter, *build_vllm_serve_argv(weights, **options)[1:]]
 
@@ -319,7 +319,7 @@ def serve_argv(settings: ServeSettings, *, weights: str, adapter: str | None,
                rank: int | None, environment: Mapping[str, str]) -> list[str]:
     """The serving command for these weights: alone, or with an adapter over them."""
     from multivac_rsi.driver_services.contract import environment_argv
-    from multivac_rsi.driver_services.vllm import lora_rank
+    from multivac_rsi_serving_builtin.vllm import lora_rank
 
 
     name = settings.served_model
@@ -448,7 +448,7 @@ def served_target(host, settings: ServeSettings, weights: Path, *, adapter: Path
         # vLLM allocates LoRA slots from a fixed set of ranks. Asking it for a
         # rank outside that set fails after the card is held and the base
         # checkpoint is copied in, so the rank is checked before the lease.
-        from multivac_rsi.driver_services.vllm import lora_rank
+        from multivac_rsi_serving_builtin.vllm import lora_rank
 
         lora_rank(rank if settings.max_lora_rank is None else settings.max_lora_rank)
         if settings.max_lora_rank is not None and rank > settings.max_lora_rank:

@@ -301,7 +301,7 @@ def test_the_contract_never_reads_the_merged_tree_out_of_the_lease():
 
 
 def test_the_vllm_service_passes_no_lora_flags_for_merged_weights(tmp_path):
-    from multivac_rsi.driver_services.vllm import ManagedVllmService
+    from multivac_rsi_serving_builtin.vllm import ManagedVllmService
 
     base = base_dir(tmp_path / 'base', model_type='qwen3_5')
     adapter = adapter_dir(tmp_path / 'adapter')
