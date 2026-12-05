@@ -156,6 +156,11 @@ def test_prepare_source_stages_verified_current_record_and_sanitizes(tmp_path, p
     }
     repo = _make_synthetic_repo(tmp_path / "good", problem_dir=problem_dir, short_id=short_id,
                                 baseline=106, board_payload=board)
+    shot_105_dir = repo / "problems" / problem_dir / "shots/bob/shot-105"
+    shot_105_dir.mkdir(parents=True)
+    (shot_105_dir / "certificate.json").write_text(json.dumps({"value": 105}), encoding="utf-8")
+    (shot_105_dir / "SHOT.md").write_text("UNTRUSTED THIRD PARTY SHOT PROSE\n", encoding="utf-8")
+
     shot_dir = repo / "problems" / problem_dir / "shots/alice/shot-101"
     shot_dir.mkdir(parents=True)
     # Include extra formatting/whitespace in shot cert; staged file must be re-serialized pure JSON.
@@ -169,7 +174,10 @@ def test_prepare_source_stages_verified_current_record_and_sanitizes(tmp_path, p
     for inst in (short_id, f"{short_id}-f", f"{short_id}-t"):
         inst_dir = out / "instances" / inst
         assert (inst_dir / "templates/SHOT.md").is_file()
-        assert not (inst_dir / "FEWSHOT.md").exists()
+        assert (inst_dir / "FEWSHOT.md").is_file()
+        assert (inst_dir / "solutions/bob/shot-105/certificate.json").is_file()
+        assert (inst_dir / "solutions/alice/shot-101/certificate.json").is_file()
+        assert not (inst_dir / "solutions/alice/shot-101/SHOT.md").exists()
         assert not (inst_dir / "shots").exists()
 
         staged_cert = inst_dir / "current_record/certificate.json"
@@ -251,7 +259,7 @@ def test_six_accept_fewshots_configs_load_and_wire_latest_framework(cfg_name, pk
     assert patch_harness == f"{{config_dir}}/../task_packages/{pkg_name}/baseline_harness"
 
     patch_src = raw_eval["base_patch"][2]["task_setup"]["options"]["sources"]["data"]
-    assert patch_src["path"] == f"{{site:rsi_root}}/source/sources/{pkg_name}_v2"
+    assert patch_src["path"] == f"{{site:rsi_root}}/source/sources/{pkg_name}_v3"
     assert re.fullmatch(r"[0-9a-f]{64}", patch_src["files"]["SHA256SUMS"])
 
     assert raw["agent"]["worker"]["image"] == "{site:agent_runner_image}"

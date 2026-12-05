@@ -142,9 +142,9 @@
                   },
                   "sources": {
                     "data": {
-                      "path": "{site:rsi_root}/source/sources/fewshots_p008_aes_sbox_circuit_v2",
+                      "path": "{site:rsi_root}/source/sources/fewshots_p008_aes_sbox_circuit_v3",
                       "files": {
-                        "SHA256SUMS": "1dfc91c0f02c29b2cebc97a77677c7cb9f91fe21dcb1ee457e81a5d4d4d44b60"
+                        "SHA256SUMS": "026356f5f7f997d8f30ab7eeba18595ca4833b9eac7be7789fae2fd587b0cafe"
                       }
                     }
                   },

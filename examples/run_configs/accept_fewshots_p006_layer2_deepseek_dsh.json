@@ -142,9 +142,9 @@
                   },
                   "sources": {
                     "data": {
-                      "path": "{site:rsi_root}/source/sources/fewshots_p006_labs_100_v2",
+                      "path": "{site:rsi_root}/source/sources/fewshots_p006_labs_100_v3",
                       "files": {
-                        "SHA256SUMS": "c6516e6c38e94a5ac39cb3a27edc6acdf4d60217c069587e984447e2ee877970"
+                        "SHA256SUMS": "902ffcfdcbca3dca024798b8df20150fc5038e66a2d07b46b6ae07646fdcdbb8"
                       }
                     }
                   },
