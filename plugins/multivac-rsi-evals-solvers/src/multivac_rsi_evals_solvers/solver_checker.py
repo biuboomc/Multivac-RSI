@@ -26,7 +26,9 @@ never values; which fields identify an instance is the task's to say.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from typing import Any
 import hashlib
 import json
 import math
@@ -537,6 +539,134 @@ class SolverCheckerEvaluation:
         """The current designation over ``pool`` (the broker's scored attempts)."""
         from multivac_rsi_evals_solvers.solver_checker_backend import designate_by_pool_rank
         return designate_by_pool_rank(pool, self.metric, baseline_contends=baseline_contends)
+
+    @classmethod
+    def chart_pool_scores(
+        cls,
+        base_run_dir: Path,
+        attempt_ids: Sequence[str],
+        *,
+        evaluation_options: Mapping[str, Any] | None = None,
+        state: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Re-score completed attempts against one shared pool for chart display, or None for non-pool metrics."""
+        from multivac_rsi_evals_solvers.solver_checker_backend import (
+            _ID,
+            BASELINE,
+            LEXICOGRAPHIC_POOL,
+            SolverCheckerError,
+            rescore_pool_fast,
+        )
+
+        base = Path(base_run_dir)
+        metric = evaluation_options.get("metric") if isinstance(evaluation_options, Mapping) else None
+        if not isinstance(metric, Mapping):
+            proto_path = base / "heval/solver_checker_protocol.json"
+            if proto_path.is_file() and not proto_path.is_symlink():
+                try:
+                    proto = json.loads(proto_path.read_text(encoding="utf-8"))
+                    if isinstance(proto, Mapping) and isinstance(proto.get("metric"), Mapping):
+                        metric = proto["metric"]
+                except (OSError, ValueError):
+                    metric = None
+        if not isinstance(metric, Mapping):
+            cfg_path = base / "control/run_config.json"
+            if cfg_path.is_file() and not cfg_path.is_symlink():
+                try:
+                    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+                    ts_eval = ((cfg.get("task_setup") or {}).get("options") or {}).get("evaluation") or {}
+                    ev = ts_eval if isinstance(ts_eval, Mapping) and ts_eval else (cfg.get("evaluation") or {})
+                    opts = ev.get("options") if isinstance(ev, Mapping) else None
+                    if isinstance(opts, Mapping) and isinstance(opts.get("metric"), Mapping):
+                        metric = opts["metric"]
+                except (OSError, ValueError):
+                    metric = None
+        if not isinstance(metric, Mapping) or metric.get("score") != LEXICOGRAPHIC_POOL:
+            return None
+        cap = metric.get("points_cap")
+        dec = metric.get("decimal_places")
+        if (isinstance(cap, bool) or not isinstance(cap, int) or cap < 1
+                or isinstance(dec, bool) or not isinstance(dec, int) or dec < 0):
+            return None
+
+        heval_root = base / "heval"
+        if not heval_root.is_dir() or heval_root.is_symlink():
+            return None
+        heval_real = heval_root.resolve()
+
+        def _contained_eval_dir(candidate: Path) -> Path | None:
+            try:
+                cand_real = candidate.resolve()
+            except OSError:
+                return None
+            if cand_real == heval_real or not cand_real.is_relative_to(heval_real):
+                return None
+            probe = candidate
+            while True:
+                if probe.is_symlink():
+                    return None
+                if probe == heval_root or probe == heval_real:
+                    break
+                parent = probe.parent
+                if parent == probe:
+                    break
+                probe = parent
+            cur = heval_root
+            for part in cand_real.relative_to(heval_real).parts:
+                cur = cur / part
+                if cur.is_symlink():
+                    return None
+            results_file = cur / "private_instance_results.json"
+            if not cur.is_dir() or results_file.is_symlink() or not results_file.is_file():
+                return None
+            return cur
+
+        eval_root = heval_root / "evaluation_runs"
+        cand_evals = state.get("candidate_evaluations") if isinstance(state, Mapping) else None
+        pool_entries: list[dict[str, str]] = []
+        seen_aids: set[str] = set()
+        for raw_aid in attempt_ids:
+            if not isinstance(raw_aid, str) or not raw_aid or raw_aid == BASELINE or raw_aid in seen_aids:
+                continue
+            if not _ID.fullmatch(raw_aid):
+                continue
+            eval_dir = _contained_eval_dir(eval_root / raw_aid) if (eval_root.is_dir() and not eval_root.is_symlink()) else None
+            if eval_dir is None and isinstance(cand_evals, Mapping):
+                handle = (cand_evals.get(raw_aid) or {}).get("handle")
+                recorded_dir = handle.get("run_dir") if isinstance(handle, Mapping) else None
+                if isinstance(recorded_dir, str) and recorded_dir:
+                    eval_dir = _contained_eval_dir(Path(recorded_dir))
+            if eval_dir is not None:
+                seen_aids.add(raw_aid)
+                pool_entries.append({"attempt_id": raw_aid, "evaluation_run_dir": str(eval_dir)})
+
+        if not pool_entries:
+            return None
+        try:
+            res = rescore_pool_fast(pool_entries, metric, baseline_contends=True, include_head_to_head=False)
+        except SolverCheckerError:
+            return None
+        if not isinstance(res, Mapping):
+            return None
+        pool_share = res.get("pool_share_by_attempt") or {}
+        ranks = res.get("rank_by_attempt") or {}
+        scored_aids = [entry["attempt_id"] for entry in pool_entries]
+        points = {aid: float(pool_share[aid]) for aid in scored_aids if aid in pool_share}
+        if not points:
+            return None
+        cand_raw_ranks = [int(ranks[aid]) for aid in scored_aids if aid in ranks]
+        rank_lookup = {
+            raw_r: 1 + sum(1 for other in cand_raw_ranks if other < raw_r)
+            for raw_r in set(cand_raw_ranks)
+        }
+        candidate_ranks = {aid: rank_lookup[int(ranks[aid])] for aid in scored_aids if aid in ranks}
+        return {
+            "points": points,
+            "baseline": float(pool_share[BASELINE]) if BASELINE in pool_share else None,
+            "designated_attempt": res.get("attempt_id"),
+            "ranks": candidate_ranks,
+            "pool_size": len(pool_entries),
+        }
 
     def final_arm_scores(self, arms):
         """The final protocol's arms, each scored against the others (order-free)."""

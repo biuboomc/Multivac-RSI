@@ -795,8 +795,16 @@ def verdict(run: Path, monitor: dict | None = None) -> dict:
 
 
 def _chart_files(run: Path) -> list:
-    """The journals a step chart is read from; any of them changing redraws it."""
-    return [run / "gate_audit.jsonl", run / "monitor_trajectory.jsonl", run / "ledger.jsonl"]
+    """The journals and broker state a step chart is read from; any changing redraws it."""
+    files = []
+    for _, folder in _tree(Path(run)):
+        files.extend((
+            folder / "gate_audit.jsonl",
+            folder / "monitor_trajectory.jsonl",
+            folder / "ledger.jsonl",
+            folder / "heval/broker_state.json",
+        ))
+    return files
 
 
 #: How many points of the step chart a summary carries for a small chart in a list or a card.
@@ -835,11 +843,15 @@ def attempt_summary_from_curve(curve: dict) -> dict:
     gain = None
     if best is not None and first is not None:
         gain = best - first if direction == "maximize" else first - best
-    return {"attempts": len(scores), "best": best, "first": first, "gain": gain,
-            "direction": direction, "metric": curve.get("metric"),
-            "status": curve.get("status") or "unavailable",
-            # The best-so-far line, thinned, for the small step chart a list row or a card draws.
-            "steps": summary_steps(curve)}
+    out = {"attempts": len(scores), "best": best, "first": first, "gain": gain,
+           "direction": direction, "metric": curve.get("metric"),
+           "status": curve.get("status") or "unavailable",
+           # The best-so-far line, thinned, for the small step chart a list row or a card draws.
+           "steps": summary_steps(curve)}
+    if curve.get("pool_rescored"):
+        out["pool_rescored"] = True
+        out["pool_size"] = curve.get("pool_size")
+    return out
 
 
 def attempt_summary(run: Path) -> dict:

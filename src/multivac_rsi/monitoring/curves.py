@@ -226,6 +226,43 @@ def _clip(text, limit: int) -> str | None:
     return str(text)[:limit] if text else None
 
 
+def _pool_chart_scores(base: Path, state: dict, rows: list[dict]) -> dict | None:
+    """Ask the base run's evaluation plugin (if any) to rescore pool-ranked attempts on one shared pool."""
+    run_config = _json(base / "control/run_config.json")
+    task_setup = _dict(run_config.get("task_setup"))
+    evaluation = _dict(_dict(task_setup.get("options")).get("evaluation")) or _dict(run_config.get("evaluation"))
+    selection = evaluation.get("plugin")
+    if not isinstance(selection, str) or not selection.strip():
+        return None
+    eval_options = _dict(evaluation.get("options"))
+    attempt_ids = [row["attempt_id"] for row in rows if row.get("kind") != "reference" and row.get("attempt_id")]
+    if not attempt_ids:
+        return None
+    try:
+        from multivac_rsi.plugin_reference import needs_package_root, resolve
+        package_root = None
+        if needs_package_root(selection):
+            pkg = run_config.get("package")
+            if isinstance(pkg, str) and pkg:
+                candidate = Path(pkg)
+                if candidate.is_dir():
+                    package_root = candidate
+        entry, = resolve("multivac_rsi.task_evaluations", (selection,), package_root=package_root)
+        plugin_cls = entry.load()
+        hook = getattr(plugin_cls, "chart_pool_scores", None)
+        if not callable(hook):
+            return None
+        result = hook(base, attempt_ids, evaluation_options=eval_options, state=state)
+    except (OSError, ValueError, KeyError, TypeError, ImportError, AttributeError):
+        return None
+    if not isinstance(result, dict):
+        return None
+    pts = result.get("points")
+    if not isinstance(pts, dict) or not pts:
+        return None
+    return result
+
+
 def step_chart(root: Path, *, metrics: dict | None = None) -> dict:
     """Best-so-far score against cumulative stack tokens; every attempt carries its rationale and
     every upper-layer decision its note. ``metrics`` (Monitor configuration) may set the direction."""
@@ -246,8 +283,44 @@ def step_chart(root: Path, *, metrics: dict | None = None) -> dict:
         return {"label": headline(record.get("rationale")), "rationale": _clip(record.get("rationale"), 4000),
                 "changed_surface": record.get("changed_surface")}
 
+    raw_rows = _rows(runs, base, usage, state, primary)
+    pool = _pool_chart_scores(base, state, raw_rows)
+    if pool is not None:
+        pool_points = _dict(pool.get("points"))
+        pool_ranks = _dict(pool.get("ranks"))
+        pool_size = pool.get("pool_size")
+        baseline_score = pool.get("baseline")
+        rescored_rows = []
+        for row in raw_rows:
+            if row["kind"] == "reference":
+                if _finite(baseline_score):
+                    old_score = row["score"]
+                    row = {**row, "score": float(baseline_score), "score_at_submit": old_score}
+            else:
+                aid = row["attempt_id"]
+                rescored = pool_points.get(aid)
+                old_score = row["score"]
+                if _finite(rescored):
+                    row = {
+                        **row,
+                        "score": float(rescored),
+                        "score_at_submit": old_score,
+                        "pool_rank": pool_ranks.get(aid),
+                        "pool_size": pool_size,
+                    }
+                else:
+                    row = {
+                        **row,
+                        "score": None,
+                        "score_at_submit": old_score,
+                        "pool_rank": None,
+                        "pool_size": pool_size,
+                    }
+            rescored_rows.append(row)
+        raw_rows = rescored_rows
+
     points, best = [], None
-    for row in _rows(runs, base, usage, state, primary):
+    for row in raw_rows:
         improved = None
         if better is not None and _finite(row["score"]):
             if row["kind"] == "reference":
@@ -288,6 +361,11 @@ def step_chart(root: Path, *, metrics: dict | None = None) -> dict:
                            "auto": bool(decision.get("auto")), "note": _clip(decision.get("note"), 4000),
                            "at": _iso(moment), "stack_tokens": _stack_tokens(usage, moment)})
     layers.sort(key=lambda a: (a["at"], a["layer"]))
-    return {"status": "ok", "base": base.relative_to(root).as_posix(), "metric": primary, "direction": direction,
-            "selected_attempt": state.get("selected_attempt_id"), "points": points, "pending": pending,
-            "layers": layers, "total_tokens": _stack_tokens(usage, math.inf)}
+    out = {"status": "ok", "base": base.relative_to(root).as_posix(), "metric": primary, "direction": direction,
+           "selected_attempt": state.get("selected_attempt_id"), "points": points, "pending": pending,
+           "layers": layers, "total_tokens": _stack_tokens(usage, math.inf)}
+    if pool is not None:
+        out["pool_rescored"] = True
+        out["pool_size"] = pool.get("pool_size")
+        out["designated_attempt"] = pool.get("designated_attempt")
+    return out

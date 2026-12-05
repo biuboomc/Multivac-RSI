@@ -27,6 +27,7 @@ Host still measures and records everything; the final comparison is unchanged.
 from __future__ import annotations
 
 import base64
+from collections import OrderedDict
 from collections.abc import Mapping
 import fnmatch
 from concurrent.futures import ThreadPoolExecutor
@@ -34,6 +35,11 @@ from dataclasses import asdict
 import hashlib
 import json
 import math
+import os
+try:
+    import orjson as _orjson
+except ImportError:
+    _orjson = None
 from pathlib import Path
 import re
 import shutil
@@ -489,6 +495,176 @@ def _is_measured(result, metric=None) -> bool:
     return True
 
 
+def _canonical_rle(pairs) -> tuple[tuple[float, int], ...]:
+    """Validate and canonicalize a run-length vector, merging adjacent equal runs.
+
+    Enforces the exact same invariants as :func:`expand_rle` while keeping the
+    run-length representation compact so lexicographic comparison runs in
+    ``O(len(a) + len(b))`` instead of expanding 50k-float dense tuples.
+    """
+    if isinstance(pairs, (str, bytes)) or not isinstance(pairs, (list, tuple)):
+        raise SolverCheckerError("a run-length vector is a list of [value, count] pairs")
+    merged: list[tuple[float, int]] = []
+    prev_v: float | None = None
+    prev_c = 0
+    isfinite = math.isfinite
+    for item in pairs:
+        if isinstance(item, (str, bytes)) or not isinstance(item, (list, tuple)) or len(item) != 2:
+            raise SolverCheckerError("a run-length vector is a list of [value, count] pairs")
+        value, count = item
+        tv = type(value)
+        if tv is float:
+            if not isfinite(value):
+                raise SolverCheckerError("a run-length vector's values are finite numbers")
+            fv = value
+        elif tv is int:
+            fv = float(value)
+        elif isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value):
+            raise SolverCheckerError("a run-length vector's values are finite numbers")
+        else:
+            fv = float(value)
+        tc = type(count)
+        if tc is int:
+            if count < 1:
+                raise SolverCheckerError("a run-length vector's counts are positive integers")
+        elif isinstance(count, bool) or not isinstance(count, int) or count < 1:
+            raise SolverCheckerError("a run-length vector's counts are positive integers")
+        if prev_v is None:
+            prev_v = fv
+            prev_c = count
+        elif fv == prev_v:
+            prev_c += count
+        else:
+            merged.append((prev_v, prev_c))
+            prev_v = fv
+            prev_c = count
+    if prev_v is None:
+        raise SolverCheckerError("a run-length vector encodes at least one value")
+    merged.append((prev_v, prev_c))
+    return tuple(merged)
+
+
+def _rle_at(result, metric) -> tuple[tuple[float, int], ...]:
+    """Canonical RLE load vector for ``result``, enforcing the exact same checks as :func:`_vector_at`."""
+    want = metric.get("decimal_places")
+    if isinstance(want, bool) or not isinstance(want, int) or want < 0:
+        raise SolverCheckerError(
+            "a " + LEXICOGRAPHIC_POOL + " metric must declare decimal_places: the official order is"
+            " read at a stated precision, and the same vectors compared at another one are a"
+            " different order")
+    got = result.get("saturations_decimal_places")
+    if isinstance(got, bool) or not isinstance(got, int) or got != want:
+        raise SolverCheckerError(
+            "saturations_decimal_places is %r; a " % (got,) + LEXICOGRAPHIC_POOL
+            + " metric at %d decimal places cannot compare it, because the checker"
+            " has to be asked for that precision" % (want,))
+    rle = _canonical_rle(result["saturations_rle"])
+    declared = result.get("saturations_length")
+    if declared is not None:
+        if isinstance(declared, bool) or not isinstance(declared, int) or declared < 0:
+            raise SolverCheckerError("saturations_length must be a non-negative integer")
+        total_len = sum(c for _, c in rle)
+        if total_len != declared:
+            raise SolverCheckerError(
+                "the load vector expands to " + str(total_len) + " entries but declares "
+                + str(declared))
+    return rle
+
+
+def _compare_rle(a, b) -> int:
+    """Compare two RLE vectors lexicographically in ``O(len(a) + len(b))`` without expansion.
+
+    Matches Python tuple comparison ``expand_rle(a) < / == / > expand_rle(b)`` bit-for-bit,
+    including ties, prefix lengths, negative/zero/positive floats, and unmerged adjacent runs.
+    """
+    if a is b or a == b:
+        return 0
+    ia = ib = 0
+    na, nb = len(a), len(b)
+    if na == 0 or nb == 0:
+        return -1 if na < nb else (1 if na > nb else 0)
+    rem_a = a[0][1]
+    rem_b = b[0][1]
+    while True:
+        va = a[ia][0]
+        vb = b[ib][0]
+        if va != vb:
+            return -1 if va < vb else 1
+        if rem_a < rem_b:
+            rem_b -= rem_a
+            ia += 1
+            if ia == na:
+                return -1
+            rem_a = a[ia][1]
+        elif rem_b < rem_a:
+            rem_a -= rem_b
+            ib += 1
+            if ib == nb:
+                return 1
+            rem_b = b[ib][1]
+        else:
+            ia += 1
+            ib += 1
+            if ia == na:
+                return 0 if ib == nb else -1
+            if ib == nb:
+                return 1
+            rem_a = a[ia][1]
+            rem_b = b[ib][1]
+
+
+class _RleVector:
+    """Comparable wrapper around a canonical RLE load vector for sorting and ranking."""
+
+    __slots__ = ("rle",)
+
+    def __init__(self, pairs, *, _canonical: bool = False):
+        self.rle = pairs if _canonical else _canonical_rle(pairs)
+
+    def __lt__(self, other) -> bool:
+        if not isinstance(other, _RleVector):
+            return NotImplemented
+        return _compare_rle(self.rle, other.rle) < 0
+
+    def __le__(self, other) -> bool:
+        if not isinstance(other, _RleVector):
+            return NotImplemented
+        return _compare_rle(self.rle, other.rle) <= 0
+
+    def __gt__(self, other) -> bool:
+        if not isinstance(other, _RleVector):
+            return NotImplemented
+        return _compare_rle(self.rle, other.rle) > 0
+
+    def __ge__(self, other) -> bool:
+        if not isinstance(other, _RleVector):
+            return NotImplemented
+        return _compare_rle(self.rle, other.rle) >= 0
+
+    def __eq__(self, other) -> bool:
+        if not isinstance(other, _RleVector):
+            return NotImplemented
+        return self.rle == other.rle
+
+    def __ne__(self, other) -> bool:
+        if not isinstance(other, _RleVector):
+            return NotImplemented
+        return self.rle != other.rle
+
+    def __hash__(self) -> int:
+        return hash(self.rle)
+
+    def __repr__(self) -> str:
+        return f"_RleVector({self.rle!r})"
+
+
+def _reference_rle(reference, metric) -> tuple[tuple[float, int], ...] | None:
+    """Canonical RLE of a reference record when it carries saturations_rle."""
+    if isinstance(reference, dict) and reference.get("saturations_rle") is not None:
+        return _rle_at(reference, metric)
+    return None
+
+
 def _vector_at(result, metric) -> tuple[float, ...]:
     """One instance's vector, refused unless produced at the precision the rule reads.
 
@@ -618,6 +794,111 @@ def _head_to_head(vec_a, vec_b, instances) -> dict[str, int]:
     return {"wins": wins, "ties": ties, "losses": losses}
 
 
+_POOL_ATTEMPT_CACHE: OrderedDict[tuple[str, int, int, int, int], dict[str, tuple]] = OrderedDict()
+_POOL_ATTEMPT_CACHE_LOCK = threading.Lock()
+_POOL_ATTEMPT_CACHE_LIMIT = 512
+_REF_RLE_INTERN: OrderedDict[tuple[tuple[float, int], ...], _RleVector] = OrderedDict()
+_REF_RLE_INTERN_LIMIT = 256
+_LAST_RAW_REF_BY_INST: OrderedDict[tuple[str, int], tuple[dict, _RleVector]] = OrderedDict()
+_LAST_RAW_REF_LIMIT = 256
+
+
+def _intern_ref_vec(rle: tuple[tuple[float, int], ...]) -> _RleVector:
+    with _POOL_ATTEMPT_CACHE_LOCK:
+        hit = _REF_RLE_INTERN.get(rle)
+        if hit is not None:
+            _REF_RLE_INTERN.move_to_end(rle)
+            return hit
+        vec = _RleVector(rle, _canonical=True)
+        _REF_RLE_INTERN[rle] = vec
+        _REF_RLE_INTERN.move_to_end(rle)
+        while len(_REF_RLE_INTERN) > _REF_RLE_INTERN_LIMIT:
+            _REF_RLE_INTERN.popitem(last=False)
+        return vec
+
+
+def _cached_reference_vec(name: str, raw_ref, metric, want: int) -> _RleVector | None:
+    if not isinstance(raw_ref, dict) or raw_ref.get("saturations_rle") is None:
+        return None
+    dec = raw_ref.get("saturations_decimal_places")
+    if type(dec) is int and dec == want:
+        key = (name, want)
+        with _POOL_ATTEMPT_CACHE_LOCK:
+            cached = _LAST_RAW_REF_BY_INST.get(key)
+        if cached is not None and cached[0] == raw_ref:
+            return cached[1]
+    ref_rle = _rle_at(raw_ref, metric)
+    ref_vec = _intern_ref_vec(ref_rle)
+    if type(dec) is int and dec == want:
+        key = (name, want)
+        with _POOL_ATTEMPT_CACHE_LOCK:
+            _LAST_RAW_REF_BY_INST[key] = (raw_ref, ref_vec)
+            _LAST_RAW_REF_BY_INST.move_to_end(key)
+            while len(_LAST_RAW_REF_BY_INST) > _LAST_RAW_REF_LIMIT:
+                _LAST_RAW_REF_BY_INST.popitem(last=False)
+    return ref_vec
+
+
+def _loads_json_bytes(raw: bytes):
+    if _orjson is not None:
+        try:
+            return _orjson.loads(raw)
+        except ValueError:
+            pass
+    return json.loads(raw.decode("utf-8"))
+
+
+def _extract_pool_attempt(attempt_id: str, path: Path, metric) -> dict[str, tuple]:
+    """Load and validate one attempt's compact RLE per-instance data, cached by file identity."""
+    want = metric.get("decimal_places")
+    if isinstance(want, bool) or not isinstance(want, int) or want < 0:
+        raise SolverCheckerError(
+            "a " + LEXICOGRAPHIC_POOL + " metric must declare decimal_places: the official order is"
+            " read at a stated precision, and the same vectors compared at another one are a"
+            " different order")
+    try:
+        resolved = os.path.abspath(path)
+        st = path.stat()
+    except OSError as error:
+        raise SolverCheckerError(
+            "cannot read attempt %s's per-instance detail at %s, so the final pool is"
+            " incomplete and every recomputed score would be measured against the wrong pool:"
+            " %s" % (attempt_id, path, error)) from error
+    cache_key = (resolved, st.st_ino, st.st_mtime_ns, st.st_size, want)
+    with _POOL_ATTEMPT_CACHE_LOCK:
+        hit = _POOL_ATTEMPT_CACHE.get(cache_key)
+        if hit is not None:
+            _POOL_ATTEMPT_CACHE.move_to_end(cache_key)
+            return hit
+    try:
+        detail = _loads_json_bytes(path.read_bytes())
+    except (OSError, ValueError) as error:
+        raise SolverCheckerError(
+            "cannot read attempt %s's per-instance detail at %s, so the final pool is"
+            " incomplete and every recomputed score would be measured against the wrong pool:"
+            " %s" % (attempt_id, path, error)) from error
+    if not isinstance(detail, dict) or not detail:
+        raise SolverCheckerError(
+            "attempt %s's per-instance detail is not a mapping of instances" % attempt_id)
+    extracted: dict[str, tuple] = {}
+    for name, entry in detail.items():
+        if not isinstance(entry, dict):
+            extracted[name] = (None, None, None, None)
+            continue
+        raw_ref = entry.get("reference")
+        ref_vec = _cached_reference_vec(name, raw_ref, metric, want)
+        measured = _is_measured(entry, _POOL_MODE)
+        vec = _RleVector(_rle_at(entry, metric), _canonical=True) if measured else None
+        obj = float(entry["objective"]) if measured else None
+        extracted[name] = (vec, obj, ref_vec, raw_ref if ref_vec is not None else None)
+    with _POOL_ATTEMPT_CACHE_LOCK:
+        _POOL_ATTEMPT_CACHE[cache_key] = extracted
+        _POOL_ATTEMPT_CACHE.move_to_end(cache_key)
+        while len(_POOL_ATTEMPT_CACHE) > _POOL_ATTEMPT_CACHE_LIMIT:
+            _POOL_ATTEMPT_CACHE.popitem(last=False)
+    return extracted
+
+
 def _rank_contenders(attempt_ids, instances, vectors, objectives, order, baseline, cap,
                      *, baseline_contends=False):
     """Rank a contender subset on the exact same pool using official points + tie-breakers."""
@@ -625,27 +906,58 @@ def _rank_contenders(attempt_ids, instances, vectors, objectives, order, baselin
     include_baseline = bool(baseline_contends and baseline)
     if include_baseline:
         contenders.insert(0, BASELINE)
-    points, nb_of, beats_of, other_count_of, best_known = {}, {}, {}, {}, {}
-    for aid in contenders:
-        nb_by, beats_by, count_by, total, unbeaten = {}, {}, {}, 0.0, 0
-        for name in instances:
-            mine = vectors[name][aid]
-            others = [vectors[name][other_id] for other_id in contenders if other_id != aid]
-            if name in baseline and aid != BASELINE and not include_baseline:
-                others.append(baseline[name])
-            count_by[name] = len(others)
-            if mine is None:
-                # No measurable solution: no points, and nothing to compare.
-                nb_by[name] = None
-                beats_by[name] = 0
-                continue
-            nb_by[name] = sum(1 for other in others if other is not None and other < mine)
-            beats_by[name] = sum(1 for other in others if other is None or other > mine)
-            total += max(0, cap - nb_by[name])
-            unbeaten += nb_by[name] == 0
-        points[aid], nb_of[aid], beats_of[aid], other_count_of[aid], best_known[aid] = (
-            total, nb_by, beats_by, count_by, unbeaten
-        )
+    points = {aid: 0.0 for aid in contenders}
+    nb_of = {aid: {} for aid in contenders}
+    beats_of = {aid: {} for aid in contenders}
+    other_count_of = {aid: {} for aid in contenders}
+    best_known = {aid: 0 for aid in contenders}
+
+    n_contenders = len(contenders)
+    for name in instances:
+        vec_map = vectors[name]
+        has_baseline = name in baseline
+        measured: list[tuple] = []
+        unmeasured_aids: list = []
+        for aid in contenders:
+            vec = vec_map[aid]
+            if vec is None:
+                unmeasured_aids.append(aid)
+            else:
+                measured.append((vec, aid))
+        unmeasured_count = len(unmeasured_aids)
+        extra_baseline = has_baseline and not include_baseline
+        if extra_baseline:
+            measured.append((baseline[name], None))
+        measured.sort(key=lambda item: item[0])
+        total_measured = len(measured)
+
+        for aid in unmeasured_aids:
+            nb_of[aid][name] = None
+            beats_of[aid][name] = 0
+            other_count_of[aid][name] = (n_contenders - 1) + (1 if (extra_baseline and aid != BASELINE) else 0)
+
+        idx = 0
+        strictly_better = 0
+        while idx < total_measured:
+            group_vec = measured[idx][0]
+            end = idx + 1
+            while end < total_measured and measured[end][0] == group_vec:
+                end += 1
+            strictly_worse = total_measured - end
+            beats_val = strictly_worse + unmeasured_count
+            pts_val = max(0, cap - strictly_better)
+            unbeaten_inc = 1 if strictly_better == 0 else 0
+            for pos in range(idx, end):
+                aid = measured[pos][1]
+                if aid is None:
+                    continue
+                nb_of[aid][name] = strictly_better
+                beats_of[aid][name] = beats_val
+                other_count_of[aid][name] = (n_contenders - 1) + (1 if (extra_baseline and aid != BASELINE) else 0)
+                points[aid] += pts_val
+                best_known[aid] += unbeaten_inc
+            strictly_better += end - idx
+            idx = end
 
     def key(aid):
         worst = max(objectives[aid]) if objectives[aid] else float("inf")
@@ -655,79 +967,53 @@ def _rank_contenders(attempt_ids, instances, vectors, objectives, order, baselin
     return ranked, points, nb_of, beats_of, other_count_of, best_known, key
 
 
-def designate_by_pool_rank(pool, metric, *, baseline_contends=False):
-    """The attempt to designate, by recomputing ``max(0, R - nb)`` over the final pool.
-
-    ``nb`` is recounted here against *every* completed attempt, so all of them
-    are ranked on the same basis. An attempt is not its own opponent; the
-    baseline is one, and it needs no separate source because each attempt's
-    detail file records the reference it was scored against.
-
-    An instance an attempt has no measurable solution for scores 0 for that
-    attempt (the rules: 0 if the solution is infeasible or missing), and such a
-    solution is never strictly better than anyone's, so it raises nobody's
-    ``nb``.
-
-    Ties are broken by :data:`TIE_BREAK_ORDER`: the rules' own key first -- the
-    number of instances where nobody did strictly better -- then two of ours.
-    The last of ours is the earlier attempt, so the same pool designates the
-    same attempt twice.
-
-    Returns None for an empty pool, which lets the platform fall back and
-    record that it did, rather than inventing a candidate out of no attempts.
-
-    ``baseline_contends`` ranks the baseline as a contender too, earliest of
-    all, so that an attempt only leads if it is ahead of the baseline as well:
-    that is what ``improved`` asks (``EvalBroker._pool_improved``). When the
-    baseline leads, ``attempt_id`` is None and ``baseline_leads`` is True. A
-    final designation never passes it: it has to name an attempt.
-    """
+def rescore_pool_fast(pool, metric, *, baseline_contends=False, include_head_to_head=True):
+    """Fast exact RLE-based pool rescoring matching :func:`designate_by_pool_rank` bit-for-bit."""
     entries = [item for item in pool if item]
     if not entries:
         return None
     cap = _points_cap(metric)
-    details = _attempt_details(entries)
-    order = {str(item["attempt_id"]): index for index, item in enumerate(entries)}
+    details = {}
+    order = {}
+    for index, item in enumerate(entries):
+        attempt_id = str((item or {}).get("attempt_id") or "")
+        where = (item or {}).get("evaluation_run_dir")
+        if not attempt_id or not where:
+            raise SolverCheckerError(
+                "a pool entry has no attempt id or no evaluation directory, so the final pool"
+                " cannot be recomputed: " + repr(item))
+        details[attempt_id] = _extract_pool_attempt(
+            attempt_id, Path(where) / "private_instance_results.json", metric)
+        order[attempt_id] = index
 
     instances = sorted({name for detail in details.values() for name in detail})
     vectors: dict = {name: {} for name in instances}
     baseline: dict = {}
-    #: Which attempt each instance's baseline vector was read from, so that a
-    #: disagreement can name both sides rather than just report one.
     reference_from: dict = {}
     objectives: dict = {aid: [] for aid in details}
     baseline_objectives: dict = {}
     for aid, detail in details.items():
         for name in instances:
-            entry = detail.get(name)
-            if not isinstance(entry, dict):
+            item = detail.get(name)
+            if item is None:
                 vectors[name][aid] = None
                 continue
-            # Read on every attempt, not only until one is found: the point of
-            # reading the later ones is to find out whether they agree.
-            reference = _reference_vector(entry.get("reference"), metric)
-            if reference is not None:
+            vec, obj, ref_vec, raw_ref = item
+            if ref_vec is not None:
                 known = baseline.get(name)
                 if known is None:
-                    baseline[name], reference_from[name] = reference, aid
-                    baseline_objectives[name] = reference_objective(entry.get("reference"))
-                elif reference != known:
-                    # The same choice this module makes for a precision
-                    # mismatch, and for the same reason: the disagreement means
-                    # these attempts did not run under one protocol, so ranking
-                    # them together would score them on a basis neither used.
-                    # Keeping the first-read reference would decide that
-                    # silently, at the one point in the run that picks an answer.
+                    baseline[name], reference_from[name] = ref_vec, aid
+                    baseline_objectives[name] = reference_objective(raw_ref)
+                elif ref_vec is not known and ref_vec != known:
                     raise SolverCheckerError(
                         "two attempts were scored against different references for " + name
                         + " (" + str(reference_from[name]) + " and " + str(aid) + "), so their"
                         " points are not comparable and this pool cannot designate. The"
                         " references are pinned by the source manifest, so this means the pool"
                         " spans two sources rather than that one attempt is wrong")
-            measured = _is_measured(entry, _POOL_MODE)
-            vectors[name][aid] = _vector_at(entry, metric) if measured else None
-            if measured:
-                objectives[aid].append(float(entry["objective"]))
+            vectors[name][aid] = vec
+            if vec is not None and obj is not None:
+                objectives[aid].append(obj)
 
     if baseline:
         for name in instances:
@@ -763,6 +1049,34 @@ def designate_by_pool_rank(pool, metric, *, baseline_contends=False):
         for aid in ranked
     }
     rank_by_attempt = {aid: idx + 1 for idx, aid in enumerate(ranked)}
+    out = {
+        "attempt_id": None if winner == BASELINE else winner,
+        **({"baseline_leads": winner == BASELINE} if baseline_contends else {}),
+        "points_cap": cap,
+        "pool_at_final": len(details) + (1 if baseline else 0),
+        "official_points_final": points[winner],
+        "best_known_final": best_known[winner],
+        "nb_final_by_instance": {name: value for name, value in nb_of[winner].items()
+                                 if value is not None},
+        "beats_final_by_instance": dict(beats_of[winner]),
+        "points_final_by_attempt": dict(points),
+        "best_known_by_attempt": dict(best_known),
+        "score_at_submit_by_attempt": {str(item["attempt_id"]): item.get("score")
+                                       for item in entries},
+        "pool_share_by_attempt": pool_share_by_attempt,
+        "rank_by_attempt": rank_by_attempt,
+        "tie_break_order": list(TIE_BREAK_ORDER),
+        "tie_break_used": used,
+        "why_different": (
+            "the score recorded when an attempt was submitted was measured against the pool as it"
+            " was then; this one is measured against all %d participants. R is fixed, so the two"
+            " are on the same scale, but they are not the same measurement and neither bounds the"
+            " other: a member that is better lowers a score and one that is worse does not raise"
+            " it under this form" % (len(details) + (1 if baseline else 0))),
+    }
+    if not include_head_to_head:
+        return out
+
     attempt_vectors = {aid: {name: vectors[name][aid] for name in instances} for aid in details}
     if baseline:
         baseline_vec_map = {name: baseline.get(name) for name in instances}
@@ -806,34 +1120,40 @@ def designate_by_pool_rank(pool, metric, *, baseline_contends=False):
         if opponent_vec is not None:
             vs_designated_by_attempt[aid] = _head_to_head(attempt_vectors[aid], opponent_vec, instances)
 
-    return {
-        "attempt_id": None if winner == BASELINE else winner,
-        **({"baseline_leads": winner == BASELINE} if baseline_contends else {}),
-        "points_cap": cap,
-        "pool_at_final": len(details) + (1 if baseline else 0),
-        "official_points_final": points[winner],
-        "best_known_final": best_known[winner],
-        "nb_final_by_instance": {name: value for name, value in nb_of[winner].items()
-                                 if value is not None},
-        "beats_final_by_instance": dict(beats_of[winner]),
-        "points_final_by_attempt": dict(points),
-        "best_known_by_attempt": dict(best_known),
-        "score_at_submit_by_attempt": {str(item["attempt_id"]): item.get("score")
-                                       for item in entries},
-        "pool_share_by_attempt": pool_share_by_attempt,
-        "rank_by_attempt": rank_by_attempt,
-        "vs_reference_by_attempt": vs_reference_by_attempt,
-        "vs_reference_win_rate_by_attempt": vs_reference_win_rate_by_attempt,
-        "vs_designated_by_attempt": vs_designated_by_attempt,
-        "tie_break_order": list(TIE_BREAK_ORDER),
-        "tie_break_used": used,
-        "why_different": (
-            "the score recorded when an attempt was submitted was measured against the pool as it"
-            " was then; this one is measured against all %d participants. R is fixed, so the two"
-            " are on the same scale, but they are not the same measurement and neither bounds the"
-            " other: a member that is better lowers a score and one that is worse does not raise"
-            " it under this form" % (len(details) + (1 if baseline else 0))),
-    }
+    out["vs_reference_by_attempt"] = vs_reference_by_attempt
+    out["vs_reference_win_rate_by_attempt"] = vs_reference_win_rate_by_attempt
+    out["vs_designated_by_attempt"] = vs_designated_by_attempt
+    return out
+
+
+def designate_by_pool_rank(pool, metric, *, baseline_contends=False):
+    """The attempt to designate, by recomputing ``max(0, R - nb)`` over the final pool.
+
+    ``nb`` is recounted here against *every* completed attempt, so all of them
+    are ranked on the same basis. An attempt is not its own opponent; the
+    baseline is one, and it needs no separate source because each attempt's
+    detail file records the reference it was scored against.
+
+    An instance an attempt has no measurable solution for scores 0 for that
+    attempt (the rules: 0 if the solution is infeasible or missing), and such a
+    solution is never strictly better than anyone's, so it raises nobody's
+    ``nb``.
+
+    Ties are broken by :data:`TIE_BREAK_ORDER`: the rules' own key first -- the
+    number of instances where nobody did strictly better -- then two of ours.
+    The last of ours is the earlier attempt, so the same pool designates the
+    same attempt twice.
+
+    Returns None for an empty pool, which lets the platform fall back and
+    record that it did, rather than inventing a candidate out of no attempts.
+
+    ``baseline_contends`` ranks the baseline as a contender too, earliest of
+    all, so that an attempt only leads if it is ahead of the baseline as well:
+    that is what ``improved`` asks (``EvalBroker._pool_improved``). When the
+    baseline leads, ``attempt_id`` is None and ``baseline_leads`` is True. A
+    final designation never passes it: it has to name an attempt.
+    """
+    return rescore_pool_fast(pool, metric, baseline_contends=baseline_contends, include_head_to_head=True)
 
 
 def _pool_points(result, pool, metric) -> float:

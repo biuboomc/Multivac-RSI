@@ -197,7 +197,7 @@
     clear(svg);
     svg.setAttribute("viewBox", "0 0 400 190");
     const X0 = 46, X1 = 388, Y0 = 14, Y1 = 150;
-    const points = ((chart && chart.points) || []).filter(p => isFinite(p.stack_tokens) && isFinite(p.score));
+    const points = ((chart && chart.points) || []).filter(p => p.stack_tokens != null && isFinite(p.stack_tokens) && p.score != null && isFinite(p.score));
     if (!chart || chart.status !== "ok" || !points.length) {
       node("text", { x: 200, y: 95, "text-anchor": "middle", fill: COLOURS.mist,
                      style: "font:11px ui-monospace,monospace" }, svg,
@@ -242,7 +242,10 @@
       const dot = node("circle", { cx: xs(p.stack_tokens), cy: ys(p.score), r: 5,
         fill: p.improved ? COLOURS.gold : COLOURS.steel, stroke: COLOURS.cream,
         "stroke-width": options.selected === p.index ? 3 : 1.2, style: "cursor:pointer" }, svg);
-      node("title", {}, dot, "#" + p.index + " · " + labels([p.score], 4)[0] + " at " + tokens(p.stack_tokens)
+      node("title", {}, dot, "#" + p.index + " · " + labels([p.score], 4)[0]
+           + (p.pool_rank != null && p.pool_size != null ? " · #" + p.pool_rank + "/" + p.pool_size : "")
+           + (p.score_at_submit != null ? " (at-submit " + labels([p.score_at_submit], 4)[0] + ")" : "")
+           + " at " + tokens(p.stack_tokens)
            + " tokens" + (p.label ? " · " + p.label : ""));
       node("text", { x: xs(p.stack_tokens), y: ys(p.score) - 9, "text-anchor": "middle", fill: COLOURS.cream,
                      style: "font:600 10px ui-monospace,monospace" }, svg, "#" + p.index);

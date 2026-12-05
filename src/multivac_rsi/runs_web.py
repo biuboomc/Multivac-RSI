@@ -118,6 +118,8 @@ def describe(facts, live: set, *, running: bool | None = None) -> dict:
         "delta": summary.get("gain"),
         # At most 32 [stack_tokens, best] points of the step chart, for the list's small chart.
         "steps": summary.get("steps") or [],
+        **({"pool_rescored": True, "pool_size": summary.get("pool_size")}
+           if summary.get("pool_rescored") else {}),
         "verdict": dict(facts.verdict),
         "children": facts.children,
         "activations": len(facts.activations),
@@ -1430,6 +1432,8 @@ def card(facts, feeds) -> dict:
         "best": summary.get("best"), "direction": summary.get("direction"), "metric": summary.get("metric"),
         "attempts": summary.get("attempts"), "summarised": facts.attempts is not None,
         "steps": summary.get("steps") or [],
+        **({"pool_rescored": True, "pool_size": summary.get("pool_size")}
+           if summary.get("pool_rescored") else {}),
         "placement": placement_text(placement(facts.path)),
         "ring": ring(facts.path, feeds),
         "tokens": {"spent": budget(facts.path).get("tokens"), "limit": token_limit(facts.path)},
@@ -1808,8 +1812,10 @@ const COLUMNS = [
     cell: r => !r.summarised ? READING : (r.attempts || "") },
   { key: "best", label: "best", num: true, cell: r => !r.summarised ? READING
       : r.best == null ? ""
-      : `<span title="${esc((r.metric || "score") + ", " + (r.direction || ""))}">${fmt(r.best)}`
-        + `${r.direction === "minimize" ? " \u2193" : r.direction === "maximize" ? " \u2191" : ""}</span>` },
+      : `<span title="${esc((r.metric || "score") + ", " + (r.direction || "")
+          + (r.pool_rescored && r.pool_size != null ? ", same-pool (" + r.pool_size + ")" : ""))}">${fmt(r.best)}`
+        + `${r.direction === "minimize" ? " \u2193" : r.direction === "maximize" ? " \u2191" : ""}`
+        + `${r.pool_rescored && r.pool_size != null ? ` <span class="dim">\u00b7 pool ${esc(r.pool_size)}</span>` : ""}</span>` },
   { key: "delta", label: "Δ", num: true, cell: r => !r.summarised ? READING
       : r.delta == null ? ""
       : `<span class="${r.delta > 0 ? "up" : r.delta < 0 ? "down" : "dim"}">${signed(r.delta)}</span>` },
@@ -2010,7 +2016,9 @@ function plot(lines, { metric, direction, width = 560, height = 210 }) {
       + ` r="${ref ? 4.5 : 3}" fill="${ref ? "var(--bg)" : colour}"`
       + (ref ? ` stroke="${colour}" stroke-width="2"` : "")
       + `><title>${esc((line.name ? line.name + " — " : "") + (ref ? "reference " : "")
-          + (p.label || "") + " " + fmt(p.score != null ? p.score : p.best))}</title></circle>`;
+          + (p.label || "") + " " + fmt(p.score != null ? p.score : p.best)
+          + (p.pool_rank != null && p.pool_size != null ? " · #" + p.pool_rank + "/" + p.pool_size : "")
+          + (p.score_at_submit != null ? " (at-submit " + fmt(p.score_at_submit) + ")" : ""))}</title></circle>`;
     }).join("");
     const dash = line.dashed ? ` stroke-dasharray="6 4"` : "";
     return `<path d="${d}" fill="none" stroke="${colour}" stroke-width="1.5"${dash}/>${dots}`;
@@ -2040,13 +2048,15 @@ function curve(chart) {
   const line = { name: "", colour: "var(--accent)",
     points: scored.map(p => ({
       tokens: p.stack_tokens, best: p.best, score: p.score, kind: p.kind,
-      label: p.label || p.attempt_id })) };
+      label: p.label || p.attempt_id, pool_rank: p.pool_rank, pool_size: p.pool_size,
+      score_at_submit: p.score_at_submit })) };
   const svg = plot([line], { metric: chart.metric, direction: chart.direction });
   const waiting = (chart.pending || []).length;
   const decisions = (chart.layers || []).length;
   return svg + `<p class="note">best ${esc(chart.metric || "score")} so far
    (${esc(chart.direction)}) against what the whole stack had spent when each attempt was
    submitted. The hollow ring is the reference.`
+   + (chart.pool_rescored && chart.pool_size != null ? ` Same-pool rescored (pool ${esc(chart.pool_size)}).` : "")
    + (waiting ? ` ${waiting} submission(s) still in evaluation.` : "")
    + (decisions ? ` ${decisions} upper-layer decision(s).` : "") + `</p>`;
 }
@@ -2228,7 +2238,8 @@ function drawDetail(data) {
     <p class="note" id="best">${f.best != null
       ? `best ${esc(f.metric || "score")} ${esc(fmt(f.best))} (${esc(f.direction)})
          over ${f.attempts} scored attempt${f.attempts === 1 ? "" : "s"}${f.delta != null
-           ? `, ${esc(signed(f.delta))} on the first` : ""}`
+           ? `, ${esc(signed(f.delta))} on the first` : ""}${f.pool_rescored && f.pool_size != null
+           ? ` · pool ${esc(f.pool_size)}` : ""}`
       : `${f.attempts || 0} scored attempt${f.attempts === 1 ? "" : "s"}${f.attempts && !f.direction
            ? "; the task declares no direction, so no best is named" : ""}`}
       · times in ${esc(data.zone || state.zone)}</p>
@@ -2263,7 +2274,9 @@ function drawDetail(data) {
     <h3>attempts</h3>
     <ol class="attempts">${attempts.length ? attempts.map(p => `<li>
       <span class="${p.improved ? "up" : "dim"}">${esc(fmt(p.score))}</span>
-      <span class="dim">#${p.index}</span>
+      <span class="dim">#${p.index}${p.pool_rank != null && p.pool_size != null
+        ? ` · #${esc(p.pool_rank)}/${esc(p.pool_size)}` : ""}${p.score_at_submit != null
+        ? ` · at-submit ${esc(fmt(p.score_at_submit))}` : ""}</span>
       <span class="label">${esc(p.label || p.attempt_id)}</span></li>`).join("")
       : '<li class="dim">none scored yet</li>'}</ol>
     <h3>run</h3>
@@ -2960,7 +2973,8 @@ function cardHTML(card, i) {
     <div><span class="name" title="${esc(card.run)}">${esc(card.run)}</span>
       <div class="dim">${esc(card.task)} · ${esc(card.driver)} · L${card.layers}</div></div>
     <div>${!card.summarised ? READING : card.best == null ? '<span class="dim">no score yet</span>'
-      : `best <b>${esc(fmt(card.best))}</b>${arrow} <span class="dim">${card.attempts || 0} scored</span>`}
+      : `best <b>${esc(fmt(card.best))}</b>${arrow} <span class="dim">${card.attempts || 0} scored${
+          card.pool_rescored && card.pool_size != null ? ` · pool ${esc(card.pool_size)}` : ""}</span>`}
       <span class="dim">· ${where}</span></div>
     <div><svg class="spark" data-spark="${i}"></svg>
       <span class="dim">${t.spent == null ? "tokens -" : esc(MultivacRsiUI.tokens(t.spent))
@@ -3071,7 +3085,11 @@ function drawConversationSide() {
     onPoint: point => { conv.picked = point.index; drawConversationSide(); } });
   const picked = ((data.chart && data.chart.points) || []).find(item => item.index === conv.picked);
   document.getElementById("conv-point").textContent = picked
-    ? `#${picked.index} · ${MultivacRsiUI.labels([picked.score], 4)[0]} · ${picked.label || ""}` : "";
+    ? `#${picked.index} · ${MultivacRsiUI.labels([picked.score], 4)[0]}`
+      + (picked.pool_rank != null && picked.pool_size != null ? ` (#${picked.pool_rank}/${picked.pool_size})` : "")
+      + (picked.score_at_submit != null
+        ? ` · at-submit ${MultivacRsiUI.labels([picked.score_at_submit], 4)[0]}` : "")
+      + ` · ${picked.label || ""}` : "";
   document.getElementById("conv-laps").innerHTML = rounds.length
     ? rounds.map((item, n) => `<li>lap ${esc(item.round || n + 1)}${item.score != null
         ? " · " + esc(fmt(item.score)) : ""}</li>`).join("")
