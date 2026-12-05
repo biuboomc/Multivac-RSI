@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 import hashlib
+import inspect
 import json
 from pathlib import Path
 import re
@@ -563,6 +564,29 @@ def runner_settings_and_driver(driver: Mapping[str, object], driver_transport: M
     return settings, spec.to_dict(), dict(transport)
 
 
+def host_staging_dir(host) -> Path | None:
+    """Return the run's transfer_temp directory when the Host exposes ``run_dir``."""
+    run_dir = getattr(host, "run_dir", None)
+    if run_dir is None:
+        return None
+    return Path(run_dir) / "transfer_temp"
+
+
+def runner_factory_kwargs(runner_factory: Callable[..., WildClawOpenClawRunner], *,
+                          staging_dir: Path | None) -> dict[str, object]:
+    if staging_dir is None:
+        return {}
+    if runner_factory is WildClawOpenClawRunner:
+        return {"staging_dir": staging_dir}
+    try:
+        params = inspect.signature(runner_factory).parameters
+    except (TypeError, ValueError):
+        return {}
+    if "staging_dir" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return {"staging_dir": staging_dir}
+    return {}
+
+
 class WildClawBenchScorer:
     """Host-only candidate runner: one container lease and one scoped proxy per eval."""
 
@@ -636,7 +660,9 @@ class WildClawBenchScorer:
             for compute, lease, boxes in stack.enter_context(
                     container_leases(self.container_host, self.container_unit, count=self.concurrency)):
                 endpoint, judge = stack.enter_context(self._session_driver(compute, lease))
-                units.append((self.runner_factory(self.settings, source_root=self.source_root, containers=boxes),
+                extra = runner_factory_kwargs(self.runner_factory, staging_dir=host_staging_dir(self.host))
+                units.append((self.runner_factory(self.settings, source_root=self.source_root, containers=boxes,
+                                                  **extra),
                               endpoint, judge))
             return evaluate_in_parallel(units, candidate, self.tasks, evidence_dir=Path(run_dir))
 

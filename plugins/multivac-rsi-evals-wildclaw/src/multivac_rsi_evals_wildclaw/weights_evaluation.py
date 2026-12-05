@@ -43,7 +43,9 @@ from .evaluation import (
     container_leases,
     create_container_backend,
     evaluate_in_parallel,
+    host_staging_dir,
     judge_driver_protocol,
+    runner_factory_kwargs,
     paired_scored_gain,
     runner_settings_and_driver,
     task_outcomes,
@@ -255,8 +257,9 @@ class WildClawBenchWeightsScorer:
                     container_leases(self.container_host, self.container_unit, count=self.concurrency)):
                 endpoint, judge = stack.enter_context(
                     self._served_session_driver(compute, lease, base_url=base_url, model=model))
+                extra = runner_factory_kwargs(self.runner_factory, staging_dir=host_staging_dir(self.host))
                 units.append((self.runner_factory(self.settings, source_root=self.source_root,
-                                                  containers=boxes), endpoint, judge))
+                                                  containers=boxes, **extra), endpoint, judge))
             return evaluate_in_parallel(units, self.harness_path, tasks, evidence_dir=evidence_dir)
 
     def __call__(self, candidate: str | Path, *, baseline: bool, run_dir: str | Path, split: str,

@@ -694,6 +694,23 @@ def _copy_safe_tree(source: str | Path, destination: str | Path, *, max_bytes: i
     return destination
 
 
+def _same_content(before_meta: Mapping[str, object] | None, after_meta: Mapping[str, object]) -> bool:
+    if before_meta is None:
+        return False
+    return (
+        before_meta.get("sha256") == after_meta.get("sha256")
+        and before_meta.get("size") == after_meta.get("size")
+    )
+
+
+def _file_unchanged(before_meta: Mapping[str, object] | None, after_meta: Mapping[str, object]) -> bool:
+    """Treat Host-staged read-only inputs made owner-writable by _prepare_workspace as unchanged."""
+    if not _same_content(before_meta, after_meta):
+        return False
+    assert before_meta is not None
+    return (int(before_meta["mode"]) | 0o600) == (int(after_meta["mode"]) | 0o600)
+
+
 def workspace_delta(public_input: str | Path, target_output: str | Path, *, input_max_bytes: int,
                     output_max_bytes: int) -> dict[str, object]:
     """Describe target changes without allowing it to manufacture private ``gt``.
@@ -701,9 +718,17 @@ def workspace_delta(public_input: str | Path, target_output: str | Path, *, inpu
     The target sees a public input workspace.  A verifier later starts from a
     fresh complete workspace and applies this delta, so the grader never runs
     in the target's mutable container.
+
+    ``output_max_bytes`` bounds bytes written or modified by the target rather
+    than unchanged large input assets (already bounded by ``input_max_bytes``).
     """
     before = _safe_tree_manifest(public_input, max_bytes=input_max_bytes, label="WildClaw public workspace")
-    after = _safe_tree_manifest(target_output, max_bytes=output_max_bytes, label="WildClaw target output")
+    before_size = int(before["size_bytes"])
+    after = _safe_tree_manifest(
+        target_output,
+        max_bytes=before_size + output_max_bytes,
+        label="WildClaw target output",
+    )
     after_files = dict(after["files"])
     after_dirs = [str(value) for value in after["directories"]]
     if any(PurePosixPath(path).parts[:1] == ("gt",) for path in [*after_files, *after_dirs]):
@@ -711,8 +736,18 @@ def workspace_delta(public_input: str | Path, target_output: str | Path, *, inpu
     before_files = dict(before["files"])
     changed = {
         name: metadata for name, metadata in after_files.items()
-        if before_files.get(name) != metadata
+        if not _file_unchanged(before_files.get(name), metadata)
     }
+    written_bytes = sum(
+        int(metadata["size"])
+        for name, metadata in changed.items()
+        if not _same_content(before_files.get(name), metadata)
+    )
+    if written_bytes > output_max_bytes:
+        raise ValueError(
+            "WildClaw target output exceeds its byte limit of " + str(output_max_bytes)
+            + " bytes: changed files hold " + str(written_bytes) + " bytes in " + str(len(changed)) + " files"
+        )
     return {
         "deleted": sorted(set(before_files) - set(after_files)),
         "changed": changed,
@@ -881,7 +916,8 @@ class WildClawOpenClawRunner:
     _ENV_EXEC = 'set -a; . "$1"; set +a; shift; exec "$@"'
 
     def __init__(self, settings: RunnerSettings, *, source_root: str | Path,
-                 transcript_loader: str | Path | None = None, containers=None):
+                 transcript_loader: str | Path | None = None, containers=None,
+                 staging_dir: str | Path | None = None):
         self.settings = settings
         self.source_root = Path(source_root).resolve()
         self.transcript_loader = (Path(transcript_loader).resolve() if transcript_loader is not None
@@ -892,6 +928,26 @@ class WildClawOpenClawRunner:
         # the platform's; this runner only says which image, files and
         # commands one WildClaw task needs.
         self.containers = containers
+        self.staging_dir: Path | None = None
+        if staging_dir is not None:
+            if isinstance(staging_dir, str) and not staging_dir.strip():
+                raise ValueError("WildClaw staging_dir must not be empty")
+            candidate_dir = Path(staging_dir)
+            if candidate_dir.is_symlink():
+                raise ValueError("WildClaw staging_dir must not be a symlink")
+            resolved = candidate_dir.resolve()
+            if resolved.exists() and not resolved.is_dir():
+                raise ValueError("WildClaw staging_dir must be a directory")
+            self.staging_dir = resolved
+
+    def _temp_directory(self, prefix: str) -> tempfile.TemporaryDirectory[str]:
+        parent = getattr(self, "staging_dir", None)
+        if parent is not None:
+            if parent.is_symlink():
+                raise ValueError("WildClaw staging_dir must not be a symlink")
+            parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            return tempfile.TemporaryDirectory(prefix=prefix, dir=parent)
+        return tempfile.TemporaryDirectory(prefix=prefix)
 
     def _container_name(self, purpose: str, task: TaskSpec) -> str:
         return "rsi-wildclaw-" + purpose + "-" + task.id.lower()[:40] + "-" + uuid.uuid4().hex[:12]
@@ -1250,7 +1306,7 @@ class WildClawOpenClawRunner:
             "print(json.dumps(result, ensure_ascii=False, allow_nan=False))",
             "",
         ])
-        with tempfile.TemporaryDirectory(prefix="rsi-wildclaw-grade-") as temporary:
+        with self._temp_directory("rsi-wildclaw-grade-") as temporary:
             source = Path(temporary) / "grade_runner.py"
             source.write_text(runner, encoding="utf-8")
             self._copy_file_to(name, source, _GRADER_RUNNER_PATH, secrets=secrets)
@@ -1335,7 +1391,7 @@ class WildClawOpenClawRunner:
             gateway_output: str | None = None
             skipped_warmup: tuple[str, ...] = ()
             try:
-                with tempfile.TemporaryDirectory(prefix="rsi-wildclaw-task-") as temporary, ExitStack() as containers:
+                with self._temp_directory("rsi-wildclaw-task-") as temporary, ExitStack() as containers:
                     root = Path(temporary)
                     public_input = stage_public_workspace(task.workspace, root / "public")
                     target_output = root / "target-output"
