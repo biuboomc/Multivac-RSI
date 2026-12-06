@@ -555,6 +555,7 @@ class SolverCheckerEvaluation:
             BASELINE,
             LEXICOGRAPHIC_POOL,
             SolverCheckerError,
+            _reclaim_memory,
             rescore_pool_fast,
         )
 
@@ -643,9 +644,17 @@ class SolverCheckerEvaluation:
         if not pool_entries:
             return None
         try:
-            res = rescore_pool_fast(pool_entries, metric, baseline_contends=True, include_head_to_head=False)
+            res = rescore_pool_fast(
+                pool_entries,
+                metric,
+                baseline_contends=True,
+                include_head_to_head=False,
+                use_cache=False,
+            )
         except SolverCheckerError:
             return None
+        finally:
+            _reclaim_memory()
         if not isinstance(res, Mapping):
             return None
         pool_share = res.get("pool_share_by_attempt") or {}

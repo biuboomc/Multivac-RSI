@@ -26,12 +26,15 @@ Host still measures and records everything; the final comparison is unchanged.
 """
 from __future__ import annotations
 
+from array import array
 import base64
 from collections import OrderedDict
 from collections.abc import Mapping
+import ctypes
 import fnmatch
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
+import gc
 import hashlib
 import json
 import math
@@ -43,6 +46,7 @@ except ImportError:
 from pathlib import Path
 import re
 import shutil
+import sys
 import threading
 import time
 
@@ -233,20 +237,31 @@ def validate_solver_program(path, *, kind, entrypoint, max_bytes):
     return payload_digest(kind=kind, answers={}, path=root)
 
 
-def _vector_quantiles(mine: tuple[float, ...]) -> dict[str, float]:
+def _vector_quantiles(mine) -> dict[str, float]:
     """Self-vector summary statistics from descending load vector ``mine``."""
     if not mine:
         return {}
-    length = len(mine)
-    top10_mean = float(sum(mine[:10]) / min(10, length))
-    top100_mean = float(sum(mine[:100]) / min(100, length))
+    is_rle = isinstance(mine, _RleVector)
+    length = mine.total_len if is_rle else len(mine)
+    if is_rle:
+        top10_mean = mine.top_mean(10)
+        top100_mean = mine.top_mean(100)
+        at = mine.value_at
+    else:
+        top10_mean = float(sum(mine[:10]) / min(10, length))
+        top100_mean = float(sum(mine[:100]) / min(100, length))
+        at = mine.__getitem__
     pos = 0.95 * (length - 1)
     lo = int(math.floor(pos))
     hi = int(math.ceil(pos))
-    v_lo = mine[length - 1 - lo]
-    v_hi = mine[length - 1 - hi]
+    v_lo = at(length - 1 - lo)
+    v_hi = at(length - 1 - hi)
     p95 = float(v_lo + (pos - lo) * (v_hi - v_lo))
     return {"top10_mean": top10_mean, "top100_mean": top100_mean, "p95": p95}
+
+
+def _bucket_from_idx(idx: int) -> str:
+    return "head" if idx < 10 else ("mid" if idx < 100 else "tail")
 
 
 def _compare_vectors_bucket(mine, ref_vec) -> tuple[str, str]:
@@ -257,15 +272,24 @@ def _compare_vectors_bucket(mine, ref_vec) -> tuple[str, str]:
         return "worse", "head"
     if ref_vec is None:
         return "better", "head"
-    limit = min(len(mine), len(ref_vec))
-    for idx in range(limit):
-        if mine[idx] != ref_vec[idx]:
-            bucket = "head" if idx < 10 else ("mid" if idx < 100 else "tail")
-            return ("better" if mine[idx] < ref_vec[idx] else "worse"), bucket
-    if len(mine) == len(ref_vec):
+    if isinstance(mine, _RleVector) and isinstance(ref_vec, _RleVector):
+        cmp, idx = _diff_rle_vectors(mine, ref_vec)
+    elif isinstance(mine, _RleVector):
+        cmp, idx = _diff_rle_and_dense(mine, ref_vec)
+    elif isinstance(ref_vec, _RleVector):
+        cmp, idx = _diff_rle_and_dense(ref_vec, mine)
+        cmp = -cmp
+    else:
+        limit = min(len(mine), len(ref_vec))
+        for idx in range(limit):
+            if mine[idx] != ref_vec[idx]:
+                return ("better" if mine[idx] < ref_vec[idx] else "worse"), _bucket_from_idx(idx)
+        if len(mine) == len(ref_vec):
+            return "tied", "equal"
+        return ("better" if len(mine) < len(ref_vec) else "worse"), _bucket_from_idx(limit)
+    if cmp == 0:
         return "tied", "equal"
-    bucket = "head" if limit < 10 else ("mid" if limit < 100 else "tail")
-    return ("better" if len(mine) < len(ref_vec) else "worse"), bucket
+    return ("better" if cmp < 0 else "worse"), _bucket_from_idx(idx)
 
 
 def _instance_objective_direction(protocol) -> str:
@@ -313,7 +337,7 @@ def instance_rows(protocol, results, runs, ids, *, pool_context=None):
             if is_pool:
                 row["reference_value"] = ref_obj
         if is_pool:
-            mine = _vector_at(result, metric) if _is_measured(result, _POOL_MODE) else None
+            mine = _RleVector(_arrays=_rle_at_arrays(result, metric)) if _is_measured(result, _POOL_MODE) else None
             if mine is not None:
                 row.update(_vector_quantiles(mine))
             if isinstance(best_seen_map, Mapping) and name in best_seen_map and best_seen_map[name] is not None:
@@ -330,7 +354,7 @@ def instance_rows(protocol, results, runs, ids, *, pool_context=None):
                     row["vs_designated"] = vs_des
                     row["first_diff_bucket"] = bucket
             elif name in references:
-                ref_vec = _reference_vector(references[name], metric)
+                ref_vec = _reference_rle_vec(references[name], metric)
                 if ref_vec is not None:
                     vs_des, bucket = _compare_vectors_bucket(mine, ref_vec)
                     row["vs_designated"] = vs_des
@@ -495,18 +519,23 @@ def _is_measured(result, metric=None) -> bool:
     return True
 
 
-def _canonical_rle(pairs) -> tuple[tuple[float, int], ...]:
-    """Validate and canonicalize a run-length vector, merging adjacent equal runs.
+_U32_MAX = 0xFFFFFFFF
 
-    Enforces the exact same invariants as :func:`expand_rle` while keeping the
-    run-length representation compact so lexicographic comparison runs in
-    ``O(len(a) + len(b))`` instead of expanding 50k-float dense tuples.
+
+def _canonical_rle_arrays(pairs) -> tuple[array, array, int]:
+    """Validate and canonicalize a run-length vector into packed C arrays ``(vals, counts, total_len)``.
+
+    Normalizes ``-0.0`` to ``+0.0`` and chooses ``array('I')`` iff every merged
+    run count fits in unsigned 32-bit, otherwise upgrading to ``array('Q')`` so
+    canonical vectors with identical runs always share identical typecodes and bytes.
     """
     if isinstance(pairs, (str, bytes)) or not isinstance(pairs, (list, tuple)):
         raise SolverCheckerError("a run-length vector is a list of [value, count] pairs")
-    merged: list[tuple[float, int]] = []
+    vals = array("d")
+    counts = array("I")
     prev_v: float | None = None
     prev_c = 0
+    total_len = 0
     isfinite = math.isfinite
     for item in pairs:
         if isinstance(item, (str, bytes)) or not isinstance(item, (list, tuple)) or len(item) != 2:
@@ -523,29 +552,49 @@ def _canonical_rle(pairs) -> tuple[tuple[float, int], ...]:
             raise SolverCheckerError("a run-length vector's values are finite numbers")
         else:
             fv = float(value)
+        if fv == 0.0:
+            fv = 0.0
         tc = type(count)
         if tc is int:
             if count < 1:
                 raise SolverCheckerError("a run-length vector's counts are positive integers")
         elif isinstance(count, bool) or not isinstance(count, int) or count < 1:
             raise SolverCheckerError("a run-length vector's counts are positive integers")
+        total_len += count
         if prev_v is None:
             prev_v = fv
             prev_c = count
         elif fv == prev_v:
             prev_c += count
         else:
-            merged.append((prev_v, prev_c))
+            if prev_c > _U32_MAX and counts.typecode == "I":
+                counts = array("Q", counts)
+            vals.append(prev_v)
+            counts.append(prev_c)
             prev_v = fv
             prev_c = count
     if prev_v is None:
         raise SolverCheckerError("a run-length vector encodes at least one value")
-    merged.append((prev_v, prev_c))
-    return tuple(merged)
+    if prev_c > _U32_MAX and counts.typecode == "I":
+        counts = array("Q", counts)
+    vals.append(prev_v)
+    counts.append(prev_c)
+    return vals, counts, total_len
 
 
-def _rle_at(result, metric) -> tuple[tuple[float, int], ...]:
-    """Canonical RLE load vector for ``result``, enforcing the exact same checks as :func:`_vector_at`."""
+def _canonical_rle(pairs) -> tuple[tuple[float, int], ...]:
+    """Validate and canonicalize a run-length vector, merging adjacent equal runs.
+
+    Enforces the exact same invariants as :func:`expand_rle` while keeping the
+    run-length representation compact so lexicographic comparison runs in
+    ``O(len(a) + len(b))`` instead of expanding 50k-float dense tuples.
+    """
+    vals, counts, _ = _canonical_rle_arrays(pairs)
+    return tuple(zip(vals, counts))
+
+
+def _rle_at_arrays(result, metric) -> tuple[array, array, int]:
+    """Packed canonical RLE arrays for ``result``, enforcing :func:`_vector_at` checks."""
     want = metric.get("decimal_places")
     if isinstance(want, bool) or not isinstance(want, int) or want < 0:
         raise SolverCheckerError(
@@ -558,36 +607,35 @@ def _rle_at(result, metric) -> tuple[tuple[float, int], ...]:
             "saturations_decimal_places is %r; a " % (got,) + LEXICOGRAPHIC_POOL
             + " metric at %d decimal places cannot compare it, because the checker"
             " has to be asked for that precision" % (want,))
-    rle = _canonical_rle(result["saturations_rle"])
+    vals, counts, total_len = _canonical_rle_arrays(result["saturations_rle"])
     declared = result.get("saturations_length")
     if declared is not None:
         if isinstance(declared, bool) or not isinstance(declared, int) or declared < 0:
             raise SolverCheckerError("saturations_length must be a non-negative integer")
-        total_len = sum(c for _, c in rle)
         if total_len != declared:
             raise SolverCheckerError(
                 "the load vector expands to " + str(total_len) + " entries but declares "
                 + str(declared))
-    return rle
+    return vals, counts, total_len
 
 
-def _compare_rle(a, b) -> int:
-    """Compare two RLE vectors lexicographically in ``O(len(a) + len(b))`` without expansion.
+def _rle_at(result, metric) -> tuple[tuple[float, int], ...]:
+    """Canonical RLE load vector for ``result``, enforcing the exact same checks as :func:`_vector_at`."""
+    vals, counts, _ = _rle_at_arrays(result, metric)
+    return tuple(zip(vals, counts))
 
-    Matches Python tuple comparison ``expand_rle(a) < / == / > expand_rle(b)`` bit-for-bit,
-    including ties, prefix lengths, negative/zero/positive floats, and unmerged adjacent runs.
-    """
-    if a is b or a == b:
-        return 0
+
+def _compare_rle_arrays(a_vals, a_counts, b_vals, b_counts) -> int:
+    """Lexicographically compare two canonical packed RLE vectors in ``O(len(a_vals) + len(b_vals))``."""
     ia = ib = 0
-    na, nb = len(a), len(b)
+    na, nb = len(a_vals), len(b_vals)
     if na == 0 or nb == 0:
         return -1 if na < nb else (1 if na > nb else 0)
-    rem_a = a[0][1]
-    rem_b = b[0][1]
+    rem_a = a_counts[0]
+    rem_b = b_counts[0]
     while True:
-        va = a[ia][0]
-        vb = b[ib][0]
+        va = a_vals[ia]
+        vb = b_vals[ib]
         if va != vb:
             return -1 if va < vb else 1
         if rem_a < rem_b:
@@ -595,13 +643,13 @@ def _compare_rle(a, b) -> int:
             ia += 1
             if ia == na:
                 return -1
-            rem_a = a[ia][1]
+            rem_a = a_counts[ia]
         elif rem_b < rem_a:
             rem_a -= rem_b
             ib += 1
             if ib == nb:
                 return 1
-            rem_b = b[ib][1]
+            rem_b = b_counts[ib]
         else:
             ia += 1
             ib += 1
@@ -609,53 +657,231 @@ def _compare_rle(a, b) -> int:
                 return 0 if ib == nb else -1
             if ib == nb:
                 return 1
-            rem_a = a[ia][1]
-            rem_b = b[ib][1]
+            rem_a = a_counts[ia]
+            rem_b = b_counts[ib]
+
+
+def _diff_rle_vectors(a: "_RleVector", b: "_RleVector") -> tuple[int, int]:
+    """Return ``(cmp, first_diff_idx)`` for two canonical ``_RleVector`` instances."""
+    if a is b or a == b:
+        return 0, -1
+    ia = ib = idx = 0
+    a_vals, a_counts = a.vals, a.counts
+    b_vals, b_counts = b.vals, b.counts
+    na, nb = len(a_vals), len(b_vals)
+    if na == 0 or nb == 0:
+        if na == nb:
+            return 0, -1
+        return (-1 if na < nb else 1), 0
+    rem_a = a_counts[0]
+    rem_b = b_counts[0]
+    while True:
+        va = a_vals[ia]
+        vb = b_vals[ib]
+        if va != vb:
+            return (-1 if va < vb else 1), idx
+        step = rem_a if rem_a < rem_b else rem_b
+        idx += step
+        rem_a -= step
+        rem_b -= step
+        if rem_a == 0:
+            ia += 1
+            if ia == na:
+                if rem_b == 0 and ib + 1 == nb:
+                    return 0, -1
+                return -1, idx
+            rem_a = a_counts[ia]
+        if rem_b == 0:
+            ib += 1
+            if ib == nb:
+                return 1, idx
+            rem_b = b_counts[ib]
+
+
+def _diff_rle_and_dense(rle_vec: "_RleVector", dense) -> tuple[int, int]:
+    """Return ``(cmp, first_diff_idx)`` comparing a packed ``_RleVector`` against a dense sequence."""
+    n_dense = len(dense)
+    idx = 0
+    vals = rle_vec.vals
+    counts = rle_vec.counts
+    for i in range(len(counts)):
+        va = vals[i]
+        ca = counts[i]
+        end = idx + ca
+        limit = end if end < n_dense else n_dense
+        for j in range(idx, limit):
+            vb = dense[j]
+            if va != vb:
+                return (-1 if va < vb else 1), j
+        if end > n_dense:
+            return 1, n_dense
+        idx = end
+    if idx == n_dense:
+        return 0, -1
+    return -1, idx
+
+
+def _compare_rle(a, b) -> int:
+    """Compare two RLE vectors lexicographically in ``O(len(a) + len(b))`` without expansion.
+
+    Accepts both ``_RleVector`` instances and legacy ``(value, count)`` pair
+    sequences, matching ``expand_rle(a) < / == / > expand_rle(b)`` bit-for-bit.
+    """
+    if a is b:
+        return 0
+    if isinstance(a, _RleVector) and isinstance(b, _RleVector):
+        if a == b:
+            return 0
+        return _compare_rle_arrays(a.vals, a.counts, b.vals, b.counts)
+    va, ca = (a.vals, a.counts) if isinstance(a, _RleVector) else (
+        (array("d"), array("I")) if len(a) == 0 else _canonical_rle_arrays(a)[:2]
+    )
+    vb, cb = (b.vals, b.counts) if isinstance(b, _RleVector) else (
+        (array("d"), array("I")) if len(b) == 0 else _canonical_rle_arrays(b)[:2]
+    )
+    return _compare_rle_arrays(va, ca, vb, cb)
 
 
 class _RleVector:
-    """Comparable wrapper around a canonical RLE load vector for sorting and ranking."""
+    """Compact packed-array canonical RLE load vector for sorting, ranking, and quantiles."""
 
-    __slots__ = ("rle",)
+    __slots__ = ("vals", "counts", "total_len", "_hash")
 
-    def __init__(self, pairs, *, _canonical: bool = False):
-        self.rle = pairs if _canonical else _canonical_rle(pairs)
+    def __init__(
+        self,
+        pairs=None,
+        *,
+        _canonical: bool = False,
+        _arrays: tuple[array, array, int] | None = None,
+    ):
+        if _arrays is not None:
+            vals, counts, total_len = _arrays
+        elif _canonical:
+            if not pairs:
+                raise SolverCheckerError("a run-length vector encodes at least one value")
+            max_c = max(c for _, c in pairs)
+            typecode = "I" if max_c <= _U32_MAX else "Q"
+            vals = array("d", (0.0 if v == 0.0 else float(v) for v, _ in pairs))
+            counts = array(typecode, (c for _, c in pairs))
+            total_len = sum(counts)
+        else:
+            vals, counts, total_len = _canonical_rle_arrays(pairs)
+        self.vals = vals
+        self.counts = counts
+        self.total_len = total_len
+        self._hash: int | None = None
+
+    def __len__(self) -> int:
+        return self.total_len
+
+    def digest_key(self) -> bytes:
+        """Return a 32-byte SHA-256 digest uniquely identifying the packed canonical representation."""
+        h = hashlib.sha256()
+        h.update(self.counts.typecode.encode("ascii"))
+        h.update(memoryview(self.vals))
+        h.update(memoryview(self.counts))
+        return h.digest()
+
+    def value_at(self, index: int) -> float:
+        """Return the logical float at 0-based ``index`` in ``O(len(counts))``."""
+        if index < 0:
+            index += self.total_len
+        if index < 0 or index >= self.total_len:
+            raise IndexError("RLE vector index out of range")
+        pos = 0
+        vals = self.vals
+        counts = self.counts
+        for i in range(len(counts)):
+            pos += counts[i]
+            if index < pos:
+                return vals[i]
+        raise IndexError("RLE vector index out of range")
+
+    def top_mean(self, k: int) -> float:
+        """Return IEEE-754 bit-exact ``float(sum(first_k_values) / min(k, total_len))``."""
+        limit = min(k, self.total_len)
+        if limit <= 0:
+            raise ValueError("k must be positive")
+        total = 0.0
+        rem = limit
+        vals = self.vals
+        counts = self.counts
+        for i in range(len(counts)):
+            v = vals[i]
+            c = counts[i]
+            take = c if c < rem else rem
+            for _ in range(take):
+                total += v
+            rem -= take
+            if rem == 0:
+                break
+        return float(total / limit)
+
+    def to_tuple(self) -> tuple[float, ...]:
+        """Expand to a dense tuple of floats for legacy callers."""
+        out: list[float] = []
+        vals = self.vals
+        counts = self.counts
+        for i in range(len(counts)):
+            out.extend([vals[i]] * counts[i])
+        return tuple(out)
 
     def __lt__(self, other) -> bool:
         if not isinstance(other, _RleVector):
             return NotImplemented
-        return _compare_rle(self.rle, other.rle) < 0
+        return _compare_rle_arrays(self.vals, self.counts, other.vals, other.counts) < 0
 
     def __le__(self, other) -> bool:
         if not isinstance(other, _RleVector):
             return NotImplemented
-        return _compare_rle(self.rle, other.rle) <= 0
+        return _compare_rle_arrays(self.vals, self.counts, other.vals, other.counts) <= 0
 
     def __gt__(self, other) -> bool:
         if not isinstance(other, _RleVector):
             return NotImplemented
-        return _compare_rle(self.rle, other.rle) > 0
+        return _compare_rle_arrays(self.vals, self.counts, other.vals, other.counts) > 0
 
     def __ge__(self, other) -> bool:
         if not isinstance(other, _RleVector):
             return NotImplemented
-        return _compare_rle(self.rle, other.rle) >= 0
+        return _compare_rle_arrays(self.vals, self.counts, other.vals, other.counts) >= 0
 
     def __eq__(self, other) -> bool:
+        if self is other:
+            return True
         if not isinstance(other, _RleVector):
             return NotImplemented
-        return self.rle == other.rle
+        return (
+            self.total_len == other.total_len
+            and self.counts.typecode == other.counts.typecode
+            and self.vals == other.vals
+            and self.counts == other.counts
+        )
 
     def __ne__(self, other) -> bool:
-        if not isinstance(other, _RleVector):
-            return NotImplemented
-        return self.rle != other.rle
+        eq = self.__eq__(other)
+        return NotImplemented if eq is NotImplemented else not eq
 
     def __hash__(self) -> int:
-        return hash(self.rle)
+        if self._hash is None:
+            self._hash = hash((self.total_len, self.counts.typecode, self.digest_key()))
+        return self._hash
 
     def __repr__(self) -> str:
-        return f"_RleVector({self.rle!r})"
+        return f"_RleVector(total_len={self.total_len}, runs={len(self.vals)})"
+
+
+def _reference_rle_arrays(reference, metric) -> tuple[array, array, int] | None:
+    """Packed canonical RLE arrays of a reference record when it carries ``saturations_rle``."""
+    if isinstance(reference, dict) and reference.get("saturations_rle") is not None:
+        return _rle_at_arrays(reference, metric)
+    return None
+
+
+def _reference_rle_vec(reference, metric) -> _RleVector | None:
+    """Compact ``_RleVector`` of a reference record when it carries ``saturations_rle``."""
+    arrays = _reference_rle_arrays(reference, metric)
+    return _RleVector(_arrays=arrays) if arrays is not None else None
 
 
 def _reference_rle(reference, metric) -> tuple[tuple[float, int], ...] | None:
@@ -796,47 +1022,63 @@ def _head_to_head(vec_a, vec_b, instances) -> dict[str, int]:
 
 _POOL_ATTEMPT_CACHE: OrderedDict[tuple[str, int, int, int, int], dict[str, tuple]] = OrderedDict()
 _POOL_ATTEMPT_CACHE_LOCK = threading.Lock()
-_POOL_ATTEMPT_CACHE_LIMIT = 512
-_REF_RLE_INTERN: OrderedDict[tuple[tuple[float, int], ...], _RleVector] = OrderedDict()
-_REF_RLE_INTERN_LIMIT = 256
-_LAST_RAW_REF_BY_INST: OrderedDict[tuple[str, int], tuple[dict, _RleVector]] = OrderedDict()
-_LAST_RAW_REF_LIMIT = 256
+_POOL_ATTEMPT_CACHE_LIMIT = 64
+_REF_RLE_INTERN: OrderedDict[bytes, _RleVector] = OrderedDict()
+_REF_RLE_INTERN_LIMIT = 64
 
 
-def _intern_ref_vec(rle: tuple[tuple[float, int], ...]) -> _RleVector:
+def _reclaim_memory() -> None:
+    """Collect reference cycles and best-effort trim glibc arenas back to the OS on Linux."""
+    gc.collect()
+    if sys.platform != "linux":
+        return
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        trim = getattr(libc, "malloc_trim", None)
+        if trim is not None:
+            trim(0)
+    except Exception:
+        pass
+
+
+def _intern_ref_vec(
+    arrays: tuple[array, array, int],
+    *,
+    use_cache: bool = True,
+    local_intern: dict[bytes, _RleVector] | None = None,
+) -> _RleVector:
+    vec = _RleVector(_arrays=arrays)
+    key = vec.digest_key()
+    if not use_cache:
+        if local_intern is not None:
+            hit = local_intern.get(key)
+            if hit is not None:
+                return hit
+            local_intern[key] = vec
+        return vec
     with _POOL_ATTEMPT_CACHE_LOCK:
-        hit = _REF_RLE_INTERN.get(rle)
+        hit = _REF_RLE_INTERN.get(key)
         if hit is not None:
-            _REF_RLE_INTERN.move_to_end(rle)
+            _REF_RLE_INTERN.move_to_end(key)
             return hit
-        vec = _RleVector(rle, _canonical=True)
-        _REF_RLE_INTERN[rle] = vec
-        _REF_RLE_INTERN.move_to_end(rle)
+        _REF_RLE_INTERN[key] = vec
+        _REF_RLE_INTERN.move_to_end(key)
         while len(_REF_RLE_INTERN) > _REF_RLE_INTERN_LIMIT:
             _REF_RLE_INTERN.popitem(last=False)
         return vec
 
 
-def _cached_reference_vec(name: str, raw_ref, metric, want: int) -> _RleVector | None:
+def _cached_reference_vec(
+    raw_ref,
+    metric,
+    *,
+    use_cache: bool = True,
+    local_intern: dict[bytes, _RleVector] | None = None,
+) -> _RleVector | None:
     if not isinstance(raw_ref, dict) or raw_ref.get("saturations_rle") is None:
         return None
-    dec = raw_ref.get("saturations_decimal_places")
-    if type(dec) is int and dec == want:
-        key = (name, want)
-        with _POOL_ATTEMPT_CACHE_LOCK:
-            cached = _LAST_RAW_REF_BY_INST.get(key)
-        if cached is not None and cached[0] == raw_ref:
-            return cached[1]
-    ref_rle = _rle_at(raw_ref, metric)
-    ref_vec = _intern_ref_vec(ref_rle)
-    if type(dec) is int and dec == want:
-        key = (name, want)
-        with _POOL_ATTEMPT_CACHE_LOCK:
-            _LAST_RAW_REF_BY_INST[key] = (raw_ref, ref_vec)
-            _LAST_RAW_REF_BY_INST.move_to_end(key)
-            while len(_LAST_RAW_REF_BY_INST) > _LAST_RAW_REF_LIMIT:
-                _LAST_RAW_REF_BY_INST.popitem(last=False)
-    return ref_vec
+    arrays = _rle_at_arrays(raw_ref, metric)
+    return _intern_ref_vec(arrays, use_cache=use_cache, local_intern=local_intern)
 
 
 def _loads_json_bytes(raw: bytes):
@@ -848,8 +1090,15 @@ def _loads_json_bytes(raw: bytes):
     return json.loads(raw.decode("utf-8"))
 
 
-def _extract_pool_attempt(attempt_id: str, path: Path, metric) -> dict[str, tuple]:
-    """Load and validate one attempt's compact RLE per-instance data, cached by file identity."""
+def _extract_pool_attempt(
+    attempt_id: str,
+    path: Path,
+    metric,
+    *,
+    use_cache: bool = True,
+    local_intern: dict[bytes, _RleVector] | None = None,
+) -> dict[str, tuple]:
+    """Load and validate one attempt's compact RLE per-instance data, optionally cached by file identity."""
     want = metric.get("decimal_places")
     if isinstance(want, bool) or not isinstance(want, int) or want < 0:
         raise SolverCheckerError(
@@ -865,11 +1114,12 @@ def _extract_pool_attempt(attempt_id: str, path: Path, metric) -> dict[str, tupl
             " incomplete and every recomputed score would be measured against the wrong pool:"
             " %s" % (attempt_id, path, error)) from error
     cache_key = (resolved, st.st_ino, st.st_mtime_ns, st.st_size, want)
-    with _POOL_ATTEMPT_CACHE_LOCK:
-        hit = _POOL_ATTEMPT_CACHE.get(cache_key)
-        if hit is not None:
-            _POOL_ATTEMPT_CACHE.move_to_end(cache_key)
-            return hit
+    if use_cache:
+        with _POOL_ATTEMPT_CACHE_LOCK:
+            hit = _POOL_ATTEMPT_CACHE.get(cache_key)
+            if hit is not None:
+                _POOL_ATTEMPT_CACHE.move_to_end(cache_key)
+                return hit
     try:
         detail = _loads_json_bytes(path.read_bytes())
     except (OSError, ValueError) as error:
@@ -886,16 +1136,21 @@ def _extract_pool_attempt(attempt_id: str, path: Path, metric) -> dict[str, tupl
             extracted[name] = (None, None, None, None)
             continue
         raw_ref = entry.get("reference")
-        ref_vec = _cached_reference_vec(name, raw_ref, metric, want)
+        ref_vec = _cached_reference_vec(
+            raw_ref, metric, use_cache=use_cache, local_intern=local_intern,
+        )
+        ref_obj = reference_objective(raw_ref) if ref_vec is not None else None
         measured = _is_measured(entry, _POOL_MODE)
-        vec = _RleVector(_rle_at(entry, metric), _canonical=True) if measured else None
+        vec = _RleVector(_arrays=_rle_at_arrays(entry, metric)) if measured else None
         obj = float(entry["objective"]) if measured else None
-        extracted[name] = (vec, obj, ref_vec, raw_ref if ref_vec is not None else None)
-    with _POOL_ATTEMPT_CACHE_LOCK:
-        _POOL_ATTEMPT_CACHE[cache_key] = extracted
-        _POOL_ATTEMPT_CACHE.move_to_end(cache_key)
-        while len(_POOL_ATTEMPT_CACHE) > _POOL_ATTEMPT_CACHE_LIMIT:
-            _POOL_ATTEMPT_CACHE.popitem(last=False)
+        extracted[name] = (vec, obj, ref_vec, ref_obj)
+    del detail
+    if use_cache:
+        with _POOL_ATTEMPT_CACHE_LOCK:
+            _POOL_ATTEMPT_CACHE[cache_key] = extracted
+            _POOL_ATTEMPT_CACHE.move_to_end(cache_key)
+            while len(_POOL_ATTEMPT_CACHE) > _POOL_ATTEMPT_CACHE_LIMIT:
+                _POOL_ATTEMPT_CACHE.popitem(last=False)
     return extracted
 
 
@@ -967,12 +1222,20 @@ def _rank_contenders(attempt_ids, instances, vectors, objectives, order, baselin
     return ranked, points, nb_of, beats_of, other_count_of, best_known, key
 
 
-def rescore_pool_fast(pool, metric, *, baseline_contends=False, include_head_to_head=True):
+def rescore_pool_fast(
+    pool,
+    metric,
+    *,
+    baseline_contends=False,
+    include_head_to_head=True,
+    use_cache: bool = True,
+):
     """Fast exact RLE-based pool rescoring matching :func:`designate_by_pool_rank` bit-for-bit."""
     entries = [item for item in pool if item]
     if not entries:
         return None
     cap = _points_cap(metric)
+    local_intern: dict[bytes, _RleVector] | None = {} if not use_cache else None
     details = {}
     order = {}
     for index, item in enumerate(entries):
@@ -983,7 +1246,12 @@ def rescore_pool_fast(pool, metric, *, baseline_contends=False, include_head_to_
                 "a pool entry has no attempt id or no evaluation directory, so the final pool"
                 " cannot be recomputed: " + repr(item))
         details[attempt_id] = _extract_pool_attempt(
-            attempt_id, Path(where) / "private_instance_results.json", metric)
+            attempt_id,
+            Path(where) / "private_instance_results.json",
+            metric,
+            use_cache=use_cache,
+            local_intern=local_intern,
+        )
         order[attempt_id] = index
 
     instances = sorted({name for detail in details.values() for name in detail})
@@ -998,12 +1266,12 @@ def rescore_pool_fast(pool, metric, *, baseline_contends=False, include_head_to_
             if item is None:
                 vectors[name][aid] = None
                 continue
-            vec, obj, ref_vec, raw_ref = item
+            vec, obj, ref_vec, ref_obj = item
             if ref_vec is not None:
                 known = baseline.get(name)
                 if known is None:
                     baseline[name], reference_from[name] = ref_vec, aid
-                    baseline_objectives[name] = reference_objective(raw_ref)
+                    baseline_objectives[name] = ref_obj
                 elif ref_vec is not known and ref_vec != known:
                     raise SolverCheckerError(
                         "two attempts were scored against different references for " + name
@@ -1214,11 +1482,23 @@ def _pool_points(result, pool, metric) -> float:
             " empty pool means nb = 0, which is full marks -- so a pool that failed to load would"
             " score every attempt at the maximum and make the selection between them meaningless."
             " The baseline is always meant to be a member")
-    mine = _vector_at(result, metric)
     # ``cap`` is still read, so a pool metric without R is refused here as
     # before: the designation needs it, and a run should not find that out at
     # its end.
     del cap
+    if all(isinstance(other, _RleVector) for other in members):
+        mine_rle = _RleVector(_arrays=_rle_at_arrays(result, metric))
+        beaten = sum(1 for other in members if other > mine_rle)
+        return beaten / len(members)
+    if any(isinstance(other, _RleVector) for other in members):
+        mine_rle = _RleVector(_arrays=_rle_at_arrays(result, metric))
+        beaten = sum(
+            1 for other in members
+            if (other > mine_rle if isinstance(other, _RleVector)
+                else _diff_rle_and_dense(mine_rle, tuple(other))[0] < 0)
+        )
+        return beaten / len(members)
+    mine = _vector_at(result, metric)
     beaten = sum(1 for other in members if tuple(other) > mine)
     return beaten / len(members)
 
@@ -1284,7 +1564,35 @@ def pool_vectors(run_dir, ids, baseline=None, metric=None) -> dict:
     return {name: tuple(values) for name, values in found.items()}
 
 
-def pool_feedback_context(run_dir, ids, results, references, metric, *, protocol=None) -> dict:
+def _pool_rle_vectors(run_dir, ids, baseline=None, metric=None) -> dict[str, tuple[_RleVector, ...]]:
+    """Compact ``_RleVector`` counterpart of :func:`pool_vectors` avoiding dense expansion."""
+    mode = metric if metric is not None else _POOL_MODE
+    found: dict[str, list[_RleVector]] = {name: [] for name in ids}
+    for name in ids:
+        vector = _reference_rle_vec((baseline or {}).get(name), mode)
+        if vector is not None:
+            found[name].append(vector)
+    root, mine = Path(run_dir).parent, Path(run_dir).name
+    try:
+        siblings = sorted(p for p in root.iterdir() if p.is_dir() and p.name != mine)
+    except OSError:
+        return {name: tuple(values) for name, values in found.items()}
+    for directory in siblings:
+        try:
+            detail = _loads_json_bytes((directory / "private_instance_results.json").read_bytes())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(detail, dict):
+            continue
+        for name in ids:
+            entry = detail.get(name)
+            if isinstance(entry, dict) and _is_measured(entry, _POOL_MODE):
+                found[name].append(_RleVector(_arrays=_rle_at_arrays(entry, mode)))
+        del detail
+    return {name: tuple(values) for name, values in found.items()}
+
+
+def pool_feedback_context(run_dir, ids, results, references, metric, *, protocol=None, _compact: bool = False) -> dict:
     """Build Host-side comparison vectors and best-seen objectives for ``instance_rows``.
 
     Enumerates completed candidate sibling directories under ``run_dir.parent``
@@ -1321,21 +1629,23 @@ def pool_feedback_context(run_dir, ids, results, references, metric, *, protocol
             continue
     candidates.sort(key=lambda item: (item[0], item[1]))
 
-    details: dict = {}
+    sib_extracted: dict[str, dict[str, tuple]] = {}
     for _, sib_name, results_path in candidates:
         try:
-            detail = json.loads(results_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            extracted = _extract_pool_attempt(
+                sib_name, results_path, metric, use_cache=True,
+            )
+        except SolverCheckerError:
             continue
-        if isinstance(detail, dict) and detail:
-            details[sib_name] = detail
-    details[mine_name] = {name: results[name] for name in ids}
+        if extracted:
+            sib_extracted[sib_name] = extracted
 
     instances = list(ids)
     vectors: dict = {name: {} for name in instances}
     baseline: dict = {}
     baseline_objectives: dict = {}
-    objectives: dict = {aid: [] for aid in details}
+    all_aids = list(sib_extracted) + [mine_name]
+    objectives: dict = {aid: [] for aid in all_aids}
     direction = _instance_objective_direction(protocol or {})
     best_seen_by_instance: dict = {}
 
@@ -1345,39 +1655,47 @@ def pool_feedback_context(run_dir, ids, results, references, metric, *, protocol
             ref_obj = reference_objective(references[name])
             baseline_objectives[name] = ref_obj
             best_vals.append(ref_obj)
-            ref_vec = _reference_vector(references[name], metric)
+            ref_vec = _reference_rle_vec(references[name], metric)
             if ref_vec is not None:
                 baseline[name] = ref_vec
-        for aid, detail in details.items():
-            entry = detail.get(name)
-            if not isinstance(entry, dict):
+        for aid, detail in sib_extracted.items():
+            item = detail.get(name)
+            if item is None:
                 vectors[name][aid] = None
                 continue
-            feasible = entry.get("feasible") is True
-            obj = entry.get("objective")
+            vec, obj, _, _ = item
+            vectors[name][aid] = vec
+            if vec is not None and obj is not None:
+                best_vals.append(obj)
+                objectives[aid].append(obj)
+        mine_entry = results.get(name)
+        if not isinstance(mine_entry, dict):
+            vectors[name][mine_name] = None
+        else:
+            feasible = mine_entry.get("feasible") is True
+            obj = mine_entry.get("objective")
             if feasible and not isinstance(obj, bool) and isinstance(obj, (int, float)) and math.isfinite(obj):
                 best_vals.append(float(obj))
-            if _is_measured(entry, _POOL_MODE):
+            if _is_measured(mine_entry, _POOL_MODE):
                 try:
-                    vectors[name][aid] = _vector_at(entry, metric)
+                    vectors[name][mine_name] = _RleVector(_arrays=_rle_at_arrays(mine_entry, metric))
                 except SolverCheckerError:
-                    vectors[name][aid] = None
-                    continue
-                if not isinstance(obj, bool) and isinstance(obj, (int, float)) and math.isfinite(obj):
-                    objectives[aid].append(float(obj))
+                    vectors[name][mine_name] = None
+                else:
+                    if not isinstance(obj, bool) and isinstance(obj, (int, float)) and math.isfinite(obj):
+                        objectives[mine_name].append(float(obj))
             else:
-                vectors[name][aid] = None
+                vectors[name][mine_name] = None
         if best_vals:
             best_seen_by_instance[name] = float(min(best_vals) if direction == "minimize" else max(best_vals))
 
-    order = {aid: idx for idx, aid in enumerate(details)}
+    order = {aid: idx for idx, aid in enumerate(all_aids)}
     if baseline:
         for name in instances:
             vectors[name][BASELINE] = baseline.get(name)
         objectives[BASELINE] = list(baseline_objectives.values())
         order[BASELINE] = -1
 
-    all_aids = list(details)
     ranked, *_ = _rank_contenders(
         all_aids, instances, vectors, objectives, order, baseline, cap, baseline_contends=True,
     )
@@ -1396,11 +1714,18 @@ def pool_feedback_context(run_dir, ids, results, references, metric, *, protocol
     else:
         opponent = None
 
-    comparison_vectors = (
-        {name: vectors[name].get(opponent) for name in instances}
-        if opponent is not None
-        else {}
-    )
+    if opponent is not None:
+        if _compact:
+            comparison_vectors = {name: vectors[name].get(opponent) for name in instances}
+        else:
+            comparison_vectors = {
+                name: (vectors[name][opponent].to_tuple()
+                       if isinstance(vectors[name].get(opponent), _RleVector)
+                       else vectors[name].get(opponent))
+                for name in instances
+            }
+    else:
+        comparison_vectors = {}
     return {
         "comparison_vectors": comparison_vectors,
         "best_seen_by_instance": best_seen_by_instance,
@@ -1426,19 +1751,33 @@ def rescore_arms_symmetrically(arms, metric) -> dict:
     labels = sorted(arms)
     if len(labels) < 2:
         raise SolverCheckerError("a symmetric rescore needs at least two arms; got " + repr(labels))
-    details = {}
+    vectors: dict[str, dict[str, _RleVector | None]] = {}
+    instance_set: set[str] = set()
     for label in labels:
         path = Path(arms[label]) / "private_instance_results.json"
         try:
-            details[label] = json.loads(path.read_text(encoding="utf-8"))
+            detail = _loads_json_bytes(path.read_bytes())
         except (OSError, ValueError) as error:
             raise SolverCheckerError("cannot read arm %s's per-instance detail at %s: %s"
                                      % (label, path, error)) from None
-    instances = sorted({name for detail in details.values() for name in detail if isinstance(detail[name], dict)})
-    vectors = {label: {name: (_vector_at(details[label][name], metric)
-                              if isinstance(details[label].get(name), dict)
-                              and _is_measured(details[label][name], _POOL_MODE) else None)
-                       for name in instances} for label in labels}
+        if not isinstance(detail, dict):
+            raise SolverCheckerError("cannot read arm %s's per-instance detail at %s: not a mapping"
+                                     % (label, path))
+        label_vecs: dict[str, _RleVector | None] = {}
+        for name, entry in detail.items():
+            if not isinstance(entry, dict):
+                continue
+            instance_set.add(name)
+            if _is_measured(entry, _POOL_MODE):
+                label_vecs[name] = _RleVector(_arrays=_rle_at_arrays(entry, metric))
+            else:
+                label_vecs[name] = None
+        del detail
+        vectors[label] = label_vecs
+    instances = sorted(instance_set)
+    for label in labels:
+        for name in instances:
+            vectors[label].setdefault(name, None)
     out = {}
     for label in labels:
         per_instance = []
@@ -1836,10 +2175,11 @@ class SolverCheckerRunner:
         # Only a pool score needs the other attempts, and reading them is a
         # directory listing plus a read per attempt, so it happens only where
         # the score asks for it.
-        pool = (pool_vectors(run_dir, ids, baseline=references, metric=metric)
+        pool = (_pool_rle_vectors(run_dir, ids, baseline=references, metric=metric)
                 if metric["score"] == LEXICOGRAPHIC_POOL else {})
         scores = {name: instance_score(results[name], references[name], metric, pool=pool.get(name, ()))
                   for name in ids}
+        del pool
         outcomes = {name: instance_outcome(results[name], metric) for name in ids}
         detail = {name: {**runs[name], **results[name], "reference": references[name], "score": scores[name],
                          "outcome": outcomes[name]}
@@ -1864,7 +2204,9 @@ class SolverCheckerRunner:
                 metrics[MEASURED] = float(objective)
                 metrics[RECORD] = reference_objective(references[ids[0]])
         pool_context = (
-            pool_feedback_context(run_dir, ids, results, references, metric, protocol=self.protocol)
+            pool_feedback_context(
+                run_dir, ids, results, references, metric, protocol=self.protocol, _compact=True,
+            )
             if metric["score"] == LEXICOGRAPHIC_POOL and self.protocol.get("feedback_detail") != "validity"
             else None
         )
