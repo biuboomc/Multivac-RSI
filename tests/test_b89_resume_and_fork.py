@@ -1839,5 +1839,24 @@ class TestBatch90cForkAuthorityRefresh(unittest.TestCase):
             f"sessions/2026/12/06/rollout-2026-12-06T08-15-30-{tid}.jsonl",
         )
 
+
+    def test_truncate_dsh_synthesizes_canonical_turn_end_with_time_and_reason(self):
+        from multivac_rsi.attempt_checkpoint import _truncate_dsh
+
+        rows = [
+            {"type": "session", "version": 3, "id": "s1", "createdAt": 1796519600000, "cwd": "/workspace"},
+            {"type": "turn/start", "seq": 0, "time": 1796519600100, "data": {"turn": 2}},
+            {"type": "tool/call", "seq": 1, "time": 1796519600200, "data": {"turn": 2, "step": 1, "callId": "c1", "name": "bash", "arguments": "{}"}},
+            {"type": "tool/result", "seq": 2, "time": 1796519600500, "data": {"turn": 2, "step": 1, "message": {"source": {"kind": "tool", "callId": "c1"}, "content": [{"type": "tool-result", "toolCallId": "c1", "content": [{"type": "text", "text": "{\"attempt_id\": \"eval-3\"}"}]}]}}},
+            {"type": "step/end", "seq": 3, "time": 1796519600600, "data": {"turn": 2, "step": 1}},
+            {"type": "tool/call", "seq": 4, "time": 1796519600900, "data": {"turn": 2, "step": 2, "callId": "c2", "name": "bash", "arguments": "{}"}},
+        ]
+        kept, meta = _truncate_dsh(rows, "eval-3")
+        self.assertTrue(meta["synthesized_turn_end"])
+        end_row = kept[-1]
+        self.assertEqual(end_row["type"], "turn/end")
+        self.assertEqual(end_row["time"], 1796519600601)
+        self.assertEqual(end_row["data"], {"turn": 2, "reason": {"kind": "completed"}})
+
 if __name__ == "__main__":
     unittest.main()

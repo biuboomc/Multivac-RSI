@@ -687,11 +687,23 @@ def _truncate_dsh(rows: list[dict[str, Any]], after_attempt: str) -> tuple[list[
     transitions = [r.get("type") for r in kept[1:] if r.get("type") in {"turn/start", "turn/end"}]
     synthesized_turn_end = False
     if not transitions or transitions[-1] != "turn/end":
+        last_time = int(kept[0].get("createdAt") or 0)
+        last_turn = 1
+        for prev in reversed(kept[1:]):
+            if isinstance(prev.get("time"), int):
+                last_time = int(prev["time"])
+                break
+        for prev in reversed(kept[1:]):
+            pdata = prev.get("data")
+            if isinstance(pdata, dict) and isinstance(pdata.get("turn"), int):
+                last_turn = int(pdata["turn"])
+                break
         kept.append(
             {
                 "type": "turn/end",
                 "seq": 0,
-                "data": {"synthetic_checkpoint_cut": True, "after_attempt": after_attempt},
+                "time": last_time + 1,
+                "data": {"turn": last_turn, "reason": {"kind": "completed"}},
             }
         )
         synthesized_turn_end = True
