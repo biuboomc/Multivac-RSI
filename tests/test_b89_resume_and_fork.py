@@ -1607,5 +1607,55 @@ class TestBatch90cForkAuthorityRefresh(unittest.TestCase):
             self.assertTrue(child.done.is_set())
 
 
+
+    def test_rebind_forked_evaluation_backend_states_rewrites_and_resigns_valid_state(self) -> None:
+        from multivac_rsi.evaluation_backend import (
+            evaluation_state_digest,
+            evaluation_state_matches_digest,
+        )
+        from multivac_rsi.run_fork import _rebind_forked_evaluation_backend_states
+
+        with tempfile.TemporaryDirectory() as td:
+            heval = Path(td) / "new_run" / "heval"
+            ev_dir = heval / "evaluation_runs" / "ref-001"
+            ev_dir.mkdir(parents=True)
+            old_prefix = str(Path(td) / "old_run")
+            new_prefix = str(Path(td) / "new_run")
+            body = {
+                "id": "eval-1",
+                "backend": "stub",
+                "run_dir": f"{old_prefix}/heval/evaluation_runs/ref-001",
+                "receipt": {"artifact": f"{old_prefix}/heval/evaluation_runs/ref-001/receipt.json"},
+                "state": "completed",
+            }
+            body["sha256"] = evaluation_state_digest(body)
+            (ev_dir / "backend_state.json").write_text(json.dumps(body), encoding="utf-8")
+            (ev_dir / "receipt.json").write_text(
+                json.dumps({"artifact": f"{old_prefix}/heval/evaluation_runs/ref-001/receipt.json"}),
+                encoding="utf-8",
+            )
+
+            count = _rebind_forked_evaluation_backend_states(heval, (old_prefix,), new_prefix)
+            self.assertEqual(count, 1)
+            rebound = json.loads((ev_dir / "backend_state.json").read_text(encoding="utf-8"))
+            self.assertTrue(evaluation_state_matches_digest(rebound))
+            self.assertEqual(rebound["run_dir"], f"{new_prefix}/heval/evaluation_runs/ref-001")
+            self.assertEqual(
+                rebound["receipt"]["artifact"],
+                f"{new_prefix}/heval/evaluation_runs/ref-001/receipt.json",
+            )
+            rebound_r = json.loads((ev_dir / "receipt.json").read_text(encoding="utf-8"))
+            self.assertEqual(
+                rebound_r["artifact"],
+                f"{new_prefix}/heval/evaluation_runs/ref-001/receipt.json",
+            )
+
+            # Tampered state must fail closed (never re-sign corrupted state).
+            rebound["state"] = "tampered"
+            (ev_dir / "backend_state.json").write_text(json.dumps(rebound), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                _rebind_forked_evaluation_backend_states(heval, (new_prefix,), old_prefix)
+
+
 if __name__ == "__main__":
     unittest.main()

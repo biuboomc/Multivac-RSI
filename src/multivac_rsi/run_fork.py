@@ -439,6 +439,70 @@ def rebind_control_host(cfg: Any, *, target_control_host: str | None = None, ext
     return replace_str(dict(cfg))
 
 
+
+def _rebind_forked_evaluation_backend_states(
+    target_heval: Path,
+    source_prefixes: tuple[str, ...],
+    target_prefix: str,
+) -> int:
+    """Rebind ``run_dir`` & ``receipt.artifact`` in copied ``heval/evaluation_runs/*/backend_state.json``.
+
+    Verifies each file's existing ``evaluation_state_matches_digest`` BEFORE rewriting
+    (fail-closed against corrupted source state) and re-signs with
+    ``evaluation_state_digest`` so completed baseline/reference receipts restore cleanly
+    in the forked run directory without re-running baseline evaluations.
+    """
+    eval_runs = target_heval / "evaluation_runs"
+    if eval_runs.is_symlink() or not eval_runs.is_dir():
+        return 0
+    from multivac_rsi.evaluation_backend import (
+        evaluation_state_digest,
+        evaluation_state_matches_digest,
+    )
+
+    updated = 0
+    for child in sorted(eval_runs.iterdir()):
+        if child.is_symlink() or not child.is_dir():
+            continue
+        state_path = child / "backend_state.json"
+        if state_path.is_symlink() or not state_path.is_file():
+            continue
+        doc = _read_json_file(state_path, label=f"heval/evaluation_runs/{child.name}/backend_state.json")
+        if not evaluation_state_matches_digest(doc):
+            raise ValueError(f"retained evaluation state digest mismatch: {state_path}")
+        body = {k: v for k, v in doc.items() if k != "sha256"}
+        changed = False
+        if isinstance(body.get("run_dir"), str):
+            new_rd = _rewrite_paths(body["run_dir"], source_prefixes, target_prefix)
+            if new_rd != body["run_dir"]:
+                body["run_dir"] = new_rd
+                changed = True
+        receipt = body.get("receipt")
+        if isinstance(receipt, dict) and isinstance(receipt.get("artifact"), str):
+            new_art = _rewrite_paths(receipt["artifact"], source_prefixes, target_prefix)
+            if new_art != receipt["artifact"]:
+                receipt = dict(receipt)
+                receipt["artifact"] = new_art
+                body["receipt"] = receipt
+                changed = True
+        if changed:
+            body["sha256"] = evaluation_state_digest(body)
+            _write_json_atomic(state_path, body)
+            updated += 1
+        receipt_path = child / "receipt.json"
+        if not receipt_path.is_symlink() and receipt_path.is_file():
+            try:
+                rdoc = _read_json_file(receipt_path, label=f"heval/evaluation_runs/{child.name}/receipt.json")
+            except ValueError:
+                rdoc = None
+            if isinstance(rdoc, dict) and isinstance(rdoc.get("artifact"), str):
+                new_rart = _rewrite_paths(rdoc["artifact"], source_prefixes, target_prefix)
+                if new_rart != rdoc["artifact"]:
+                    rdoc["artifact"] = new_rart
+                    _write_json_atomic(receipt_path, rdoc)
+    return updated
+
+
 def _rewrite_paths(obj: Any, source_prefixes: tuple[str, ...], target_prefix: str) -> Any:
     """Recursively rewrite string paths rooted at any of ``source_prefixes`` to ``target_prefix``."""
     if isinstance(obj, str):
@@ -1404,12 +1468,12 @@ def prepare_in_place_resume(
             rebound_cfg = rebind_runtime_source_root(cur_cfg)
             if rebound_cfg != cur_cfg:
                 _write_json_atomic(rc_path, rebound_cfg)
-                auth_path = root / "control" / "authority.json"
-                if auth_path.is_file() and not auth_path.is_symlink():
-                    cur_auth = _read_json_file(auth_path, label="control/authority.json")
-                    new_auth = refresh_forked_authority(root, cur_auth)
-                    if new_auth != cur_auth:
-                        _write_json_atomic(auth_path, new_auth)
+            auth_path = root / "control" / "authority.json"
+            if auth_path.is_file() and not auth_path.is_symlink():
+                cur_auth = _read_json_file(auth_path, label="control/authority.json")
+                new_auth = refresh_forked_authority(root, cur_auth)
+                if new_auth != cur_auth:
+                    _write_json_atomic(auth_path, new_auth)
 
     # 6. Resolve latest completed attempt checkpoint.
     completed = _completed_history_ids(root)
@@ -1631,6 +1695,8 @@ def create_forked_run(
         src_claim = source / "heval" / "attempt_claims" / aid
         if src_claim.exists():
             _safe_copy_path(src_claim, target / "heval" / "attempt_claims" / aid, source_root=source)
+
+    _rebind_forked_evaluation_backend_states(target / "heval", source_prefixes, target_resolved)
 
     # 6. Copy heval/baseline_receipt.json and heval/practice_carryover/.
     baseline_receipt = source / "heval" / "baseline_receipt.json"
