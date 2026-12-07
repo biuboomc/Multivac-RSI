@@ -487,6 +487,7 @@ def _safe_copy_path(
     *,
     source_root: Path,
     link_large_files: bool = False,
+    ensure_writable: bool = False,
 ) -> bool:
     """Copy a file or directory from ``src`` to ``dst`` refusing symlinks escaping ``source_root``.
 
@@ -501,9 +502,18 @@ def _safe_copy_path(
             raise ValueError(f"refusing to copy symlink escaping source run: {src}")
     if src.is_dir():
         dst.mkdir(parents=True, exist_ok=True)
+        if ensure_writable:
+            try:
+                os.chmod(dst, dst.stat().st_mode | 0o700)
+            except OSError:
+                pass
         for item in sorted(src.iterdir()):
             _safe_copy_path(
-                item, dst / item.name, source_root=source_root, link_large_files=link_large_files
+                item,
+                dst / item.name,
+                source_root=source_root,
+                link_large_files=link_large_files,
+                ensure_writable=ensure_writable,
             )
         return True
     if src.is_file():
@@ -522,8 +532,25 @@ def _safe_copy_path(
                 except OSError:
                     # Cross-filesystem fallback: copy regular file (never create out-of-tree symlinks).
                     shutil.copy2(src.resolve(), dst)
+                    if ensure_writable:
+                        try:
+                            os.chmod(dst, dst.stat().st_mode | 0o200)
+                        except OSError:
+                            pass
                     return True
+        if dst.is_symlink() or dst.is_file():
+            try:
+                if not dst.is_symlink():
+                    os.chmod(dst, dst.stat().st_mode | 0o200)
+                dst.unlink()
+            except OSError:
+                pass
         shutil.copy2(src, dst)
+        if ensure_writable:
+            try:
+                os.chmod(dst, dst.stat().st_mode | 0o200)
+            except OSError:
+                pass
         return True
     return False
 
@@ -619,10 +646,10 @@ def _stage_workspace_without_rsi(
             for item in sorted(frozen_candidate.iterdir()):
                 if item.name == ".rsi":
                     continue
-                _safe_copy_path(item, ws_dir / item.name, source_root=source_root or frozen_candidate, link_large_files=False)
+                _safe_copy_path(item, ws_dir / item.name, source_root=source_root or frozen_candidate, link_large_files=False, ensure_writable=True)
                 copied += 1
         elif frozen_candidate.is_file():
-            _safe_copy_path(frozen_candidate, ws_dir / frozen_candidate.name, source_root=source_root or frozen_candidate.parent)
+            _safe_copy_path(frozen_candidate, ws_dir / frozen_candidate.name, source_root=source_root or frozen_candidate.parent, link_large_files=False, ensure_writable=True)
             copied = 1
         return {"source": "frozen_candidate", "path": str(frozen_candidate), "entries": copied}
 

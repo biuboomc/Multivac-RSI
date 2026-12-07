@@ -1496,5 +1496,34 @@ class TestBatch90cForkAuthorityRefresh(unittest.TestCase):
         self.assertEqual(cfg["agent"]["worker"]["runtime_source_root"], "/old/platform-snapshot-1111111")
 
 
+
+    def test_stage_workspace_overwrites_readonly_frozen_candidate_twice(self) -> None:
+        from multivac_rsi.run_fork import _stage_workspace_without_rsi
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            snap = root / "snap"
+            (snap / "solver").mkdir(parents=True)
+            f = snap / "solver" / "main.py"
+            f.write_text("print(1)\n", encoding="utf-8")
+            f.chmod(0o444)
+            (snap / "solver").chmod(0o555)
+            ws = root / "ws"
+            ws.mkdir()
+            try:
+                r1 = _stage_workspace_without_rsi(ws, frozen_candidate=snap, source_root=root)
+                self.assertEqual(r1["source"], "frozen_candidate")
+                # Second staging (e.g. L0 in-place resume after fork) must not raise PermissionError
+                # and staged workspace files must remain user-writable.
+                r2 = _stage_workspace_without_rsi(ws, frozen_candidate=snap, source_root=root)
+                self.assertEqual(r2["source"], "frozen_candidate")
+                staged_f = ws / "workspace" / "solver" / "main.py"
+                self.assertTrue(bool(staged_f.stat().st_mode & 0o200))
+                staged_f.write_text("print(2)\n", encoding="utf-8")
+            finally:
+                (snap / "solver").chmod(0o755)
+                f.chmod(0o644)
+
+
 if __name__ == "__main__":
     unittest.main()
