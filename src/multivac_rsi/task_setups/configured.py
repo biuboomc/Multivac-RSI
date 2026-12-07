@@ -1762,7 +1762,24 @@ class ConfiguredTaskSetup:
         self.workspace = mount
         self._seed_and_bind(host, package, mount, resume=False)
 
-    def _seed_and_bind(self, host, package, mount, *, resume):
+    def bind_worker_for_resume(self, host, package, compute, lease):
+        """Bind a fresh compute worker lease for ``--resume-run`` / ``--fork-from``.
+
+        Seeds base workspace scaffolding, overlays any staged attempt workspace
+        from ``host.run_dir / 'workspace'`` (skipping ``.rsi`` and symlinks) so
+        restored candidate edits are preserved, and binds the evaluation broker
+        with ``resume=True`` against the retained ``heval/broker_state.json``.
+        """
+        from multivac_rsi.task_setups.submission_workspace import (
+            publish_submission_workspace,
+            resolve_submission_workspace,
+        )
+        mount, public = resolve_submission_workspace(host, compute, lease)
+        publish_submission_workspace(host.run_dir / "agent_stage", public, staging_prefix=self.staging_prefix)
+        self.workspace = mount
+        self._seed_and_bind(host, package, mount, resume=True, overlay_from=host.run_dir / "workspace")
+
+    def _seed_and_bind(self, host, package, mount, *, resume, overlay_from: Path | None = None):
         """Seed the submission workspace and bind the evaluation on it.
 
         Shared by the two binders that start from an empty mount, because an
@@ -1795,6 +1812,25 @@ class ConfiguredTaskSetup:
         for rel, mode in self.writable:
             (mount / rel).mkdir(parents=True, exist_ok=True)
             (mount / rel).chmod(mode)
+        if (
+            overlay_from is not None
+            and overlay_from.is_dir()
+            and not overlay_from.is_symlink()
+            and overlay_from.resolve() != mount.resolve()
+        ):
+            def _overlay_tree(src_dir: Path, dst_dir: Path) -> None:
+                dst_dir.mkdir(parents=True, exist_ok=True)
+                for item in sorted(src_dir.iterdir()):
+                    if item.name == ".rsi" or item.is_symlink():
+                        continue
+                    dst_item = dst_dir / item.name
+                    if dst_item.is_symlink():
+                        continue
+                    if item.is_dir():
+                        _overlay_tree(item, dst_item)
+                    elif item.is_file():
+                        shutil.copy2(item, dst_item)
+            _overlay_tree(overlay_from, mount)
         self._bind_evaluation(host, package, mount, resume=resume)
         (host.run_dir / "rsi_mount.json").write_text(json.dumps({"agent_root": str(mount)}) + "\n", encoding="utf-8")
 

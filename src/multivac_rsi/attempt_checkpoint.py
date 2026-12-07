@@ -215,6 +215,8 @@ def _pack_bounded_workspace(
                     cur = Path(dirpath)
                     kept_dirs: list[str] = []
                     for dname in sorted(dirnames):
+                        if dname == ".rsi":
+                            continue
                         child = cur / dname
                         rel = child.relative_to(ws_root).as_posix()
                         try:
@@ -258,8 +260,26 @@ def _pack_bounded_workspace(
     }
 
 
-def restore_workspace_archive(archive_path: Path, destination: Path) -> dict[str, Any]:
-    """Safely extract a bounded workspace checkpoint archive into ``destination``."""
+DEFAULT_MAX_RESTORE_BYTES = 512 * 1024 * 1024  # 512 MiB decompressed cap
+DEFAULT_MAX_RESTORE_FILES = 10_000
+
+
+def restore_workspace_archive(
+    archive_path: Path,
+    destination: Path,
+    *,
+    max_bytes: int = DEFAULT_MAX_RESTORE_BYTES,
+    max_files: int = DEFAULT_MAX_RESTORE_FILES,
+) -> dict[str, Any]:
+    """Safely extract a bounded workspace checkpoint archive into ``destination``.
+
+    Enforces ``max_bytes`` (streaming actual decompressed bytes to stop gzip
+    bombs), ``max_files``, symlink containment, and refuses ``.rsi`` paths.
+    """
+    if type(max_bytes) is not int or max_bytes <= 0:
+        raise ValueError("max_bytes must be a positive integer")
+    if type(max_files) is not int or max_files <= 0:
+        raise ValueError("max_files must be a positive integer")
     archive_path = Path(archive_path)
     destination = Path(destination)
     if destination.is_symlink():
@@ -267,11 +287,17 @@ def restore_workspace_archive(archive_path: Path, destination: Path) -> dict[str
     destination.mkdir(parents=True, exist_ok=True)
     dest_real = destination.resolve(strict=True)
     restored = 0
+    total_bytes = 0
     with tarfile.open(archive_path, "r:gz") as tar:
-        for member in tar.getmembers():
+        members = tar.getmembers()
+        if len(members) > max_files:
+            raise ValueError(f"workspace archive exceeds max_files limit ({len(members)} > {max_files})")
+        for member in members:
             if not member.isfile():
                 raise ValueError(f"workspace archive contains non-regular member: {member.name!r}")
             rel = _relative(member.name)
+            if ".rsi" in rel.parts:
+                raise ValueError(f"workspace archive cannot contain .rsi paths: {member.name!r}")
             cursor = destination
             for part in rel.parts[:-1]:
                 cursor = cursor / part
@@ -285,11 +311,32 @@ def restore_workspace_archive(archive_path: Path, destination: Path) -> dict[str
                 raise ValueError("workspace restore path escapes destination")
             extracted = tar.extractfile(member)
             assert extracted is not None
-            with target.open("wb") as out:
-                shutil.copyfileobj(extracted, out)
+            try:
+                with target.open("wb") as out:
+                    while True:
+                        chunk = extracted.read(65536)
+                        if not chunk:
+                            break
+                        total_bytes += len(chunk)
+                        if total_bytes > max_bytes:
+                            raise ValueError(
+                                f"workspace archive exceeds max_bytes decompressed limit ({max_bytes} bytes)"
+                            )
+                        out.write(chunk)
+            except BaseException:
+                try:
+                    target.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
             os.chmod(target, (member.mode & 0o777) or 0o644)
             restored += 1
-    return {"ok": True, "destination": str(destination), "restored_files": restored}
+    return {
+        "ok": True,
+        "destination": str(destination),
+        "restored_files": restored,
+        "restored_bytes": total_bytes,
+    }
 
 
 def record_attempt_checkpoint(
@@ -1016,6 +1063,301 @@ def _extract_primary_session_from_archive(archive_path: Path, source_kind: str) 
         return raw, rel, "jsonl", manifest
 
 
+def _extract_dsh_session_meta(raw_session: bytes, encoding: str, fallback_sid: str) -> dict[str, Any]:
+    from multivac_rsi.runner.trace_evidence import _decode
+
+    decoded = _decode(raw_session, encoding, DEFAULT_MAX_BYTES)
+    max_seq = -1
+    cwd = "/workspace"
+    header_sid = fallback_sid
+    for line in decoded.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line.decode("utf-8", errors="replace"))
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        if row.get("type") == "session" and row.get("version") == 3:
+            if isinstance(row.get("id"), str) and row["id"].strip():
+                header_sid = row["id"].strip()
+            if isinstance(row.get("cwd"), str) and row["cwd"].strip():
+                cwd = row["cwd"].strip()
+        elif isinstance(row.get("seq"), int) and row["seq"] > max_seq:
+            max_seq = row["seq"]
+    return {
+        "native_session_id": header_sid,
+        "minimum_seq": max_seq + 1,
+        "cwd": cwd,
+    }
+
+
+def _extract_codex_session_meta(raw_session: bytes, _encoding: str, fallback_sid: str) -> dict[str, Any]:
+    thread_id = fallback_sid
+    cwd = "/workspace"
+    for line in raw_session.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line.decode("utf-8", errors="replace"))
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("type") == "session_meta" and isinstance(row.get("payload"), dict):
+            payload = row["payload"]
+            if isinstance(payload.get("id"), str) and payload["id"].strip():
+                thread_id = payload["id"].strip()
+            if isinstance(payload.get("cwd"), str) and payload["cwd"].strip():
+                cwd = payload["cwd"].strip()
+            break
+    return {"thread_id": thread_id, "native_session_id": thread_id, "cwd": cwd}
+
+
+def _extract_claude_session_meta(raw_session: bytes, _encoding: str, fallback_sid: str) -> dict[str, Any]:
+    session_uuid = fallback_sid
+    cwd = "/workspace"
+    for line in raw_session.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line.decode("utf-8", errors="replace"))
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        if isinstance(row.get("sessionId"), str) and row["sessionId"].strip():
+            session_uuid = row["sessionId"].strip()
+            if isinstance(row.get("cwd"), str) and row["cwd"].strip():
+                cwd = row["cwd"].strip()
+            break
+    return {"session_uuid": session_uuid, "native_session_id": session_uuid, "cwd": cwd}
+
+
+def _pack_dsh_synthesized(
+    *,
+    session_id: str,
+    raw_session: bytes,
+    destination: Path,
+    source_rel: str,
+    source_kind: str,
+    source_encoding: str,
+    session_meta: Mapping[str, Any],
+    max_bytes: int,
+    secrets,
+    allow_auto_redact: bool,
+) -> tuple[str, bool]:
+    zstd_payload = raw_session if source_encoding == "zstd_jsonl" else zstd_compress(raw_session)
+    header_sid = str(session_meta.get("native_session_id") or session_id)
+    effective_sid = header_sid
+    rel_path = (
+        source_rel
+        if (
+            source_kind.startswith("native_checkpoint")
+            and source_rel.startswith("sessions/")
+            and PurePosixPath(source_rel).parent.name == effective_sid
+            and source_rel.endswith("session.v3.jsonl.zstd")
+        )
+        else f"sessions/synthesized/{effective_sid}/session.v3.jsonl.zstd"
+    )
+    manifest = {
+        "schema_version": NATIVE_CKPT_V1,
+        "engine": "dsh",
+        "session_id": effective_sid,
+        "format": "dsh_native_text",
+        "session_relative_path": rel_path,
+        "session_sha256": hashlib.sha256(zstd_payload).hexdigest(),
+        "bytes": len(zstd_payload),
+        "minimum_seq": int(session_meta["minimum_seq"]),
+        "cwd": str(session_meta.get("cwd") or "/workspace"),
+    }
+    _write_checkpoint_tar(destination, manifest, [(rel_path, zstd_payload)])
+    validate_sid = session_id if _is_valid_epoch_session_id(effective_sid, session_id) else effective_sid
+    return validate_sid, False
+
+
+def _pack_v2_synthesized(
+    *,
+    engine: str,
+    session_id: str,
+    native_session_id: str,
+    rel_path: str,
+    raw_session: bytes,
+    destination: Path,
+    max_bytes: int,
+    secrets,
+    allow_auto_redact: bool,
+) -> tuple[str, bool]:
+    from multivac_rsi.runner.native_checkpoint import NativeCheckpointCredentialError
+
+    redacted = False
+    try:
+        pack_native_checkpoint_v2(
+            engine=engine,
+            session_id=session_id,
+            native_session_id=native_session_id,
+            files=[{"path": rel_path, "data": raw_session, "format": "jsonl", "role": "primary"}],
+            destination=destination,
+            max_bytes=max_bytes,
+            secrets=secrets,
+        )
+    except NativeCheckpointCredentialError:
+        if not allow_auto_redact:
+            raise
+        pack_native_checkpoint_v2(
+            engine=engine,
+            session_id=session_id,
+            native_session_id=native_session_id,
+            files=[{"path": rel_path, "data": raw_session, "format": "jsonl", "role": "primary"}],
+            destination=destination,
+            max_bytes=max_bytes,
+            secrets=secrets,
+            redact_credentials=True,
+        )
+        redacted = True
+    return session_id, redacted
+
+
+def _pack_codex_synthesized(
+    *,
+    session_id: str,
+    raw_session: bytes,
+    destination: Path,
+    source_rel: str,
+    source_kind: str,
+    source_encoding: str,
+    session_meta: Mapping[str, Any],
+    max_bytes: int,
+    secrets,
+    allow_auto_redact: bool,
+) -> tuple[str, bool]:
+    thread_id = str(session_meta.get("thread_id") or session_meta.get("native_session_id") or session_id)
+    rel_path = (
+        source_rel
+        if source_rel.startswith("sessions/") and source_rel.endswith(".jsonl")
+        else f"sessions/synthesized/rollout-synthesized-{thread_id}.jsonl"
+    )
+    return _pack_v2_synthesized(
+        engine="codex",
+        session_id=session_id,
+        native_session_id=thread_id,
+        rel_path=rel_path,
+        raw_session=raw_session,
+        destination=destination,
+        max_bytes=max_bytes,
+        secrets=secrets,
+        allow_auto_redact=allow_auto_redact,
+    )
+
+
+def _pack_claude_synthesized(
+    *,
+    session_id: str,
+    raw_session: bytes,
+    destination: Path,
+    source_rel: str,
+    source_kind: str,
+    source_encoding: str,
+    session_meta: Mapping[str, Any],
+    max_bytes: int,
+    secrets,
+    allow_auto_redact: bool,
+) -> tuple[str, bool]:
+    session_uuid = str(session_meta.get("session_uuid") or session_meta.get("native_session_id") or session_id)
+    rel_path = (
+        source_rel
+        if source_rel.startswith("projects/") and source_rel.endswith(".jsonl")
+        else f"projects/synthesized/{session_uuid}.jsonl"
+    )
+    return _pack_v2_synthesized(
+        engine="claude-code",
+        session_id=session_id,
+        native_session_id=session_uuid,
+        rel_path=rel_path,
+        raw_session=raw_session,
+        destination=destination,
+        max_bytes=max_bytes,
+        secrets=secrets,
+        allow_auto_redact=allow_auto_redact,
+    )
+
+
+#: Single fail-closed engine dispatch registry for Phase 1 (DSH, Codex, Claude Code).
+#: Phase 2 engines (e.g. Pi, OpenCode) register directly here with zero fallback to DSH.
+_META_EXTRACTORS = {
+    "dsh": _extract_dsh_session_meta,
+    "codex": _extract_codex_session_meta,
+    "claude-code": _extract_claude_session_meta,
+}
+
+_PACK_HANDLERS = {
+    "dsh": _pack_dsh_synthesized,
+    "codex": _pack_codex_synthesized,
+    "claude-code": _pack_claude_synthesized,
+}
+
+
+def pack_synthesized_session_archive(
+    *,
+    engine: str,
+    session_id: str,
+    raw_session: bytes,
+    destination: Path,
+    source_rel: str = "",
+    source_kind: str = "session_evidence",
+    source_encoding: str = "jsonl",
+    session_meta: Mapping[str, Any] | None = None,
+    max_bytes: int = DEFAULT_MAX_BYTES,
+    secrets=(),
+    allow_auto_redact: bool = False,
+) -> dict[str, Any]:
+    """Pack and validate a synthesized native checkpoint archive via the fail-closed engine registry.
+
+    Raises :class:`ValueError` for unsupported engines (never silently falls back
+    to ``dsh``). Surfaces ``redacted=True`` when ``allow_auto_redact=True``
+    triggers credential redaction on a legacy trace.
+    """
+    canonical = canonical_engine_name(engine)
+    handler = _PACK_HANDLERS.get(canonical)
+    meta_extractor = _META_EXTRACTORS.get(canonical)
+    if handler is None or meta_extractor is None:
+        raise ValueError(f"unsupported checkpoint engine: {engine!r}")
+    resolved_meta = dict(session_meta) if session_meta is not None else meta_extractor(
+        raw_session, source_encoding, session_id
+    )
+    effective_sid = str(session_id or resolved_meta.get("native_session_id") or "").strip()
+    if not effective_sid:
+        raise ValueError("session_id is required to pack a synthesized checkpoint archive")
+    validate_sid, redacted = handler(
+        session_id=effective_sid,
+        raw_session=raw_session,
+        destination=Path(destination),
+        source_rel=source_rel,
+        source_kind=source_kind,
+        source_encoding=source_encoding,
+        session_meta=resolved_meta,
+        max_bytes=max_bytes,
+        secrets=secrets,
+        allow_auto_redact=allow_auto_redact,
+    )
+    verified = validate_native_checkpoint(
+        Path(destination),
+        session_id=validate_sid,
+        max_bytes=max_bytes,
+        secrets=secrets,
+        engine=canonical,
+    )
+    return {
+        "engine": canonical,
+        "session_id": verified["session_id"],
+        "verified": verified,
+        "redacted": redacted,
+        "session_meta": resolved_meta,
+    }
+
+
 def synthesize_attempt_checkpoint_from_legacy(
     run_dir: Path,
     *,
@@ -1095,78 +1437,20 @@ def synthesize_attempt_checkpoint_from_legacy(
 
     with tempfile.TemporaryDirectory(prefix="rsi-legacy-synth-") as tmpdir:
         synth_path = Path(tmpdir) / "native_checkpoint.tar.gz"
-        if resolved_harness == "dsh":
-            zstd_payload = (
-                truncated_raw if source_encoding == "zstd_jsonl" else zstd_compress(truncated_raw)
-            )
-            header_sid = str(trunc_meta.get("native_session_id") or resolved_session_id)
-            effective_sid = (
-                header_sid if _is_valid_epoch_session_id(header_sid, resolved_session_id) else header_sid
-            )
-            rel_path = (
-                source_rel
-                if (
-                    source_kind.startswith("native_checkpoint")
-                    and source_rel.startswith("sessions/")
-                    and PurePosixPath(source_rel).parent.name == effective_sid
-                    and source_rel.endswith("session.v3.jsonl.zstd")
-                )
-                else f"sessions/synthesized/{effective_sid}/session.v3.jsonl.zstd"
-            )
-            manifest = {
-                "schema_version": NATIVE_CKPT_V1,
-                "engine": "dsh",
-                "session_id": effective_sid,
-                "format": "dsh_native_text",
-                "session_relative_path": rel_path,
-                "session_sha256": hashlib.sha256(zstd_payload).hexdigest(),
-                "bytes": len(zstd_payload),
-                "minimum_seq": trunc_meta["minimum_seq"],
-                "cwd": str(trunc_meta.get("cwd") or "/workspace"),
-            }
-            _write_checkpoint_tar(synth_path, manifest, [(rel_path, zstd_payload)])
-            validate_sid = resolved_session_id if _is_valid_epoch_session_id(effective_sid, resolved_session_id) else effective_sid
-        elif resolved_harness == "codex":
-            thread_id = str(trunc_meta.get("thread_id") or resolved_session_id)
-            if source_rel.startswith("sessions/") and source_rel.endswith(".jsonl"):
-                rel_path = source_rel
-            else:
-                rel_path = f"sessions/synthesized/rollout-synthesized-{thread_id}.jsonl"
-            pack_native_checkpoint_v2(
-                engine="codex",
-                session_id=resolved_session_id,
-                native_session_id=thread_id,
-                files=[{"path": rel_path, "data": truncated_raw, "format": "jsonl", "role": "primary"}],
-                destination=synth_path,
-                max_bytes=max_bytes,
-                secrets=secrets,
-            )
-            validate_sid = resolved_session_id
-        else:  # claude-code
-            session_uuid = str(trunc_meta.get("session_uuid") or resolved_session_id)
-            rel_path = (
-                source_rel
-                if source_rel.startswith("projects/") and source_rel.endswith(".jsonl")
-                else f"projects/synthesized/{session_uuid}.jsonl"
-            )
-            pack_native_checkpoint_v2(
-                engine="claude-code",
-                session_id=resolved_session_id,
-                native_session_id=session_uuid,
-                files=[{"path": rel_path, "data": truncated_raw, "format": "jsonl", "role": "primary"}],
-                destination=synth_path,
-                max_bytes=max_bytes,
-                secrets=secrets,
-            )
-            validate_sid = resolved_session_id
-
-        verified = validate_native_checkpoint(
-            synth_path,
-            session_id=validate_sid,
+        packed_meta = pack_synthesized_session_archive(
+            engine=resolved_harness,
+            session_id=resolved_session_id,
+            raw_session=truncated_raw,
+            destination=synth_path,
+            source_rel=source_rel,
+            source_kind=source_kind,
+            source_encoding=source_encoding,
+            session_meta=trunc_meta,
             max_bytes=max_bytes,
             secrets=secrets,
-            engine=resolved_harness,
+            allow_auto_redact=False,
         )
+        verified = packed_meta["verified"]
         archive_bytes = synth_path.read_bytes()
 
         written_archive_path: str | None = None
@@ -1214,8 +1498,11 @@ __all__ = [
     "ATTEMPT_CHECKPOINT_SCHEMA",
     "CHECKPOINTS_REL",
     "DEFAULT_LARGE_FILE_BYTES",
+    "DEFAULT_MAX_RESTORE_BYTES",
+    "DEFAULT_MAX_RESTORE_FILES",
     "list_attempt_checkpoints",
     "load_attempt_checkpoint",
+    "pack_synthesized_session_archive",
     "record_attempt_checkpoint",
     "restore_workspace_archive",
     "synthesize_attempt_checkpoint_from_legacy",

@@ -224,7 +224,10 @@ def _resolve_attempt_checkpoint(
                 loaded = load_fn(run_dir, attempt_id)
                 if isinstance(loaded, Mapping):
                     return {"source": "attempt_checkpoint", "attempt_id": attempt_id, **dict(loaded)}
-            except (FileNotFoundError, KeyError, ValueError, OSError, tarfile.TarError, RuntimeError):
+            except (FileNotFoundError, KeyError, ValueError, OSError, tarfile.TarError, RuntimeError) as exc:
+                from multivac_rsi.runner.native_checkpoint import NativeCheckpointCredentialError
+                if isinstance(exc, NativeCheckpointCredentialError):
+                    raise
                 pass
         synth_fn = getattr(ac_mod, "synthesize_attempt_checkpoint_from_legacy", None)
         if callable(synth_fn):
@@ -237,7 +240,10 @@ def _resolve_attempt_checkpoint(
                 )
                 if isinstance(synthesized, Mapping):
                     return {"source": "legacy_synthesized", "attempt_id": attempt_id, **dict(synthesized)}
-            except (FileNotFoundError, KeyError, ValueError, OSError, tarfile.TarError, RuntimeError):
+            except (FileNotFoundError, KeyError, ValueError, OSError, tarfile.TarError, RuntimeError) as exc:
+                from multivac_rsi.runner.native_checkpoint import NativeCheckpointCredentialError
+                if isinstance(exc, NativeCheckpointCredentialError):
+                    raise
                 pass
 
     frozen_candidate = run_dir / "heval" / "frozen_candidates" / attempt_id
@@ -316,7 +322,7 @@ def _safe_copy_path(
 
     When ``link_large_files=True``, files larger than ``LARGE_FILE_LINK_THRESHOLD_BYTES``
     (e.g. immutable multi-GB model weight shards) are hard-linked on the same
-    filesystem or symlinked read-only across filesystems rather than duplicated.
+    filesystem and copied as regular files across filesystems (never out-of-tree symlinks).
     """
     if not src.exists() and not src.is_symlink():
         return False
@@ -344,7 +350,8 @@ def _safe_copy_path(
                     os.link(src.resolve(), dst)
                     return True
                 except OSError:
-                    os.symlink(src.resolve(), dst)
+                    # Cross-filesystem fallback: copy regular file (never create out-of-tree symlinks).
+                    shutil.copy2(src.resolve(), dst)
                     return True
         shutil.copy2(src, dst)
         return True
@@ -442,7 +449,7 @@ def _stage_workspace_without_rsi(
             for item in sorted(frozen_candidate.iterdir()):
                 if item.name == ".rsi":
                     continue
-                _safe_copy_path(item, ws_dir / item.name, source_root=source_root or frozen_candidate, link_large_files=True)
+                _safe_copy_path(item, ws_dir / item.name, source_root=source_root or frozen_candidate, link_large_files=False)
                 copied += 1
         elif frozen_candidate.is_file():
             _safe_copy_path(frozen_candidate, ws_dir / frozen_candidate.name, source_root=source_root or frozen_candidate.parent)
@@ -457,153 +464,89 @@ def _pack_upper_layer_session_archive(
     *,
     harness: str,
     session_id: str,
-) -> tuple[bytes, dict[str, Any], Path, str]:
-    """Extract & pack a validated v1/v2 native checkpoint archive for an upper layer (read-only)."""
+) -> tuple[bytes, dict[str, Any], Path, str, bool]:
+    """Extract & pack a validated native checkpoint archive for an upper layer (read-only).
+
+    Delegates engine dispatch and packing to the single fail-closed registry in
+    :func:`multivac_rsi.attempt_checkpoint.pack_synthesized_session_archive`.
+    Returns ``(archive_bytes, verified_manifest, source_archive, source_kind, redacted)``.
+    """
     from multivac_rsi.attempt_checkpoint import (
         _discover_legacy_session_archive,
         _extract_primary_session_from_archive,
+        pack_synthesized_session_archive,
     )
     from multivac_rsi.runner.native_checkpoint import (
         DEFAULT_MAX_BYTES,
-        SCHEMA as NATIVE_CKPT_V1,
-        NativeCheckpointCredentialError,
-        _is_valid_epoch_session_id,
-        _write_checkpoint_tar,
         canonical_engine_name,
-        pack_native_checkpoint_v2,
         validate_native_checkpoint,
-        zstd_compress,
     )
-    from pathlib import PurePosixPath
 
     source_archive, source_kind = _discover_legacy_session_archive(source_layer_dir)
 
-    # Fast path: already a native_checkpoint archive (e.g., DSH v1 or v2)
+    # Fast path: already a native_checkpoint archive (v1 or v2).
     if source_kind.startswith("native_checkpoint"):
         raw_bytes = source_archive.read_bytes()
         resolved_engine = canonical_engine_name(harness) if harness else None
+        eff_sid = session_id
+        if not eff_sid and tarfile.is_tarfile(source_archive):
+            with tarfile.open(source_archive, "r:gz") as tf:
+                mf_member = tf.extractfile("manifest.json")
+                if mf_member is not None:
+                    mf_doc = json.loads(mf_member.read().decode("utf-8"))
+                    if isinstance(mf_doc, Mapping) and isinstance(mf_doc.get("session_id"), str):
+                        eff_sid = mf_doc["session_id"]
         try:
             verified = validate_native_checkpoint(
                 source_archive,
-                session_id=session_id or None,
+                session_id=eff_sid,
                 max_bytes=DEFAULT_MAX_BYTES,
                 engine=resolved_engine,
             )
-            return raw_bytes, verified, source_archive, source_kind
+            return raw_bytes, verified, source_archive, source_kind, False
         except ValueError:
-            # Try without explicit session_id if epoch/suffix differs
+            # Retry with manifest session_id if configured session_id was an epoch base.
+            with tarfile.open(source_archive, "r:gz") as tf:
+                mf_doc = json.loads(tf.extractfile("manifest.json").read().decode("utf-8"))
+                mf_sid = str(mf_doc.get("session_id") or "")
             verified = validate_native_checkpoint(
                 source_archive,
+                session_id=mf_sid,
                 max_bytes=DEFAULT_MAX_BYTES,
                 engine=resolved_engine,
             )
-            return raw_bytes, verified, source_archive, source_kind
+            return raw_bytes, verified, source_archive, source_kind, False
 
-    # Convert session_evidence_snapshot.tar.gz into a validated native checkpoint archive.
-    raw_session, source_rel, _encoding, archive_manifest = _extract_primary_session_from_archive(
+    raw_session, source_rel, source_encoding, archive_manifest = _extract_primary_session_from_archive(
         source_archive, source_kind
     )
-    resolved_harness = canonical_engine_name(
-        harness or str(archive_manifest.get("engine") or archive_manifest.get("harness") or "dsh")
-    )
+    resolved_engine = str(
+        harness or archive_manifest.get("engine") or archive_manifest.get("harness") or ""
+    ).strip()
+    if not resolved_engine:
+        raise ValueError("cannot determine engine for upper-layer session archive")
     resolved_sid = str(session_id or archive_manifest.get("session_id") or "").strip()
-
-    # Inspect JSONL rows for native session metadata (thread_id / session_uuid / cwd / seq).
-    native_sid = ""
-    cwd = "/workspace"
-    max_seq = 0
-    for line in raw_session.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            row = json.loads(line.decode("utf-8", errors="replace"))
-        except ValueError:
-            continue
-        if not isinstance(row, dict):
-            continue
-        if resolved_harness == "codex":
-            if row.get("type") == "session_meta" and isinstance(row.get("payload"), dict):
-                payload = row["payload"]
-                if isinstance(payload.get("id"), str) and payload["id"].strip():
-                    native_sid = payload["id"].strip()
-                if isinstance(payload.get("cwd"), str) and payload["cwd"].strip():
-                    cwd = payload["cwd"].strip()
-        elif resolved_harness == "claude-code":
-            if isinstance(row.get("sessionId"), str) and row["sessionId"].strip() and not native_sid:
-                native_sid = row["sessionId"].strip()
-            if isinstance(row.get("cwd"), str) and row["cwd"].strip():
-                cwd = row["cwd"].strip()
-        else:  # dsh
-            if isinstance(row.get("seq"), int) and row["seq"] > max_seq:
-                max_seq = row["seq"]
-            if row.get("type") == "session/header" and isinstance(row.get("data"), dict):
-                if isinstance(row["data"].get("cwd"), str) and row["data"]["cwd"].strip():
-                    cwd = row["data"]["cwd"].strip()
-
-    if not resolved_sid:
-        resolved_sid = native_sid or f"{source_layer_dir.name}-session"
-    if not native_sid:
-        native_sid = resolved_sid
 
     with tempfile.TemporaryDirectory(prefix="rsi-upper-ckpt-") as td:
         out_path = Path(td) / "native_checkpoint.tar.gz"
-        if resolved_harness == "dsh":
-            zstd_payload = zstd_compress(raw_session)
-            rel_path = f"sessions/synthesized/{resolved_sid}/session.v3.jsonl.zstd"
-            manifest = {
-                "schema_version": NATIVE_CKPT_V1,
-                "engine": "dsh",
-                "session_id": resolved_sid,
-                "format": "dsh_native_text",
-                "session_relative_path": rel_path,
-                "session_sha256": hashlib.sha256(zstd_payload).hexdigest(),
-                "bytes": len(zstd_payload),
-                "minimum_seq": max_seq + 1,
-                "cwd": cwd,
-            }
-            _write_checkpoint_tar(out_path, manifest, [(rel_path, zstd_payload)])
-            verified = validate_native_checkpoint(
-                out_path, session_id=resolved_sid, max_bytes=DEFAULT_MAX_BYTES, engine="dsh"
-            )
-            return out_path.read_bytes(), verified, source_archive, source_kind
-
-        if resolved_harness == "codex":
-            rel_path = (
-                source_rel
-                if source_rel.startswith("sessions/") and source_rel.endswith(".jsonl")
-                else f"sessions/synthesized/rollout-synthesized-{native_sid}.jsonl"
-            )
-        else:
-            rel_path = (
-                source_rel
-                if source_rel.startswith("projects/") and source_rel.endswith(".jsonl")
-                else f"projects/synthesized/{native_sid}.jsonl"
-            )
-
-        try:
-            pack_native_checkpoint_v2(
-                engine=resolved_harness,
-                session_id=resolved_sid,
-                native_session_id=native_sid,
-                files=[{"path": rel_path, "data": raw_session, "format": "jsonl", "role": "primary"}],
-                destination=out_path,
-                max_bytes=DEFAULT_MAX_BYTES,
-            )
-        except NativeCheckpointCredentialError:
-            pack_native_checkpoint_v2(
-                engine=resolved_harness,
-                session_id=resolved_sid,
-                native_session_id=native_sid,
-                files=[{"path": rel_path, "data": raw_session, "format": "jsonl", "role": "primary"}],
-                destination=out_path,
-                max_bytes=DEFAULT_MAX_BYTES,
-                redact_credentials=True,
-            )
-        verified = validate_native_checkpoint(
-            out_path, session_id=resolved_sid, max_bytes=DEFAULT_MAX_BYTES, engine=resolved_harness
+        packed = pack_synthesized_session_archive(
+            engine=resolved_engine,
+            session_id=resolved_sid,
+            raw_session=raw_session,
+            destination=out_path,
+            source_rel=source_rel,
+            source_kind=source_kind,
+            source_encoding=source_encoding,
+            max_bytes=DEFAULT_MAX_BYTES,
+            allow_auto_redact=True,
         )
-        return out_path.read_bytes(), verified, source_archive, source_kind
+        return (
+            out_path.read_bytes(),
+            packed["verified"],
+            source_archive,
+            source_kind,
+            bool(packed["redacted"]),
+        )
 
 
 def _stage_resume_checkpoint_into_agent_stage(
@@ -616,18 +559,38 @@ def _stage_resume_checkpoint_into_agent_stage(
 ) -> dict[str, Any]:
     """Materialize a validated native checkpoint into ``<run_dir>/agent_stage/.rsi/resume_checkpoint.tar.gz``.
 
-    Also safely stages workspace files (from ``workspace_archive_path`` or
-    ``frozen_candidate_path``) into ``<run_dir>/workspace`` without clobbering
-    ``.rsi/``. Strictly enforces symlink safety and ``0o600`` permissions on the
-    staged checkpoint archive.
+    Fail-closed: never stages unvalidated bytes or archives containing credentials.
+    Also safely stages workspace files into ``<run_dir>/workspace`` without
+    clobbering ``.rsi/`` or hard-linking mutable workspace files to ``source_root``.
     """
     dst_rc = run_dir / "agent_stage" / ".rsi" / "resume_checkpoint.tar.gz"
     staged_rc_path: str | None = None
     archive_sha256: str | None = None
 
     if isinstance(checkpoint_info, Mapping):
+        from multivac_rsi.runner.native_checkpoint import (
+            DEFAULT_MAX_BYTES,
+            NativeCheckpointCredentialError,
+            canonical_engine_name,
+            validate_native_checkpoint,
+        )
+
         raw_bytes = checkpoint_info.get("archive_bytes")
         if isinstance(raw_bytes, (bytes, bytearray)) and raw_bytes:
+            # Verify raw bytes via validate_native_checkpoint (fail-closed) before writing.
+            with tempfile.TemporaryDirectory(prefix="rsi-stage-verify-") as td:
+                verify_path = Path(td) / "candidate.tar.gz"
+                verify_path.write_bytes(bytes(raw_bytes))
+                eff_sid = str(checkpoint_info.get("session_id") or session_id or "")
+                if not eff_sid:
+                    with tarfile.open(verify_path, "r:gz") as tf:
+                        mf = json.loads(tf.extractfile("manifest.json").read().decode("utf-8"))
+                        eff_sid = str(mf.get("session_id") or "")
+                eff_harness = str(checkpoint_info.get("harness") or harness or "")
+                eng = canonical_engine_name(eff_harness) if eff_harness else None
+                validate_native_checkpoint(
+                    verify_path, session_id=eff_sid, max_bytes=DEFAULT_MAX_BYTES, engine=eng
+                )
             archive_sha256 = _write_bytes_atomic(dst_rc, bytes(raw_bytes), root=run_dir, mode=0o600)
             staged_rc_path = str(dst_rc)
         else:
@@ -640,38 +603,50 @@ def _stage_resume_checkpoint_into_agent_stage(
                     continue
                 if source_root is not None and not _is_within(arch_path, source_root):
                     raise ValueError(f"checkpoint archive escapes source run: {arch_path}")
-                data: bytes | None = None
-                # Validate or convert if this is a valid native_checkpoint / session_evidence archive.
-                try:
-                    from multivac_rsi.runner.native_checkpoint import (
-                        DEFAULT_MAX_BYTES,
-                        canonical_engine_name,
-                        validate_native_checkpoint,
+                # Fail-closed validation: inspect manifest to distinguish native_checkpoint vs session_evidence.
+                with tarfile.open(arch_path, "r:gz") as tf:
+                    mf_member = tf.extractfile("manifest.json")
+                    if mf_member is None:
+                        raise ValueError(f"checkpoint archive missing manifest.json: {arch_path}")
+                    mf_doc = json.loads(mf_member.read().decode("utf-8"))
+                if not isinstance(mf_doc, Mapping):
+                    raise ValueError(f"checkpoint archive manifest must be a JSON object: {arch_path}")
+                schema_ver = str(mf_doc.get("schema_version") or "")
+                eff_sid = str(session_id or mf_doc.get("session_id") or "")
+                eff_harness = str(harness or mf_doc.get("engine") or mf_doc.get("harness") or "")
+                if schema_ver.startswith("multivac_rsi.native_trace_evidence"):
+                    from multivac_rsi.attempt_checkpoint import (
+                        _extract_primary_session_from_archive,
+                        pack_synthesized_session_archive,
                     )
-                    eff_sid = session_id
-                    if not eff_sid and tarfile.is_tarfile(arch_path):
-                        with tarfile.open(arch_path, "r:gz") as tf:
-                            mf_member = tf.extractfile("manifest.json")
-                            if mf_member is not None:
-                                mf_doc = json.loads(mf_member.read().decode("utf-8"))
-                                if isinstance(mf_doc, Mapping) and isinstance(mf_doc.get("session_id"), str):
-                                    eff_sid = mf_doc["session_id"]
-                    eng = canonical_engine_name(harness) if harness else None
+                    raw_sess, s_rel, s_enc, _mf = _extract_primary_session_from_archive(
+                        arch_path, "session_evidence"
+                    )
+                    with tempfile.TemporaryDirectory(prefix="rsi-stage-pack-") as td:
+                        packed_path = Path(td) / "native_checkpoint.tar.gz"
+                        pack_synthesized_session_archive(
+                            engine=eff_harness,
+                            session_id=eff_sid,
+                            raw_session=raw_sess,
+                            destination=packed_path,
+                            source_rel=s_rel,
+                            source_kind="session_evidence",
+                            source_encoding=s_enc,
+                            max_bytes=DEFAULT_MAX_BYTES,
+                            allow_auto_redact=False,
+                        )
+                        data = packed_path.read_bytes()
+                else:
+                    eng = canonical_engine_name(eff_harness) if eff_harness else None
+                    # Always validate strictly; NativeCheckpointCredentialError and any other
+                    # integrity failure propagate cleanly (fail-closed, never copy unvalidated bytes).
                     validate_native_checkpoint(
                         arch_path, session_id=eff_sid, max_bytes=DEFAULT_MAX_BYTES, engine=eng
                     )
                     data = arch_path.read_bytes()
-                except Exception:
-                    # Try converting if it's a session_evidence archive; else copy if valid tar.gz
-                    try:
-                        if tarfile.is_tarfile(arch_path):
-                            data = arch_path.read_bytes()
-                    except OSError:
-                        data = None
-                if data is not None:
-                    archive_sha256 = _write_bytes_atomic(dst_rc, data, root=run_dir, mode=0o600)
-                    staged_rc_path = str(dst_rc)
-                    break
+                archive_sha256 = _write_bytes_atomic(dst_rc, data, root=run_dir, mode=0o600)
+                staged_rc_path = str(dst_rc)
+                break
 
         # Mirror into workspace/.rsi if workspace/.rsi exists (for local_process transport).
         if staged_rc_path is not None and (run_dir / "workspace" / ".rsi").is_dir():
@@ -730,7 +705,7 @@ def stage_upper_layer_resume_checkpoint(
     eff_sid = str(session_id or detected_sid or "")
 
     try:
-        archive_bytes, verified, source_archive, source_kind = _pack_upper_layer_session_archive(
+        archive_bytes, verified, source_archive, source_kind, redacted = _pack_upper_layer_session_archive(
             src_root, harness=eff_harness, session_id=eff_sid
         )
     except (FileNotFoundError, ValueError, OSError, tarfile.TarError, RuntimeError) as exc:
@@ -758,6 +733,7 @@ def stage_upper_layer_resume_checkpoint(
         "session_id": verified.get("session_id") or eff_sid,
         "source_archive": str(source_archive),
         "source_kind": source_kind,
+        "redacted": bool(redacted),
     }
 
 
@@ -1484,6 +1460,13 @@ def create_forked_run(
             auth_doc = RunAuthority(cfg_copy).document()
         _write_json_atomic(target / "control" / "authority.json", auth_doc)
 
+    # 7b. Copy retained private task protocol (control/task) and control/objects when present
+    # so ConfiguredTaskSetup.restore_agent() / bind_worker_for_resume() work cleanly on forks.
+    for rel_ctrl in (Path("control") / "task", Path("control") / "objects"):
+        src_ctrl = source / rel_ctrl
+        if src_ctrl.is_dir() and not src_ctrl.is_symlink():
+            _safe_copy_path(src_ctrl, target / rel_ctrl, source_root=source, link_large_files=False)
+
     # 8. Resolve attempt-K checkpoint bundle and stage workspace / session archive.
     checkpoint_info = _resolve_attempt_checkpoint(
         source, after_attempt, harness=harness, session_id=session_id
@@ -1597,7 +1580,7 @@ def create_forked_run(
                 ws_src = Path(val)
                 if ws_src.exists() and _is_within(ws_src, source):
                     dst_ws = staged_dir / ("workspace_" + ws_src.name)
-                    _safe_copy_path(ws_src, dst_ws, source_root=source, link_large_files=True)
+                    _safe_copy_path(ws_src, dst_ws, source_root=source, link_large_files=False)
                     staged_meta["staged_workspace_source"] = str(dst_ws)
                     break
     _write_json_atomic(target / FORK_CHECKPOINT_REL, staged_meta)

@@ -2453,7 +2453,7 @@ def _run_owned_chain(config: RunConfig, *, adapter_registry=None):
     if not _initial_run_dir_available(config) or (config.run_dir / self_iteration.GENERATIONS_DIR).exists():
         raise ValueError("run_dir is not empty or contains prior state; do not reset an existing run or its budget")
     limits = _ownership_limits(config)
-    claim_ownership(config.run_dir, force=bool(force_takeover), limits=limits)
+    claim_ownership(config.run_dir, limits=limits)
     try:
         heartbeat = start_heartbeat(config.run_dir, limits=limits)
     except BaseException:
@@ -3220,7 +3220,7 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
     # the try would leave in a directory that is not its own.
     from multivac_rsi.run_takeover import claim_ownership, start_heartbeat
     limits = _ownership_limits(config)
-    claim_ownership(config.run_dir, limits=limits)
+    claim_ownership(config.run_dir, force=bool(force_takeover), limits=limits)
     heartbeat = None
     try:
         # Beating from here, not from the Host: everything between the claim and
@@ -3529,15 +3529,15 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                 bind_configured_inference(host,thaw_json(config.inference),registry)
             if mixed_mode:
                 from multivac_rsi.loop_host import load_loop_checkpoint, load_loop_summary_report, loop_is_finished
-                if resume is not None and loop_is_finished(config.run_dir):
+                if is_resuming and loop_is_finished(config.run_dir):
                     loop_report["report"] = load_loop_summary_report(config.run_dir)
                 else:
                     from multivac_rsi.loop_session import MixedLoop
-                    ckpt = load_loop_checkpoint(config.run_dir) if resume is not None else None
+                    ckpt = load_loop_checkpoint(config.run_dir) if is_resuming else None
                     opening_sent = bool(ckpt.get("session_opening_sent")) if ckpt else False
                     mixed["loop"] = MixedLoop(
                         host, config, setup=setup, structure=loop_structure,
-                        opening_sent=opening_sent, resume=resume is not None,
+                        opening_sent=opening_sent, resume=is_resuming,
                     ).start()
             elif not loop_structure.is_agent_driven:
                 # The declared laps execute on the platform's runner, through
@@ -3546,7 +3546,7 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                 from multivac_rsi.loop_host import run_configured_loop
                 loop_report["report"] = run_configured_loop(host, config, setup=setup,
                                                             structure=loop_structure,
-                                                            resume=resume is not None)
+                                                            resume=is_resuming)
             try:
                 report = run_agent_process(host, spec)
             finally:
@@ -3601,8 +3601,10 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                             session_id=spec.session_id,
                             max_bytes=spec.evidence.max_bytes,
                             secrets=secrets,
+                            engine=spec.harness,
                         )
-                        if accepted.get('cwd') != expected_workdir:
+                        accepted_cwd = accepted.get('cwd') or (accepted.get('metadata') or {}).get('cwd')
+                        if accepted_cwd is not None and accepted_cwd != expected_workdir:
                             tmp_path.unlink(missing_ok=True)
                             continue
                         if pinned.is_symlink():
@@ -3651,7 +3653,7 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                     remaining_wall_s=None if remaining is None else remaining - grace,
                     reserve_s=reserve, inherited=inherited)
             def _on_ready(compute, lease):
-                if resume is None:
+                if not is_resuming:
                     if config.self_iteration:
                         from multivac_rsi import self_iteration
                         self_iteration.seed_harness(thaw_json(config.self_iteration["state"]),
@@ -3660,6 +3662,23 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                         from multivac_rsi.self_iteration import install_harness
                         install_harness(config.harness_profile, Path(compute.host_mount_path(lease)), spec.harness)
                     setup.bind_worker(host, package, compute, lease)
+                    _wire_checkpoint_pinner()
+                elif resume is None:
+                    # In-place --resume-run or --fork-from on a fresh compute_worker lease:
+                    # seed scaffolding, overlay staged attempt workspace without wiping it,
+                    # and open the evaluation broker with resume=True.
+                    if config.self_iteration:
+                        from multivac_rsi import self_iteration
+                        self_iteration.seed_harness(thaw_json(config.self_iteration["state"]),
+                                                    Path(compute.host_mount_path(lease)), spec.harness)
+                    if config.harness_profile is not None:
+                        from multivac_rsi.self_iteration import install_harness
+                        install_harness(config.harness_profile, Path(compute.host_mount_path(lease)), spec.harness)
+                    bind_resume = getattr(setup, "bind_worker_for_resume", None)
+                    if callable(bind_resume):
+                        bind_resume(host, package, compute, lease)
+                    else:
+                        setup.restore_worker(host, package, compute, lease)
                     _wire_checkpoint_pinner()
                 else:
                     if resume.workspace is not None and Path(compute.host_mount_path(lease)).resolve()!=resume.workspace.resolve():
@@ -3679,12 +3698,12 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                     from multivac_rsi.inference_launch import bind_configured_inference
                     bind_configured_inference(host,thaw_json(config.inference),registry,
                         restore_running=resume is not None and resume.research_recovery=='tracked')
-                inherited = None if resume is not None else _startup_node(host, package, setup, config, fork, stage, lease)
+                inherited = None if is_resuming else _startup_node(host, package, setup, config, fork, stage, lease)
                 # Authority is frozen earlier; this distinct marker means the
                 # worker lease and selected evaluator were actually bound.
                 # It does not claim a model turn, candidate or completed run.
                 marker = (episode if episode is not None else config.run_dir/'control')/'agent_lease_ready.json'
-                if marker.exists() or marker.is_symlink():
+                if marker.is_symlink() or (marker.exists() and not (is_resuming and resume is None)):
                     raise ValueError("agent lease readiness was already recorded")
                 temporary = marker.with_suffix(".tmp")
                 with temporary.open("x", encoding="utf-8") as stream:
@@ -3699,15 +3718,15 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                 os.replace(temporary, marker)
                 if mixed_mode:
                     from multivac_rsi.loop_host import load_loop_checkpoint, load_loop_summary_report, loop_is_finished
-                    if resume is not None and loop_is_finished(config.run_dir):
+                    if is_resuming and loop_is_finished(config.run_dir):
                         loop_report["report"] = load_loop_summary_report(config.run_dir)
                     else:
                         from multivac_rsi.loop_session import MixedLoop
-                        ckpt = load_loop_checkpoint(config.run_dir) if resume is not None else None
+                        ckpt = load_loop_checkpoint(config.run_dir) if is_resuming else None
                         opening_sent = bool(ckpt.get("session_opening_sent")) if ckpt else False
                         mixed["loop"] = MixedLoop(
                             host, config, setup=setup, structure=loop_structure,
-                            opening_sent=opening_sent, resume=resume is not None,
+                            opening_sent=opening_sent, resume=is_resuming,
                         ).start()
                 elif not loop_structure.is_agent_driven:
                     # Evaluation is bound and the lease is held: the declared
@@ -3718,7 +3737,7 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                     try:
                         loop_report["report"] = run_configured_loop(host, config, setup=setup,
                                                                     structure=loop_structure,
-                                                                    resume=resume is not None)
+                                                                    resume=is_resuming)
                     except Exception as error:
                         # The worker is in its task setup, but what failed is
                         # the loop: name it so (agent_cpu.SESSION_FAILURE_STOPS).

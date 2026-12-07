@@ -659,5 +659,351 @@ class TestB89EndToEndIntegration(unittest.TestCase):
             self.assertEqual(calls, [("l001-base", True, 4.0, 6)])
 
 
+
+    def test_force_takeover_in_run_from_config_and_run_owned_chain_no_nameerror(self):
+        import errno as _errno
+        from multivac_rsi.run_takeover import OwnershipRefused, boot_id, process_start_ticks
+
+        # 1. Verify _run_owned_chain does not hit NameError on undefined force_takeover
+        with tempfile.TemporaryDirectory() as td:
+            rdir = Path(td) / "chain_run"
+            rdir.mkdir()
+            fake_cfg = SimpleNamespace(run_dir=rdir, ownership={})
+            with (
+                mock.patch("multivac_rsi.run_config._initial_run_dir_available", return_value=True),
+                mock.patch("multivac_rsi.run_config._ownership_limits", return_value=None),
+                mock.patch("multivac_rsi.run_takeover.claim_ownership") as m_claim,
+                mock.patch("multivac_rsi.run_takeover.start_heartbeat", return_value=SimpleNamespace(stop=lambda: None)),
+                mock.patch("multivac_rsi.run_takeover.release_ownership"),
+                mock.patch("multivac_rsi.run_config._run_generations", return_value={"ok": True}),
+            ):
+                out = run_config._run_owned_chain(fake_cfg)
+                self.assertEqual(out, {"ok": True})
+                m_claim.assert_called_once_with(rdir, limits=None)
+
+        # 2. Verify _run_from_config_in_scope(..., force_takeover=True) passes force=True to claim_ownership
+        #    against a stale-heartbeat live-PID ownership record (process_alive_but_unbeaten).
+        with tempfile.TemporaryDirectory() as td:
+            rdir = Path(td) / "stale_live_pid"
+            (rdir / "control").mkdir(parents=True, exist_ok=True)
+            stale_owner = {
+                "schema_version": OWNER_SCHEMA,
+                "pid": os.getpid(),
+                "host": socket.gethostname(),
+                "boot_id": boot_id(),
+                "pid_namespace": pid_namespace(),
+                "machine_id": machine_id(),
+                "pid_start_ticks": process_start_ticks(),
+                "started_at_wall": 1000.0,
+                "heartbeat_at_wall": 1000.0,
+                "heartbeat_interval_s": 30.0,
+                "heartbeat_expiry_intervals": 3,
+            }
+            (rdir / OWNER_FILE).write_text(json.dumps(stale_owner) + "\n", encoding="utf-8")
+
+            fake_cfg = mock.MagicMock()
+            fake_cfg.run_dir = rdir
+            fake_cfg.driver_service = None
+            fake_cfg.ownership = {}
+            fake_cfg.check.return_value = SimpleNamespace(task_spec=SimpleNamespace(task_id="t"))
+            fake_cfg.loop_structure.return_value = SimpleNamespace(is_agent_driven=True)
+            fake_cfg.loop_hosts_agent_positions.return_value = False
+            fake_cfg._launch_factories.return_value = {}
+            fake_cfg.adapter_plugins = ()
+            fake_cfg.compute_plugins = ()
+            fake_cfg.task_setup = None
+            fake_cfg.nodes = {}
+            fake_cfg.fork = None
+            fake_cfg.invocation_levels = ()
+            fake_cfg.observation_preflight.return_value = (SimpleNamespace(declared=False), {})
+            fake_cfg.backend = "local"
+            fake_cfg.backend_options = {}
+
+            class _StopAfterClaim(Exception):
+                pass
+
+            with (
+                mock.patch("multivac_rsi.run_config._declare_run_secrets"),
+                mock.patch("multivac_rsi.run_config._selected_entries", return_value=()),
+                mock.patch("multivac_rsi.run_config._resolve_runtime_entries", return_value=()),
+                mock.patch("multivac_rsi.task_setup.validate_research_bindings"),
+                mock.patch("multivac_rsi.run_takeover.now_wall", return_value=5000.0),
+            ):
+                # Without force_takeover -> OwnershipRefused (process_alive_but_unbeaten)
+                with self.assertRaises(OwnershipRefused):
+                    run_config._run_from_config_in_scope(
+                        fake_cfg, force_takeover=False, resume_plan={"mode": "in_place_resume"}
+                    )
+                # With force_takeover=True -> claim_ownership succeeds and reaches start_heartbeat!
+                with mock.patch("multivac_rsi.run_takeover.start_heartbeat", side_effect=_StopAfterClaim):
+                    with self.assertRaises(_StopAfterClaim):
+                        run_config._run_from_config_in_scope(
+                            fake_cfg, force_takeover=True, resume_plan={"mode": "in_place_resume"}
+                        )
+
+    def test_compute_worker_configured_task_setup_resume_and_fork_with_control_task(self):
+        from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
+
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "src_cfg_run"
+            dst = Path(td) / "dst_cfg_fork"
+            _build_layer_run(
+                src,
+                run_id="cfg-parent",
+                harness="codex",
+                session_id="01a24839-6058-7e53-ab8a-9a716bbce406",
+                attempts=[("att-1", 0.50, 1100.0), ("att-2", 0.80, 1200.0)],
+            )
+            # Populate retained control/task, control/objects, and agent_stage/.rsi/submission_workspace.json
+            (src / "control" / "task").mkdir(parents=True, exist_ok=True)
+            (src / "control" / "task" / "protocol.json").write_text('{"secret_eval": true}\n', encoding="utf-8")
+            (src / "control" / "objects").mkdir(parents=True, exist_ok=True)
+            (src / "control" / "objects" / "ledger.json").write_text('{"objects": []}\n', encoding="utf-8")
+            (src / "agent_stage" / ".rsi" / "submission_workspace.json").write_text(
+                json.dumps({"workspace": "/workspace", "path_mode": "workspace_relative"}) + "\n",
+                encoding="utf-8",
+            )
+
+            create_forked_run(src, after_attempt="att-1", target_run_dir=dst, now_wall=5000.0)
+            self.assertTrue((dst / "control" / "task" / "protocol.json").is_file())
+            self.assertTrue((dst / "control" / "objects" / "ledger.json").is_file())
+            self.assertTrue((dst / "agent_stage" / ".rsi" / "submission_workspace.json").is_file())
+
+            # Verify ConfiguredTaskSetup.restore_agent & bind_worker_for_resume on forked run
+            seed_src = Path(td) / "seed_src"
+            seed_src.mkdir()
+            (seed_src / "solution.py").write_text("# pristine seed\n", encoding="utf-8")
+            (seed_src / "README.md").write_text("# seed readme\n", encoding="utf-8")
+
+            setup = object.__new__(ConfiguredTaskSetup)
+            setup.plugin = SimpleNamespace(supports_resume=True, restore=None)
+            setup.context = SimpleNamespace()
+            setup.actions_config = None
+            setup.staging_prefix = ""
+            setup.workspace = None
+            setup.workspace_config = {"seed": [{"from": str(seed_src / "solution.py"), "to": "solution.py"}, {"from": str(seed_src / "README.md"), "to": "README.md"}]}
+            setup.writable = []
+            setup.training = {}
+            setup._resolve = lambda p: Path(p)
+
+            bound_calls = []
+            setup._bind_evaluation = lambda host, pkg, mount, *, resume: bound_calls.append((mount, resume))
+
+            fake_host = SimpleNamespace(run_dir=dst, resumed=True)
+            stage = setup.restore_agent(fake_host, SimpleNamespace())
+            self.assertEqual(stage, dst / "agent_stage")
+
+            mount_dir = dst / "lease_mount"
+            mount_dir.mkdir()
+            fake_compute = SimpleNamespace(
+                host_mount_path=lambda _lease: mount_dir,
+                agent_mount_path=lambda _lease: "/workspace",
+            )
+            with mock.patch(
+                "multivac_rsi.task_setups.submission_workspace.resolve_submission_workspace",
+                return_value=(mount_dir, "/workspace"),
+            ):
+                setup.bind_worker_for_resume(fake_host, SimpleNamespace(), fake_compute, "lease-1")
+
+            # Seed README.md is present, staged att-1 solution.py overwrote pristine seed,
+            # and _bind_evaluation was invoked with resume=True!
+            self.assertEqual((mount_dir / "README.md").read_text(encoding="utf-8"), "# seed readme\n")
+            self.assertIn("attempt att-1", (mount_dir / "solution.py").read_text(encoding="utf-8"))
+            self.assertEqual(bound_calls, [(mount_dir, True)])
+
+    def test_stage_resume_checkpoint_fail_closed_on_secret_and_corrupt_archives(self):
+        from multivac_rsi.run_fork import _stage_resume_checkpoint_into_agent_stage
+        from multivac_rsi.runner.native_checkpoint import NativeCheckpointCredentialError
+
+        with tempfile.TemporaryDirectory() as td:
+            run_dir = Path(td) / "sec_run"
+            run_dir.mkdir()
+            secret_tar = run_dir / "secret_ckpt.tar.gz"
+            secret_sess = (
+                json.dumps({"type": "session_meta", "payload": {"id": "t-sec", "cwd": "/workspace"}}) + "\n"
+                + json.dumps({"type": "event_msg", "payload": {"type": "user_message", "message": "Authorization: Bearer sk-live-secret1234567890abcdef"}}) + "\n"
+            ).encode("utf-8")
+            mf = {
+                "schema_version": "multivac_rsi.native_trace_evidence.v1",
+                "engine": "codex",
+                "session_id": "t-sec",
+                "files": [{"path": "sessions/2026/rollout-t-sec.jsonl", "encoding": "jsonl"}],
+            }
+            with tarfile.open(secret_tar, "w:gz") as tf:
+                for name, data in (("manifest.json", json.dumps(mf).encode()), ("sessions/2026/rollout-t-sec.jsonl", secret_sess)):
+                    ti = tarfile.TarInfo(name)
+                    ti.size = len(data)
+                    tf.addfile(ti, io.BytesIO(data))
+
+            # Secret-bearing archive MUST raise NativeCheckpointCredentialError and NEVER stage!
+            with self.assertRaises(NativeCheckpointCredentialError):
+                _stage_resume_checkpoint_into_agent_stage(
+                    run_dir,
+                    {"session_archive": str(secret_tar)},
+                    harness="codex",
+                    session_id="t-sec",
+                    source_root=run_dir,
+                )
+            self.assertFalse((run_dir / "agent_stage" / ".rsi" / "resume_checkpoint.tar.gz").exists())
+
+            # Corrupt/non-tar archive MUST fail closed and NEVER stage!
+            corrupt_tar = run_dir / "corrupt.tar.gz"
+            corrupt_tar.write_bytes(b"not-a-valid-tar-archive")
+            with self.assertRaises((tarfile.TarError, ValueError)):
+                _stage_resume_checkpoint_into_agent_stage(
+                    run_dir,
+                    {"session_archive": str(corrupt_tar)},
+                    harness="codex",
+                    session_id="t-sec",
+                    source_root=run_dir,
+                )
+            self.assertFalse((run_dir / "agent_stage" / ".rsi" / "resume_checkpoint.tar.gz").exists())
+
+    def test_large_file_cross_fs_fallback_is_regular_file_mutable_workspace_isolated_and_depth2_fork(self):
+        import errno as _errno
+        from multivac_rsi import run_fork
+
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "src_big"
+            fork1 = Path(td) / "fork1"
+            fork2 = Path(td) / "fork2"
+            _build_layer_run(
+                src,
+                run_id="big-run",
+                harness="codex",
+                session_id="01a24839-6058-7e53-ab8a-9a716bbce406",
+                attempts=[("att-1", 0.5, 1100.0), ("att-2", 0.8, 1200.0)],
+            )
+            # Add a >threshold file into reference frozen_candidates & att-2 frozen_candidates
+            big_payload = "X" * 256
+            (src / "heval" / "frozen_candidates" / "att-2" / "weights.bin").write_text(big_payload, encoding="utf-8")
+
+            # Simulate cross-FS EXDEV on os.link with threshold=64 bytes
+            def _fail_exdev(_src, _dst):
+                raise OSError(_errno.EXDEV, "Invalid cross-device link")
+
+            with (
+                mock.patch.object(run_fork, "LARGE_FILE_LINK_THRESHOLD_BYTES", 64),
+                mock.patch("multivac_rsi.run_fork.os.link", side_effect=_fail_exdev),
+            ):
+                create_forked_run(src, after_attempt="att-2", target_run_dir=fork1, now_wall=4000.0)
+
+            # Cross-FS fallback MUST yield a regular file, NEVER a symlink!
+            copied_weights = fork1 / "heval" / "frozen_candidates" / "att-2" / "weights.bin"
+            self.assertTrue(copied_weights.is_file())
+            self.assertFalse(copied_weights.is_symlink())
+
+            # Mutable workspace file MUST NOT share inode with source frozen_candidates (same-FS or cross-FS)
+            ws_weights = fork1 / "workspace" / "weights.bin"
+            self.assertTrue(ws_weights.is_file() and not ws_weights.is_symlink())
+            self.assertNotEqual(
+                ws_weights.stat().st_ino,
+                (src / "heval" / "frozen_candidates" / "att-2" / "weights.bin").stat().st_ino,
+            )
+            ws_weights.write_text("MUTATED_BY_FORK1", encoding="utf-8")
+            self.assertEqual(
+                (src / "heval" / "frozen_candidates" / "att-2" / "weights.bin").read_text(encoding="utf-8"),
+                big_payload,
+            )
+
+            # Depth-2 fork (fork1 -> fork2) MUST succeed cleanly with depth=2!
+            create_forked_run(fork1, after_attempt="att-1", target_run_dir=fork2, now_wall=5000.0)
+            lin2 = json.loads((fork2 / FORK_LINEAGE_REL).read_text(encoding="utf-8"))
+            self.assertEqual(lin2["depth"], 2)
+            self.assertEqual(lin2["forked_after_attempt"], "att-1")
+
+    def test_attempt_checkpoint_fail_closed_engine_registry_and_restore_bomb_cap(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # 1. Unknown/Phase-2 engine raises ValueError (NEVER silently falls back to dsh!)
+            with self.assertRaises(ValueError) as ctx:
+                attempt_checkpoint.pack_synthesized_session_archive(
+                    engine="pi",
+                    session_id="pi-sess-1",
+                    raw_session=b"{}\n",
+                    destination=root / "pi.tar.gz",
+                )
+            self.assertIn("unsupported checkpoint engine", str(ctx.exception))
+
+            # 2. restore_workspace_archive enforces max_bytes decompression-bomb cap
+            bomb_tar = root / "bomb.tar.gz"
+            with tarfile.open(bomb_tar, "w:gz") as tf:
+                data = b"A" * 1024
+                ti = tarfile.TarInfo("big.txt")
+                ti.size = len(data)
+                tf.addfile(ti, io.BytesIO(data))
+            dest = root / "out_bomb"
+            with self.assertRaises(ValueError) as ctx_b:
+                attempt_checkpoint.restore_workspace_archive(bomb_tar, dest, max_bytes=128)
+            self.assertIn("max_bytes", str(ctx_b.exception))
+            self.assertFalse((dest / "big.txt").exists())
+
+            # 3. restore_workspace_archive enforces max_files cap
+            many_tar = root / "many.tar.gz"
+            with tarfile.open(many_tar, "w:gz") as tf:
+                for i in range(3):
+                    ti = tarfile.TarInfo(f"f{i}.txt")
+                    ti.size = 1
+                    tf.addfile(ti, io.BytesIO(b"x"))
+            with self.assertRaises(ValueError) as ctx_f:
+                attempt_checkpoint.restore_workspace_archive(many_tar, root / "out_many", max_files=2)
+            self.assertIn("max_files", str(ctx_f.exception))
+
+            # 4. restore_workspace_archive defensively rejects .rsi paths
+            rsi_tar = root / "rsi.tar.gz"
+            with tarfile.open(rsi_tar, "w:gz") as tf:
+                ti = tarfile.TarInfo(".rsi/injected.txt")
+                ti.size = 4
+                tf.addfile(ti, io.BytesIO(b"evil"))
+            with self.assertRaises(ValueError) as ctx_r:
+                attempt_checkpoint.restore_workspace_archive(rsi_tar, root / "out_rsi")
+            self.assertIn(".rsi", str(ctx_r.exception))
+
+            # 5. Upper-layer auto-redaction surfaces redacted=True cleanly
+            src_up = root / "upper_src"
+            dst_up = root / "upper_dst"
+            _build_layer_run(src_up, run_id="up-red", harness="codex", session_id="up-sid-1")
+            dst_up.mkdir()
+            # Overwrite snapshot with a trace containing a Bearer token
+            sec_snap = src_up / "agent_process" / "native_trace" / "session_evidence_snapshot.tar.gz"
+            raw_sec = (
+                json.dumps({"type": "session_meta", "payload": {"id": "up-sid-1", "cwd": "/workspace"}}) + "\n"
+                + json.dumps({"type": "event_msg", "payload": {"type": "user_message", "message": "Bearer sk-legacytoken1234567890abcdef"}}) + "\n"
+            ).encode("utf-8")
+            mf_up = {
+                "schema_version": "multivac_rsi.native_trace_evidence.v1",
+                "engine": "codex",
+                "session_id": "up-sid-1",
+                "files": [{"path": "sessions/2026/rollout-up-sid-1.jsonl", "encoding": "jsonl"}],
+            }
+            with tarfile.open(sec_snap, "w:gz") as tf:
+                for n, b in (("manifest.json", json.dumps(mf_up).encode()), ("sessions/2026/rollout-up-sid-1.jsonl", raw_sec)):
+                    ti = tarfile.TarInfo(n)
+                    ti.size = len(b)
+                    tf.addfile(ti, io.BytesIO(b))
+            up_res = stage_upper_layer_resume_checkpoint(src_up, dst_up)
+            self.assertTrue(up_res["staged"])
+            self.assertTrue(up_res["redacted"])
+
+    def test_pin_pre_activation_checkpoint_accepts_v2_codex_metadata_cwd(self):
+        with tempfile.TemporaryDirectory() as td:
+            out_path = Path(td) / "v2_codex.tar.gz"
+            raw = (
+                json.dumps({"type": "session_meta", "payload": {"id": "t-pin-1", "cwd": "/workspace"}}) + "\n"
+                + json.dumps({"type": "event_msg", "payload": {"type": "user_message", "message": "hi"}}) + "\n"
+            ).encode("utf-8")
+            attempt_checkpoint.pack_synthesized_session_archive(
+                engine="codex",
+                session_id="pin-sess-1",
+                raw_session=raw,
+                destination=out_path,
+            )
+            accepted = validate_native_checkpoint(
+                out_path, session_id="pin-sess-1", max_bytes=DEFAULT_MAX_BYTES, engine="codex"
+            )
+            accepted_cwd = accepted.get("cwd") or (accepted.get("metadata") or {}).get("cwd")
+            self.assertEqual(accepted_cwd, "/workspace")
+
+
 if __name__ == "__main__":
     unittest.main()
