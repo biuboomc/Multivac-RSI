@@ -584,6 +584,10 @@ class RunFacts:
     #: The list's score columns, from the same step chart the detail draws;
     #: ``None`` until :class:`AttemptSummaries` has read it.
     attempts: dict | None = None
+    #: Optional fork provenance from ``control/fork_lineage.json`` (descriptive fields only).
+    fork_lineage: dict | None = None
+    #: Count of ``run_resumed`` events recorded in ``control/resume_history.jsonl``.
+    resume_count: int = 0
 
     @property
     def hours(self) -> float | None:
@@ -694,6 +698,85 @@ def _bottom_package(config) -> str:
     return ""
 
 
+FORK_LINEAGE_REL = "control/fork_lineage.json"
+RESUME_HISTORY_REL = "control/resume_history.jsonl"
+
+
+def _safe_control_file(run: Path, filename: str) -> Path | None:
+    base = Path(run)
+    if base.is_symlink():
+        return None
+    ctrl = base / "control"
+    if ctrl.is_symlink() or not ctrl.is_dir():
+        return None
+    target = ctrl / filename
+    if target.is_symlink() or not target.is_file():
+        return None
+    try:
+        base_resolved = base.resolve()
+        target_resolved = target.resolve()
+    except OSError:
+        return None
+    if base_resolved not in target_resolved.parents:
+        return None
+    return target
+
+
+def read_fork_lineage(run: Path) -> dict | None:
+    """Read descriptive fork provenance from optional ``control/fork_lineage.json``."""
+    path = _safe_control_file(run, "fork_lineage.json")
+    if path is None:
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    parent_run_id = raw.get("parent_run_id")
+    parent_str = parent_run_id.strip() if isinstance(parent_run_id, str) else ""
+    attempt = raw.get("forked_after_attempt")
+    attempt_str = attempt.strip() if isinstance(attempt, str) else ""
+    forked_at_wall = _number(raw.get("forked_at_wall"))
+    if not parent_str and not attempt_str:
+        return None
+    out = {
+        "parent_run_id": parent_str,
+        "forked_after_attempt": attempt_str,
+        "forked_at_wall": forked_at_wall,
+    }
+    depth = raw.get("depth")
+    if isinstance(depth, int) and not isinstance(depth, bool) and depth >= 0:
+        out["depth"] = depth
+    return out
+
+
+def read_resume_count(run: Path) -> int:
+    """Count ``run_resumed`` events in optional ``control/resume_history.jsonl``."""
+    path = _safe_control_file(run, "resume_history.jsonl")
+    if path is None:
+        return 0
+    count = 0
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                kind = row.get("event") if "event" in row else (row.get("kind") or row.get("type"))
+                if kind == "run_resumed":
+                    count += 1
+    except OSError:
+        return 0
+    return count
+
+
 def read_facts(run: Path) -> RunFacts:
     """Describe one run directory without walking its payload."""
     facts = RunFacts(name=run.name, path=run)
@@ -734,6 +817,8 @@ def read_facts(run: Path) -> RunFacts:
     facts.started, facts.ended = _span(run)
     times = [(run / name).stat().st_mtime for name in ACTIVITY if (run / name).exists()]
     facts.last_activity = max(times, default=0.0)
+    facts.fork_lineage = read_fork_lineage(run)
+    facts.resume_count = read_resume_count(run)
     return facts
 
 
@@ -803,6 +888,8 @@ def _chart_files(run: Path) -> list:
             folder / "monitor_trajectory.jsonl",
             folder / "ledger.jsonl",
             folder / "heval/broker_state.json",
+            folder / FORK_LINEAGE_REL,
+            folder / RESUME_HISTORY_REL,
         ))
     return files
 
@@ -1761,9 +1848,19 @@ def chart(run: Path) -> dict:
     def compute():
         from multivac_rsi.monitoring.curves import step_chart
         try:
-            return step_chart(run)
+            result = step_chart(run)
         except (OSError, ValueError, KeyError, TypeError) as error:
-            return {"status": "unavailable", "reason": f"{type(error).__name__}: {error}"}
+            result = {"status": "unavailable", "reason": f"{type(error).__name__}: {error}"}
+        if isinstance(result, dict):
+            lineage = read_fork_lineage(run)
+            resumed = read_resume_count(run)
+            if lineage is not None or resumed > 0:
+                result = dict(result)
+                if lineage is not None:
+                    result["fork_lineage"] = lineage
+                if resumed > 0:
+                    result["resume_count"] = resumed
+        return result
     return _cached(_chart_files(run), "chart", compute)
 
 
@@ -1823,7 +1920,7 @@ __all__ = ["AttemptSummaries", "FINISH_REQUEST", "OPERATOR_FINISH", "OPERATOR_ST
            "EVALUATOR_RECEIPT", "HELD_OUT_ROOTS", "MEASURED", "RECEIPT_ROOTS", "RunFacts",
            "SCALE", "SPENT", "STEPPED", "STEP_EVENTS", "VACANCIES",
            "ago", "budget", "chart", "clock", "counts", "cycle", "highlights", "human",
-           "leases", "LEASE_KINDS", "list_facts", "placement", "placement_text", "window", "fold_requests", "LLM_KINDS", "live_runs", "narrative", "quiet_row", "read_facts",
+           "leases", "LEASE_KINDS", "list_facts", "placement", "placement_text", "window", "fold_requests", "LLM_KINDS", "live_runs", "narrative", "quiet_row", "FORK_LINEAGE_REL", "RESUME_HISTORY_REL", "read_facts", "read_fork_lineage", "read_resume_count",
            "receipts", "split_reuse", "spend", "stream_lines", "tail_lines"]
 
 

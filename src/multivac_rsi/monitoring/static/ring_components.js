@@ -444,6 +444,47 @@
     }
   }
 
+  function esc(value) {
+    return String(value == null ? "" : value).replace(/[&<>"']/g, function (c) {
+      return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c];
+    });
+  }
+
+  function lineageBadgesHTML(lineage, resumeCount) {
+    const parts = [];
+    if (lineage && (lineage.parent_run_id || lineage.forked_after_attempt)) {
+      const parent = esc(lineage.parent_run_id || "?");
+      const attempt = lineage.forked_after_attempt ? "@" + esc(lineage.forked_after_attempt) : "";
+      const wall = lineage.forked_at_wall != null && Number.isFinite(Number(lineage.forked_at_wall))
+        ? ' title="forked ' + esc(new Date(Number(lineage.forked_at_wall) * 1000).toISOString().slice(5, 16).replace("T", " ")) + '"'
+        : "";
+      parts.push('<span class="pill lineage"' + wall + '>forked from ' + parent + attempt + '</span>');
+    }
+    const count = Number(resumeCount || 0);
+    if (Number.isFinite(count) && count > 0) {
+      parts.push('<span class="pill resumed">resumed \u00d7' + esc(Math.trunc(count)) + '</span>');
+    }
+    return parts.join(" ");
+  }
+
+  function lineageBadges(parent, lineage, resumeCount) {
+    const created = [];
+    if (lineage && (lineage.parent_run_id || lineage.forked_after_attempt)) {
+      const text = "forked from " + String(lineage.parent_run_id || "?")
+        + (lineage.forked_after_attempt ? "@" + String(lineage.forked_after_attempt) : "");
+      const el = html("span", "pill lineage", parent, text);
+      if (lineage.forked_at_wall != null && Number.isFinite(Number(lineage.forked_at_wall))) {
+        el.title = "forked " + new Date(Number(lineage.forked_at_wall) * 1000).toISOString().slice(5, 16).replace("T", " ");
+      }
+      created.push(el);
+    }
+    const count = Number(resumeCount || 0);
+    if (Number.isFinite(count) && count > 0) {
+      created.push(html("span", "pill resumed", parent, "resumed \u00d7" + String(Math.trunc(count))));
+    }
+    return created;
+  }
+
   root.MultivacRsiUI = { COLOURS, BLOCKS, SPIRAL, logo, ring, miniRing, spark, stepChart, labels, tokens, placeOf,
-                      Conversation };
+                      esc, lineageBadges, lineageBadgesHTML, Conversation };
 })(typeof window !== "undefined" ? window : globalThis);
