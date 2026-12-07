@@ -2410,7 +2410,8 @@ def parent_link_to_start(config: RunConfig, *, finalizing: bool):
 
 
 def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None,
-                    finalize_only=None):
+                    finalize_only=None, force_takeover: bool = False,
+                    resume_plan: Mapping | None = None):
     """Initialize once and delegate the entire research session to the Agent."""
     from multivac_rsi.artifacts import object_store_scope
     with object_store_scope(config.artifact_object_store):
@@ -2426,7 +2427,8 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None,
             return _run_owned_chain(config, adapter_registry=adapter_registry)
         with config._device_scope():
             return _run_from_config(config, adapter_registry=adapter_registry, resume=resume,
-                                    finalize_only=finalize_only)
+                                    finalize_only=finalize_only, force_takeover=force_takeover,
+                                    resume_plan=resume_plan)
 
 
 def _run_owned_chain(config: RunConfig, *, adapter_registry=None):
@@ -2447,7 +2449,7 @@ def _run_owned_chain(config: RunConfig, *, adapter_registry=None):
     if not _initial_run_dir_available(config) or (config.run_dir / self_iteration.GENERATIONS_DIR).exists():
         raise ValueError("run_dir is not empty or contains prior state; do not reset an existing run or its budget")
     limits = _ownership_limits(config)
-    claim_ownership(config.run_dir, limits=limits)
+    claim_ownership(config.run_dir, force=bool(force_takeover), limits=limits)
     try:
         heartbeat = start_heartbeat(config.run_dir, limits=limits)
     except BaseException:
@@ -3104,16 +3106,19 @@ def _session_spent_with_reserve(*, timeout_s, grace_s, elapsed_s, remaining_wall
 
 
 def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None,
-                     finalize_only=None):
+                     finalize_only=None, force_takeover: bool = False,
+                     resume_plan: Mapping | None = None):
     with config._device_scope():
         return _run_from_config_in_scope(
             config, adapter_registry=adapter_registry, resume=resume,
-            finalize_only=finalize_only,
+            finalize_only=finalize_only, force_takeover=force_takeover,
+            resume_plan=resume_plan,
         )
 
 
 def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resume=None,
-                              finalize_only=None):
+                              finalize_only=None, force_takeover: bool = False,
+                              resume_plan: Mapping | None = None):
     from multivac_rsi.compute.resolver import ComputeBackendResolver
     from multivac_rsi.evaluation_runtime import default_evaluation_registry
     from multivac_rsi.host import Host
@@ -3136,7 +3141,8 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
         # Two different claims about what is on disk; neither can stand in for
         # the other, so this is refused rather than resolved.
         raise ValueError("a post-hoc finalize is not a resume; pass one or the other")
-    if resume is None and not _initial_run_dir_available(config):
+    is_resuming = (resume is not None) or (resume_plan is not None)
+    if not is_resuming and not _initial_run_dir_available(config):
         raise ValueError("run_dir is not empty or contains prior state; do not reset an existing run or its budget")
     launch_factories = config._launch_factories()
     registry = adapter_registry if adapter_registry is not None else default_evaluation_registry()
@@ -3332,7 +3338,7 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
         # opens the ledger of whatever directory it is given.
         _require_directory(heartbeat, "this run's Host was built")
         host = Host.from_task_package(package, backend, config.run_dir, adapter_registry=registry,
-                                      defer_evaluation=setup.evaluation_binding == "worker_ready",resume=resume is not None,
+                                      defer_evaluation=setup.evaluation_binding == "worker_ready", resume=is_resuming,
                                       invocation_levels=invocation_levels)
         # The directory was claimed and has been beaten ever since; now that
         # there is a Host, start the tick that sweeps its leases for timeouts,
@@ -3391,7 +3397,7 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
         path = config.run_dir / "control" / "run_config.json"
         # Creation is exclusive. RunIntent remains the task authority; this
         # captures startup choices and is not represented as a hard ACL.
-        if resume is None:
+        if not is_resuming:
             with path.open("x", encoding="utf-8") as stream:
                 json.dump(config.to_dict(), stream, ensure_ascii=False, indent=2)
                 stream.write("\n")
@@ -3406,6 +3412,17 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                 self_iteration.begin(host, thaw_json(config.self_iteration["section"]), thaw_json(config.self_iteration["state"]))
             stage = Path(setup.prepare_agent(host, package))
             episode=None
+        elif resume is None:
+            # In-place --resume-run or --fork-from continuation prepared by run_fork.
+            restore_agent = getattr(setup, "restore_agent", None)
+            if callable(restore_agent) and (
+                (host.run_dir / "agent_stage/.rsi/opening_brief.md").is_file()
+                or (host.run_dir / "workspace/.rsi/opening_brief.md").is_file()
+            ):
+                stage = Path(restore_agent(host, package))
+            else:
+                stage = Path(setup.prepare_agent(host, package))
+            episode = None
         else:
             episode = resume.claim(config, restored)
             if restored.get("worker_continuation", True):
@@ -5058,7 +5075,8 @@ def _failure_message(error):
 def _named_inputs(args) -> list[str]:
     """The input paths this invocation was given on its own command line."""
     given = [getattr(args, "config", None), getattr(args, "resume", None),
-             *(getattr(args, "overlay", None) or ())]
+             getattr(args, "resume_run", None), getattr(args, "fork_from", None),
+             getattr(args, "into", None), *(getattr(args, "overlay", None) or ())]
     return [str(path) for path in given if path is not None]
 
 
@@ -5425,22 +5443,206 @@ def main(argv=None):
     # that is re-entered in-process, share a module.
     _RESULT_FILE_FAILURE.clear()
     parser = argparse.ArgumentParser(description="Run an autonomous Agent from a platform configuration")
-    parser.add_argument("config", type=Path)
-    parser.add_argument("--check", action="store_true", help="validate config and package without importing plugins or launching resources")
-    parser.add_argument("--check-plugins", action="store_true", help="also import selected task/service factories and validate arguments, without constructing services")
-    parser.add_argument('--resume',type=Path,help='explicit native checkpoint continuation manifest; recreates a worker')
+    parser.add_argument("config", type=Path, nargs="?", default=None)
+    parser.add_argument("--check", "--check-only", dest="check", action="store_true",
+                        help="validate config and package without importing plugins or launching resources")
+    parser.add_argument("--check-plugins", action="store_true",
+                        help="also import selected task/service factories and validate arguments, without constructing services")
+    parser.add_argument('--resume', type=Path,
+                        help='explicit native checkpoint continuation manifest; recreates a worker')
+    parser.add_argument("--resume-run", type=Path, default=None, metavar="RUN_DIR",
+                        help="resume an interrupted run directory in-place without resetting budget or history")
+    parser.add_argument("--force-takeover", action="store_true",
+                        help="force ownership takeover on --resume-run where permitted by owner_verdict")
+    parser.add_argument("--fork-from", type=Path, default=None, metavar="RUN_DIR",
+                        help="fork a new run directory after a completed attempt (read-only on source)")
+    parser.add_argument("--after-attempt", type=str, default=None, metavar="ATTEMPT_ID",
+                        help="completed attempt id to fork after (requires --fork-from and --into)")
+    parser.add_argument("--into", type=Path, default=None, metavar="NEW_RUN_DIR",
+                        help="target run directory for --fork-from (must not exist or must be empty)")
+    parser.add_argument("--extend-wall-hours", type=float, default=None, metavar="HOURS",
+                        help="audited wall-time extension in hours for --resume-run or --fork-from")
+    parser.add_argument("--extend-attempts", type=int, default=None, metavar="COUNT",
+                        help="audited max_attempts extension for --resume-run or --fork-from")
     parser.add_argument("--overlay", type=Path, action="append", metavar="FILE",
                         help="JSON merge patch, or list of them, applied to the config; repeat to"
                              " compose one-dimension fragments in the order given")
     args = parser.parse_args(argv)
     try:
+        from multivac_rsi.run_takeover import OwnershipRefused as _TopOwnershipRefused
+        if args.resume_run is not None and args.fork_from is not None:
+            raise ValueError("cannot specify both --resume-run and --fork-from")
+        if args.fork_from is None and args.into is not None:
+            raise ValueError("--into requires --fork-from")
+        if args.force_takeover and args.resume_run is None:
+            raise ValueError("--force-takeover requires --resume-run")
+        if args.resume_run is None and args.fork_from is None:
+            if args.after_attempt is not None:
+                raise ValueError("--after-attempt requires --fork-from <run_dir> --into <new_run_dir>")
+            if args.extend_wall_hours is not None or args.extend_attempts is not None:
+                raise ValueError("--extend-wall-hours and --extend-attempts require --resume-run or --fork-from")
+            if args.config is None:
+                raise ValueError("a configuration file, --resume-run <run_dir>, or --fork-from <run_dir> is required")
+
         # Patches do not compose, so each file stays a whole patch in its own
         # right and they are applied in the order the operator named them.
         overlay = [patch for path in (args.overlay or ())
                    for patch in _overlay_patches(path)] or None
-        config = RunConfig.load(args.config, overlay=overlay)
         from multivac_rsi.run_resume import RunResume
-        resume=RunResume.load(args.resume) if args.resume is not None else None
+        resume = RunResume.load(args.resume) if args.resume is not None else None
+
+        if args.resume_run is not None:
+            from multivac_rsi.run_fork import prepare_in_place_resume, validate_resume_vs_fork_mode
+            validate_resume_vs_fork_mode(
+                args.resume_run, after_attempt=args.after_attempt, target_run_dir=None
+            )
+            if args.check or args.check_plugins:
+                try:
+                    plan = prepare_in_place_resume(
+                        args.resume_run,
+                        force_takeover=args.force_takeover,
+                        extend_wall_hours=args.extend_wall_hours,
+                        extend_attempts=args.extend_attempts,
+                        check_only=True,
+                    )
+                except _TopOwnershipRefused as refused:
+                    print(json.dumps({"ok": False, "stop": "ownership_refused", "error": str(refused)},
+                                     ensure_ascii=False))
+                    return 1
+                report = {
+                    "ok": True,
+                    "mode": "resume_check",
+                    "run_dir": str(args.resume_run),
+                    "resume_plan": plan,
+                }
+                if args.config is not None:
+                    cfg = RunConfig.load(args.config, overlay=overlay)
+                    findings: dict = {}
+                    package = cfg.check_plugins(findings) if args.check_plugins else cfg.check()
+                    report["task_id"] = package.task_spec.task_id
+                    if findings:
+                        report.update(findings)
+                print(json.dumps(report, ensure_ascii=False))
+                return 0
+            try:
+                plan = prepare_in_place_resume(
+                    args.resume_run,
+                    force_takeover=args.force_takeover,
+                    extend_wall_hours=args.extend_wall_hours,
+                    extend_attempts=args.extend_attempts,
+                    check_only=False,
+                )
+            except _TopOwnershipRefused as refused:
+                print(json.dumps({"ok": False, "stop": "ownership_refused", "error": str(refused)},
+                                 ensure_ascii=False))
+                return 1
+            cfg_path = args.config if args.config is not None else (args.resume_run / "control" / "run_config.json")
+            config = RunConfig.load(cfg_path, overlay=overlay)
+            _install_stop_signals()
+            from multivac_rsi.run_takeover import OwnershipLost as _OwnershipLost
+            try:
+                report = run_from_config(
+                    config,
+                    resume=resume,
+                    force_takeover=args.force_takeover,
+                    resume_plan=plan,
+                )
+            except _TopOwnershipRefused as refused:
+                print(json.dumps({"ok": False, "stop": "ownership_refused", "error": str(refused)},
+                                 ensure_ascii=False))
+                return 1
+            except _OwnershipLost as lost:
+                print(json.dumps({"ok": False, "stop": "ownership_lost", "error": str(lost)},
+                                 ensure_ascii=False))
+                return 1
+            except ControllerStop as stop:
+                requested = _stop_request(config.run_dir)
+                report = {"ok": False, "stop": "operator_stop" if requested else "controller_signal",
+                          "signal": str(stop), **({"stop_request": requested} if requested else {})}
+                print(json.dumps(report, ensure_ascii=False))
+                _exit_abandoning_workers(130)
+                return 130
+            news = dict(_RESULT_FILE_FAILURE)
+            if news:
+                report = {**report, "result_file": news}
+            print(json.dumps(report, ensure_ascii=False))
+            if news.get("reason") in RESULT_NOT_WRITTEN_BY_US:
+                return RESULT_NOT_WRITTEN_EXIT
+            return 0 if report.get("ok") is True else 1
+
+        if args.fork_from is not None:
+            from multivac_rsi.run_fork import _merge_patch, create_forked_run, validate_resume_vs_fork_mode
+            if args.after_attempt is None:
+                raise ValueError("--fork-from requires --after-attempt <attempt_id>")
+            if args.into is None:
+                raise ValueError("--fork-from requires --into <new_run_dir>")
+            validate_resume_vs_fork_mode(
+                args.fork_from, after_attempt=args.after_attempt, target_run_dir=args.into
+            )
+            config_patch = None
+            if overlay:
+                merged_patch: dict = {}
+                for patch in overlay:
+                    merged_patch = _merge_patch(merged_patch, patch)
+                config_patch = merged_patch
+            if args.check or args.check_plugins:
+                plan = create_forked_run(
+                    args.fork_from,
+                    after_attempt=args.after_attempt,
+                    target_run_dir=args.into,
+                    config_patch=config_patch,
+                    extend_wall_hours=args.extend_wall_hours,
+                    extend_attempts=args.extend_attempts,
+                    check_only=True,
+                )
+                report = {
+                    "ok": True,
+                    "mode": "fork_check",
+                    "source_run_dir": str(args.fork_from),
+                    "target_run_dir": str(args.into),
+                    "after_attempt": args.after_attempt,
+                    "fork_plan": plan,
+                }
+                print(json.dumps(report, ensure_ascii=False))
+                return 0
+            fork_plan = create_forked_run(
+                args.fork_from,
+                after_attempt=args.after_attempt,
+                target_run_dir=args.into,
+                config_patch=config_patch,
+                extend_wall_hours=args.extend_wall_hours,
+                extend_attempts=args.extend_attempts,
+                check_only=False,
+            )
+            config = RunConfig.load(args.into / "control" / "run_config.json")
+            _install_stop_signals()
+            from multivac_rsi.run_takeover import OwnershipLost as _OwnershipLost
+            try:
+                report = run_from_config(config, resume=resume, resume_plan=fork_plan)
+            except _TopOwnershipRefused as refused:
+                print(json.dumps({"ok": False, "stop": "ownership_refused", "error": str(refused)},
+                                 ensure_ascii=False))
+                return 1
+            except _OwnershipLost as lost:
+                print(json.dumps({"ok": False, "stop": "ownership_lost", "error": str(lost)},
+                                 ensure_ascii=False))
+                return 1
+            except ControllerStop as stop:
+                requested = _stop_request(config.run_dir)
+                report = {"ok": False, "stop": "operator_stop" if requested else "controller_signal",
+                          "signal": str(stop), **({"stop_request": requested} if requested else {})}
+                print(json.dumps(report, ensure_ascii=False))
+                _exit_abandoning_workers(130)
+                return 130
+            news = dict(_RESULT_FILE_FAILURE)
+            if news:
+                report = {**report, "result_file": news}
+            print(json.dumps(report, ensure_ascii=False))
+            if news.get("reason") in RESULT_NOT_WRITTEN_BY_US:
+                return RESULT_NOT_WRITTEN_EXIT
+            return 0 if report.get("ok") is True else 1
+
+        config = RunConfig.load(args.config, overlay=overlay)
         if args.check or args.check_plugins:
             findings = {}
             package = config.check_plugins(findings) if args.check_plugins else config.check()

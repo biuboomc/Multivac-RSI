@@ -136,6 +136,25 @@ class LedgerEntry:
             started=self.data.get('started_at_wall')
             if type(started) not in (int,float) or not math.isfinite(started) or started<0:
                 raise ValueError('budget.start requires a finite wall-clock timestamp')
+        if self.kind==LedgerKind.NOTE and self.ref=='budget.resume':
+            resumed=self.data.get('resumed_at_wall')
+            paused=self.data.get('paused_wall_s')
+            if type(resumed) not in (int,float) or not math.isfinite(resumed) or resumed<0:
+                raise ValueError('budget.resume requires a finite nonnegative resumed_at_wall')
+            if type(paused) not in (int,float) or not math.isfinite(paused) or paused<0:
+                raise ValueError('budget.resume requires a finite nonnegative paused_wall_s')
+            if 'extend_wall_s' in self.data and self.data['extend_wall_s'] is not None:
+                ext_wall=self.data['extend_wall_s']
+                if type(ext_wall) not in (int,float) or not math.isfinite(ext_wall) or ext_wall<0:
+                    raise ValueError('budget.resume extend_wall_s must be a finite nonnegative number')
+            if 'extend_attempts' in self.data and self.data['extend_attempts'] is not None:
+                ext_att=self.data['extend_attempts']
+                if type(ext_att) is not int or ext_att<0:
+                    raise ValueError('budget.resume extend_attempts must be a nonnegative integer')
+            if 'resume_episode_id' in self.data and self.data['resume_episode_id'] is not None:
+                ep=self.data['resume_episode_id']
+                if not isinstance(ep,str) or not ep or len(ep)>200:
+                    raise ValueError('budget.resume resume_episode_id must be a bounded nonempty string')
 
     def to_json(self) -> str:
         d = asdict(self)
@@ -284,6 +303,74 @@ class Remaining:
                 or (self.llm_tokens is not None and self.llm_tokens < 0))
 
 
+def _resume_note_values(entry: LedgerEntry) -> tuple[float, float, int, float, str | None]:
+    """Extract and validate (paused_wall_s, extend_wall_s, extend_attempts, resumed_at_wall, episode_id)."""
+    data = entry.data if isinstance(entry.data, dict) else {}
+    resumed = data.get("resumed_at_wall")
+    paused = data.get("paused_wall_s")
+    if type(resumed) not in (int, float) or not math.isfinite(resumed) or resumed < 0:
+        raise LedgerIntegrityError("invalid budget.resume resumed_at_wall")
+    if type(paused) not in (int, float) or not math.isfinite(paused) or paused < 0:
+        raise LedgerIntegrityError("invalid budget.resume paused_wall_s")
+    ext_wall_raw = data.get("extend_wall_s")
+    if ext_wall_raw is None:
+        ext_wall = 0.0
+    elif type(ext_wall_raw) in (int, float) and math.isfinite(ext_wall_raw) and ext_wall_raw >= 0:
+        ext_wall = float(ext_wall_raw)
+    else:
+        raise LedgerIntegrityError("invalid budget.resume extend_wall_s")
+    ext_att_raw = data.get("extend_attempts")
+    if ext_att_raw is None:
+        ext_att = 0
+    elif type(ext_att_raw) is int and ext_att_raw >= 0:
+        ext_att = int(ext_att_raw)
+    else:
+        raise LedgerIntegrityError("invalid budget.resume extend_attempts")
+    ep = data.get("resume_episode_id")
+    if ep is not None and (not isinstance(ep, str) or not ep or len(ep) > 200):
+        raise LedgerIntegrityError("invalid budget.resume resume_episode_id")
+    return float(paused), ext_wall, ext_att, float(resumed), ep
+
+
+def resume_adjustments_from_ledger(ledger: Ledger | str | Path) -> dict[str, Any]:
+    """Sum validated downtime pauses and audited extensions from ``budget.resume`` notes.
+
+    Duplicate entries carrying the same ``resume_episode_id`` with identical
+    values are ignored (idempotent); conflicting values raise
+    :class:`LedgerIntegrityError`.
+    """
+    if not isinstance(ledger, Ledger):
+        path = Path(ledger)
+        if not path.is_file():
+            return {"paused_wall_s": 0.0, "extend_wall_s": 0.0, "extend_attempts": 0, "resume_episodes": {}}
+        ledger = Ledger(path, load_existing=True)
+    paused_total = 0.0
+    extend_wall_total = 0.0
+    extend_attempts_total = 0
+    episodes: dict[str, tuple[float, float, int, float]] = {}
+    for entry in ledger:
+        if entry.kind != LedgerKind.NOTE or entry.ref != "budget.resume":
+            continue
+        paused, ext_wall, ext_att, resumed_at, ep = _resume_note_values(entry)
+        sig = (paused, ext_wall, ext_att, resumed_at)
+        if ep is not None:
+            prior = episodes.get(ep)
+            if prior is not None:
+                if prior != sig:
+                    raise LedgerIntegrityError("conflicting budget.resume entry for resume_episode_id")
+                continue
+            episodes[ep] = sig
+        paused_total += paused
+        extend_wall_total += ext_wall
+        extend_attempts_total += ext_att
+    return {
+        "paused_wall_s": paused_total,
+        "extend_wall_s": extend_wall_total,
+        "extend_attempts": extend_attempts_total,
+        "resume_episodes": episodes,
+    }
+
+
 class Budget:
     def __init__(
         self,
@@ -305,6 +392,10 @@ class Budget:
         self._gpu_s = 0.0
         self._tokens = 0
         self._leases = 0
+        self._paused_wall_s = 0.0
+        self._extended_wall_s = 0.0
+        self._extended_attempts = 0
+        self._resume_episodes: dict[str, tuple[float, float, int, float]] = {}
         self._lock = threading.Lock()
         #: The thread that holds each identical-request-bytes slot. Its own
         #: lock: ``_lock`` is held while a reservation commits, never while one
@@ -355,6 +446,9 @@ class Budget:
         )
         with budget._lock:
             for entry in ledger:
+                if entry.kind == LedgerKind.NOTE and entry.ref == "budget.resume":
+                    budget._apply_resume_note(entry)
+                    continue
                 if entry.kind == LedgerKind.LLM_REQUEST or (
                         entry.kind == LedgerKind.LLM and 'request_budget' in entry.data):
                     budget._apply_token_request_event(entry)
@@ -377,6 +471,73 @@ class Budget:
                     budget._tokens += entry.tokens
                 budget._remember_charge(entry)
         return budget
+
+    def _apply_resume_note(self, entry: LedgerEntry) -> bool:
+        """Apply a validated ``budget.resume`` note. Caller holds ``_lock``."""
+        paused, ext_wall, ext_att, resumed_at, ep = _resume_note_values(entry)
+        sig = (paused, ext_wall, ext_att, resumed_at)
+        if ep is not None:
+            prior = self._resume_episodes.get(ep)
+            if prior is not None:
+                if prior != sig:
+                    raise LedgerIntegrityError("conflicting budget.resume entry for resume_episode_id")
+                return False
+            self._resume_episodes[ep] = sig
+        self._paused_wall_s += paused
+        self._extended_wall_s += ext_wall
+        self._extended_attempts += ext_att
+        return True
+
+    def record_resume(
+        self,
+        *,
+        paused_wall_s: float,
+        resumed_at_wall: float | None = None,
+        extend_wall_s: float | None = None,
+        extend_attempts: int | None = None,
+        resume_episode_id: str | None = None,
+        note: str = "",
+    ) -> LedgerEntry:
+        """Record downtime pause and optional audited wall/attempt extensions.
+
+        Idempotent when the same ``resume_episode_id`` is replayed with
+        matching values.
+        """
+        resumed = float(self._wall_clock()) if resumed_at_wall is None else float(resumed_at_wall)
+        if type(paused_wall_s) not in (int, float) or not math.isfinite(paused_wall_s) or paused_wall_s < 0:
+            raise ValueError("paused_wall_s must be a finite nonnegative number")
+        data: dict[str, Any] = {
+            "resumed_at_wall": resumed,
+            "paused_wall_s": float(paused_wall_s),
+        }
+        if extend_wall_s is not None:
+            if type(extend_wall_s) not in (int, float) or not math.isfinite(extend_wall_s) or extend_wall_s < 0:
+                raise ValueError("extend_wall_s must be a finite nonnegative number")
+            data["extend_wall_s"] = float(extend_wall_s)
+        if extend_attempts is not None:
+            if type(extend_attempts) is not int or extend_attempts < 0:
+                raise ValueError("extend_attempts must be a nonnegative integer")
+            data["extend_attempts"] = int(extend_attempts)
+        if resume_episode_id is not None:
+            data["resume_episode_id"] = resume_episode_id
+        entry = LedgerEntry(
+            ts=resumed,
+            kind=LedgerKind.NOTE,
+            ref="budget.resume",
+            charged=False,
+            note=note,
+            data=data,
+        )
+        with self._lock:
+            paused, ext_wall, ext_att, resumed_at, ep = _resume_note_values(entry)
+            sig = (paused, ext_wall, ext_att, resumed_at)
+            if ep is not None and ep in self._resume_episodes:
+                if self._resume_episodes[ep] != sig:
+                    raise LedgerIntegrityError("conflicting budget.resume entry for resume_episode_id")
+                return entry
+            self.ledger.append(entry)
+            self._apply_resume_note(entry)
+        return entry
 
     @staticmethod
     def _is_infra_diagnostic(entry: LedgerEntry) -> bool:
@@ -741,7 +902,7 @@ class Budget:
             checked = self._check_token_request_event(entry)
             if checked is None:
                 return self._token_requests[request_id]
-            if (self._token_bound_failed or self.elapsed_s() >= self.spec.wall_s
+            if (self._token_bound_failed or self._elapsed_s_unlocked() >= self.spec.wall_s + self._extended_wall_s
                     or (self.spec.llm_tokens is not None
                         and max_tokens > self.spec.llm_tokens-self._tokens-self._held_tokens())):
                 raise TokenBudgetRejected('driver request cannot fit the remaining token budget')
@@ -754,7 +915,7 @@ class Budget:
             request = self._token_requests[request_id]
             if request.state != 'reserved':
                 return False
-            if (self.elapsed_s() >= self.spec.wall_s or self._token_bound_failed
+            if (self._elapsed_s_unlocked() >= self.spec.wall_s + self._extended_wall_s or self._token_bound_failed
                     or (self.spec.llm_tokens is not None
                         and self._tokens+self._held_tokens() > self.spec.llm_tokens)):
                 raise TokenBudgetRejected('driver request deadline or transport bound exhausted')
@@ -828,18 +989,51 @@ class Budget:
         return float(self._started_at_wall)
 
     @property
+    def paused_wall_s(self) -> float:
+        with self._lock:
+            return float(self._paused_wall_s)
+
+    @property
+    def extended_wall_s(self) -> float:
+        with self._lock:
+            return float(self._extended_wall_s)
+
+    @property
+    def extended_attempts(self) -> int:
+        with self._lock:
+            return int(self._extended_attempts)
+
+    @property
+    def effective_wall_s(self) -> float:
+        with self._lock:
+            return float(self.spec.wall_s) + float(self._extended_wall_s)
+
+    @property
     def deadline_at_wall(self) -> float:
-        return self.started_at_wall+self.spec.wall_s
+        with self._lock:
+            return float(self._started_at_wall) + float(self.spec.wall_s) + self._extended_wall_s + self._paused_wall_s
+
+    def _elapsed_wall_s_unlocked(self) -> float:
+        return max(0.0, float(self._wall_clock()) - float(self._started_at_wall) - self._paused_wall_s)
+
+    def elapsed_wall_s(self) -> float:
+        """Active wall-clock seconds elapsed since start, excluding paused downtime."""
+        with self._lock:
+            return self._elapsed_wall_s_unlocked()
+
+    def _elapsed_s_unlocked(self) -> float:
+        if self._resumed and self._started_at_wall is not None:
+            return self._elapsed_wall_s_unlocked()
+        return max(0.0, (self._clock() - self._start) - self._paused_wall_s)
 
     def elapsed_s(self) -> float:
-        if self._resumed and self._started_at_wall is not None:
-            return max(0.0, float(self._wall_clock()) - self._started_at_wall)
-        return self._clock() - self._start
+        with self._lock:
+            return self._elapsed_s_unlocked()
 
     def remaining(self) -> Remaining:
         with self._lock:
             return Remaining(
-                wall_s=self.spec.wall_s - self.elapsed_s(),
+                wall_s=(float(self.spec.wall_s) + self._extended_wall_s) - self._elapsed_s_unlocked(),
                 gpu_s=self.spec.gpu_s - self._gpu_s,
                 llm_tokens=(None if self.spec.llm_tokens is None
                             else self.spec.llm_tokens - self._tokens - self._held_tokens()),
