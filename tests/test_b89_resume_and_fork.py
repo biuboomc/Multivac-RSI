@@ -1657,5 +1657,23 @@ class TestBatch90cForkAuthorityRefresh(unittest.TestCase):
                 _rebind_forked_evaluation_backend_states(heval, (new_prefix,), old_prefix)
 
 
+
+    def test_has_retained_startup_distinguishes_fresh_fork_from_in_place_resume(self) -> None:
+        from multivac_rsi.operation_startup import has_retained_startup
+
+        with tempfile.TemporaryDirectory() as td:
+            run_dir = Path(td)
+            (run_dir / "control").mkdir(parents=True)
+            # Without fork_lineage.json, missing training_startup stays strict (returns True -> fails closed).
+            self.assertTrue(has_retained_startup(run_dir, "training"))
+            # On a fresh fork (fork_lineage.json present, training_startup not yet created), returns False.
+            (run_dir / "control" / "fork_lineage.json").write_text("{}", encoding="utf-8")
+            self.assertFalse(has_retained_startup(run_dir, "training"))
+            self.assertFalse(has_retained_startup(run_dir, "inference"))
+            # Once bound on the forked run, subsequent resumes return True (strict restore).
+            (run_dir / "control" / "training_startup").mkdir()
+            self.assertTrue(has_retained_startup(run_dir, "training"))
+
+
 if __name__ == "__main__":
     unittest.main()

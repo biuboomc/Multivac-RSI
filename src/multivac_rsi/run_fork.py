@@ -1752,12 +1752,20 @@ def create_forked_run(
         auth_doc = refresh_forked_authority(target, auth_doc)
         _write_json_atomic(target / "control" / "authority.json", auth_doc)
 
-    # 7b. Copy retained private task protocol (control/task) and control/objects when present
-    # so ConfiguredTaskSetup.restore_agent() / bind_worker_for_resume() work cleanly on forks.
-    for rel_ctrl in (Path("control") / "task", Path("control") / "objects"):
+    # 7b. Copy retained private task protocol (control/task, control/objects, control/references,
+    # control/heldout_fingerprints.json, control/observation.json) when present so
+    # ConfiguredTaskSetup.restore_agent() / bind_worker_for_resume() / HeldOutGuard work cleanly on forks.
+    for rel_ctrl in (Path("control") / "task", Path("control") / "objects", Path("control") / "references"):
         src_ctrl = source / rel_ctrl
         if src_ctrl.is_dir() and not src_ctrl.is_symlink():
             _safe_copy_path(src_ctrl, target / rel_ctrl, source_root=source, link_large_files=False)
+    for rel_ctrl_file in (
+        Path("control") / "heldout_fingerprints.json",
+        Path("control") / "observation.json",
+    ):
+        src_file = source / rel_ctrl_file
+        if src_file.is_file() and not src_file.is_symlink():
+            _safe_copy_path(src_file, target / rel_ctrl_file, source_root=source, link_large_files=False)
 
     # 8. Resolve attempt-K checkpoint bundle and stage workspace / session archive.
     checkpoint_info = _resolve_attempt_checkpoint(

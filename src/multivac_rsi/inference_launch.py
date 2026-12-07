@@ -8,7 +8,7 @@ from multivac_rsi.candidate_catalog import CandidateCatalog
 from multivac_rsi.inference_action import InferenceAction
 from multivac_rsi.inference_runtime import inference_adapter_from_config,default_inference_registry
 from multivac_rsi.workspace_inputs import workspace_relative
-from multivac_rsi.operation_startup import startup_sources
+from multivac_rsi.operation_startup import has_retained_startup, startup_sources
 from dataclasses import asdict
 
 
@@ -88,11 +88,12 @@ def bind_configured_inference(host,configuration,registry,*,restore_running=Fals
     adapters=configured_inference_adapters(configuration,registry)
     adapter=adapters[configuration['adapter_config']['adapter']]
     authority={'configuration':configuration,'run_authority_sha256':host.authority.fingerprint}
+    restore_startup=bool(host.resumed and has_retained_startup(host.run_dir,'inference'))
     models={};startup_sha=None
     if configuration['models']:
         refs,payload,startup_sha=startup_sources(run_dir=host.run_dir,kind='inference',authority=authority,
             sources={'model.'+name:source for name,source in configuration['models'].items()},artifacts=host.artifacts,
-            restore=host.resumed,max_bytes=configuration['max_manifest_bytes'],
+            restore=restore_startup,max_bytes=configuration['max_manifest_bytes'],
             payload_factory=lambda refs:{'models':{name:Candidate.new(CandidateKind.WEIGHTS,[refs['model.'+name]]).to_dict()
                 for name in configuration['models']}})
         if set(payload)!= {'models'} or set(payload['models'])!=set(configuration['models']):raise ValueError('retained model catalog differs')
@@ -111,7 +112,7 @@ def bind_configured_inference(host,configuration,registry,*,restore_running=Fals
     if broker is None:raise ValueError('inference requires the submission workspace')
     action=InferenceAction(adapter=adapter,adapters=adapters,service=host.agent_context().infer,artifacts=host.artifacts,
         catalog=CandidateCatalog(models,resolvers,source_descriptions),workroot=broker.workroot,run_dir=host.run_dir/'control/inference',
-        startup_authority=authority,restore_terminal=host.resumed and not restore_running,ledger=host.ledger,
+        startup_authority=authority,restore_terminal=restore_startup and not restore_running,ledger=host.ledger,
         restore_running=restore_running,recovery_host=host if restore_running else None,
         journal=host.trajectory_journal(),failure_feedback=configuration.get('failure_feedback','code'),**{name:configuration[name] for name in ('input_roots','max_items_bytes','max_request_bytes','max_result_bytes','max_parallel','max_manifest_bytes','max_terminal_bytes')})
     host.bind_inference_action(action)

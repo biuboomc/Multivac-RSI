@@ -34,3 +34,15 @@ def startup_sources(*,run_dir,kind,authority,sources,artifacts,restore=False,max
     with receipt.open('x',encoding='utf-8') as stream:
         json.dump({'manifest_sha256':sha},stream);stream.flush();os.fsync(stream.fileno())
     return refs,payload,sha
+
+
+def has_retained_startup(run_dir, kind):
+    """Return False on a fresh fork whose ``control/<kind>_startup`` has not been bound yet."""
+    root = Path(run_dir) / "control" / (kind + "_startup")
+    if root.is_symlink():
+        return True
+    if not root.exists():
+        fork_lineage = Path(run_dir) / "control" / "fork_lineage.json"
+        if fork_lineage.is_file() and not fork_lineage.is_symlink():
+            return False
+    return True

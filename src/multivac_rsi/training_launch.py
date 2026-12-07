@@ -9,7 +9,7 @@ from multivac_rsi.training_runtime import training_adapter_from_config, default_
 from multivac_rsi.training_action import FAILURE_FEEDBACK, TrainingAction
 from multivac_rsi.heldout_guard import HeldOutGuard
 from multivac_rsi.workspace_inputs import workspace_relative
-from multivac_rsi.operation_startup import startup_sources
+from multivac_rsi.operation_startup import has_retained_startup, startup_sources
 
 
 #: The one shape ``training.sequence_length_floor`` may take: a run saying in
@@ -169,16 +169,17 @@ def bind_configured_training(host,configuration,registry,*,restore_running=False
     default=configuration['adapter_config']['adapter']
     adapter=adapters[default]
     authority={'configuration':configuration,'run_authority_sha256':host.authority.fingerprint}
+    restore_startup=bool(host.resumed and has_retained_startup(host.run_dir,'training'))
     refs,_,startup_sha=startup_sources(run_dir=host.run_dir,kind='training',authority=authority,
         sources={'model':configuration['model'],**{'asset.'+name:raw for name,raw in configuration['assets'].items()}},
-        artifacts=host.artifacts,restore=host.resumed,max_bytes=configuration['max_manifest_bytes'])
+        artifacts=host.artifacts,restore=restore_startup,max_bytes=configuration['max_manifest_bytes'])
     model=refs['model'];fixed={name:refs['asset.'+name] for name in configuration['assets']}
     broker=host.evaluation_session()
     if broker is None:raise ValueError('training requires a configured submission workspace')
     action=TrainingAction(adapter=adapter,adapters=adapters,service=host.agent_context().train,artifacts=host.artifacts,
         model=model,policy=policies[default],policies=policies,
         workroot=broker.workroot,run_dir=host.run_dir/'control/training',journal=host.trajectory_journal(),
-        startup_authority=authority,restore_terminal=host.resumed and not restore_running,ledger=host.ledger,
+        startup_authority=authority,restore_terminal=restore_startup and not restore_running,ledger=host.ledger,
         restore_running=restore_running,recovery_host=host if restore_running else None,
         fixed_inputs=fixed,failure_feedback=configuration.get('failure_feedback','code'),
         held_out_guard=HeldOutGuard.load(host.run_dir),sequence_bound=sequence_bound,
