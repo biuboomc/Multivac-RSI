@@ -6,6 +6,7 @@ The agent never selects the profile and never sees gold.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import math
@@ -14,7 +15,7 @@ import os
 import threading
 import time
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 import logging
 from typing import Any, Callable, Mapping
@@ -515,6 +516,115 @@ class DesignatedCandidate:
                 **({"paired_with": self.paired_with} if self.paired_with is not None else {})}
 
 
+def trim_broker_state_after_attempt(
+    state: Mapping[str, Any],
+    after_attempt: str,
+) -> tuple[dict[str, Any], list[str]]:
+    """Trim a parsed ``broker_state.json`` back to completed attempt ``after_attempt`` (inclusive).
+
+    Keeps baseline/reference state and completed history up through
+    ``after_attempt`` (inclusive), clears any pending ``candidate_evaluations``
+    and post-K history/scores, and resets final selection so a forked run can
+    continue cleanly from attempt K under both standard and ``lexicographic_pool``
+    scoring. Does not mutate ``state``.
+
+    Returns ``(trimmed_state, dropped_attempt_ids)``.
+    """
+    if not isinstance(state, Mapping):
+        raise ValueError("broker state must be a mapping")
+    if legacy_identifiers.current(state.get("schema")) != "multivac_rsi.eval_broker_state.v2":
+        raise ValueError("unsupported broker state schema")
+    if not isinstance(after_attempt, str) or not after_attempt.strip():
+        raise ValueError("after_attempt must be a nonempty string")
+    raw_history = state.get("history")
+    if not isinstance(raw_history, list):
+        raise ValueError("broker state history must be a list")
+
+    cut_idx: int | None = None
+    for idx, item in enumerate(raw_history):
+        if isinstance(item, Mapping) and item.get("attempt_id") == after_attempt:
+            cut_idx = idx
+            break
+    if cut_idx is None:
+        raise ValueError(f"attempt {after_attempt!r} not found in completed broker history")
+
+    kept_history = copy.deepcopy(raw_history[: cut_idx + 1])
+    kept_ids = {
+        str(item["attempt_id"])
+        for item in kept_history
+        if isinstance(item, Mapping) and isinstance(item.get("attempt_id"), str)
+    }
+
+    dropped_ids: list[str] = []
+    dropped_seen: set[str] = set()
+    for item in raw_history[cut_idx + 1 :]:
+        if isinstance(item, Mapping) and isinstance(item.get("attempt_id"), str):
+            aid = str(item["attempt_id"])
+            if aid not in dropped_seen:
+                dropped_seen.add(aid)
+                dropped_ids.append(aid)
+
+    raw_candidates = state.get("candidate_evaluations") or {}
+    if isinstance(raw_candidates, Mapping):
+        for aid in raw_candidates:
+            aid_str = str(aid)
+            if aid_str not in kept_ids and aid_str not in dropped_seen:
+                dropped_seen.add(aid_str)
+                dropped_ids.append(aid_str)
+
+    raw_scores = state.get("scores") or {}
+    kept_scores = (
+        {str(aid): copy.deepcopy(val) for aid, val in raw_scores.items() if str(aid) in kept_ids}
+        if isinstance(raw_scores, Mapping)
+        else {}
+    )
+
+    raw_last_result = state.get("last_result")
+    if (
+        isinstance(raw_last_result, Mapping)
+        and raw_last_result.get("attempt_id") == after_attempt
+        and cut_idx == len(raw_history) - 1
+    ):
+        trimmed_last_result = copy.deepcopy(dict(raw_last_result))
+        trimmed_saw_last_result = bool(state.get("saw_last_result", False))
+    else:
+        trimmed_last_result = None
+        trimmed_saw_last_result = False
+
+    raw_target = state.get("target_attempt_id")
+    trimmed_target = str(raw_target) if isinstance(raw_target, str) and raw_target in kept_ids else None
+
+    raw_outcomes = state.get("submission_outcomes") or {}
+    trimmed_outcomes = (
+        {str(aid): str(val) for aid, val in raw_outcomes.items() if str(aid) not in dropped_seen}
+        if isinstance(raw_outcomes, Mapping)
+        else {}
+    )
+
+    trimmed: dict[str, Any] = {
+        "schema": "multivac_rsi.eval_broker_state.v2",
+        "started_at_wall": state.get("started_at_wall"),
+        "saw_last_result": trimmed_saw_last_result,
+        "history": kept_history,
+        "last_result": trimmed_last_result,
+        "scores": kept_scores,
+        "selected_attempt_id": None,
+        "target_attempt_id": trimmed_target,
+        "references": copy.deepcopy(dict(state.get("references") or {})),
+        "reference_evaluations": copy.deepcopy(dict(state.get("reference_evaluations") or {})),
+        "candidate_evaluations": {},
+        "submission_outcomes": trimmed_outcomes,
+        "reference_failures": copy.deepcopy(dict(state.get("reference_failures") or {})),
+        "research_stopped": (
+            copy.deepcopy(dict(state["research_stopped"]))
+            if isinstance(state.get("research_stopped"), Mapping)
+            else None
+        ),
+        "retired_reference_attempts": copy.deepcopy(list(state.get("retired_reference_attempts") or [])),
+    }
+    return trimmed, dropped_ids
+
+
 @dataclass
 class EvalBroker:
     """One Host-bound eval session (profile + workroot + Monitor)."""
@@ -658,6 +768,20 @@ class EvalBroker:
     #: alone. v02gpu-c2-aime26h-20261118a declared two and died at startup
     #: because this session refused the second.
     declared_references: tuple[str, ...] = ()
+    #: Optional audited attempt-quota extension (added to ``iteration_stop.max_attempts``).
+    #: When ``None`` on a resumed session, loaded automatically from ``ledger.jsonl``
+    #: ``budget.resume`` notes if present.
+    extend_attempts: int | None = None
+    #: Optional audited wall-time extension in seconds (added to ``iteration_stop.wall_s``).
+    extend_wall_s: float | None = None
+    #: Optional downtime pause in seconds excluded from wall-clock elapsed checks.
+    paused_wall_s: float | None = None
+    #: Optional best-effort callback ``(record, projected) -> None`` invoked after a
+    #: candidate attempt is finalized and persisted. Never fails an evaluation.
+    on_attempt_completed: Callable[[SubmitRecord, dict[str, Any]], None] | None = None
+    _extend_attempts: int = field(default=0, init=False, repr=False)
+    _extend_wall_s: float = field(default=0.0, init=False, repr=False)
+    _paused_wall_s: float = field(default=0.0, init=False, repr=False)
 
     def __post_init__(self) -> None:
         require_host(self.requester, op="EvalBroker")
@@ -712,6 +836,11 @@ class EvalBroker:
               or self.evaluation_target.get('required_capabilities')
               or self.evaluation_target.get('backend_api_version')):
             raise EvaluationCapabilityError('declared lifecycle requirements require an EvaluationBackend')
+        self.apply_resume_adjustments(
+            paused_wall_s=0.0 if self.paused_wall_s is None else self.paused_wall_s,
+            extend_wall_s=0.0 if self.extend_wall_s is None else self.extend_wall_s,
+            extend_attempts=0 if self.extend_attempts is None else self.extend_attempts,
+        )
         self.workroot = Path(self.workroot)
         self.workroot.mkdir(parents=True, exist_ok=True)
         if self._resume:
@@ -725,6 +854,51 @@ class EvalBroker:
     @property
     def _external_evaluation(self) -> bool:
         return self.evaluation_adapter is not None or self.evaluation_backend is not None
+
+    def apply_resume_adjustments(
+        self,
+        *,
+        paused_wall_s: float | None = None,
+        extend_wall_s: float | None = None,
+        extend_attempts: int | None = None,
+    ) -> None:
+        """Apply validated downtime pause and audited wall/attempt extensions."""
+        if paused_wall_s is not None:
+            if type(paused_wall_s) not in (int, float) or not math.isfinite(paused_wall_s) or paused_wall_s < 0:
+                raise ValueError("paused_wall_s must be a finite nonnegative number")
+            self._paused_wall_s = float(paused_wall_s)
+        if extend_wall_s is not None:
+            if type(extend_wall_s) not in (int, float) or not math.isfinite(extend_wall_s) or extend_wall_s < 0:
+                raise ValueError("extend_wall_s must be a finite nonnegative number")
+            self._extend_wall_s = float(extend_wall_s)
+        if extend_attempts is not None:
+            if type(extend_attempts) is not int or extend_attempts < 0:
+                raise ValueError("extend_attempts must be a nonnegative integer")
+            self._extend_attempts = int(extend_attempts)
+
+    def _effective_iteration_stop(self) -> IterationStop:
+        stop = self.iteration_stop
+        if self._extend_attempts == 0 and self._extend_wall_s == 0.0:
+            return stop
+        new_max = (
+            None
+            if stop.max_attempts is None
+            else int(stop.max_attempts) + int(self._extend_attempts)
+        )
+        new_wall = (
+            None
+            if stop.wall_s is None
+            else float(stop.wall_s) + float(self._extend_wall_s)
+        )
+        return replace(stop, max_attempts=new_max, wall_s=new_wall)
+
+    def effective_max_attempts(self) -> int | None:
+        return self._effective_iteration_stop().max_attempts
+
+    def _elapsed_wall_s(self) -> float:
+        if self._resume:
+            return max(0.0, float(self._clock()) - float(self._started_at_wall) - float(self._paused_wall_s))
+        return max(0.0, float(time.monotonic()) - float(self._started_at) - float(self._paused_wall_s))
 
     @classmethod
     def open(
@@ -749,6 +923,10 @@ class EvalBroker:
         final_protocol: bool = False,
         resume: bool = False,
         declared_references: tuple[str, ...] = (),
+        extend_attempts: int | None = None,
+        extend_wall_s: float | None = None,
+        paused_wall_s: float | None = None,
+        on_attempt_completed: Callable[[SubmitRecord, dict[str, Any]], None] | None = None,
     ) -> "EvalBroker":
         require_host(requester, op="EvalBroker.open")
         if evaluation_adapter is None and evaluation_backend is None:
@@ -779,6 +957,10 @@ class EvalBroker:
             level_sessions=dict(level_sessions or {}),
             final_protocol=bool(final_protocol),
             declared_references=declared_references,
+            extend_attempts=extend_attempts,
+            extend_wall_s=extend_wall_s,
+            paused_wall_s=paused_wall_s,
+            on_attempt_completed=on_attempt_completed,
             # A final session keeps no separate state file: its state *is* the
             # official receipt tree it writes, and that tree is what a resumed
             # Host restores from (see :meth:`_submit_designated`). A second
@@ -1445,8 +1627,18 @@ class EvalBroker:
                 handles[aid] = (handle, rid, saved["candidate_sha256"])
             if set(reference_attempts.values()) != set(handles):
                 raise ValueError("saved reference evaluation handle is missing")
+            from multivac_rsi.attempt_disposition import written_off
+            written_off_ids = written_off(self._state_path.parent)
             candidates: dict[str, tuple[Any, SubmitRecord]] = {}
             for aid, saved in raw.get("candidate_evaluations", {}).items():
+                if aid in written_off_ids:
+                    # Written off on resume (e.g. reason="abandoned_on_resume"):
+                    # burn its attempt id in _claimed_attempt_ids ONLY, never
+                    # reattach into _pending_evaluations and never deduct from
+                    # max_attempts quota.
+                    if not isinstance(aid, str) or not aid or aid in seen or aid in handles:
+                        raise ValueError("written-off candidate attempt identity mismatch")
+                    continue
                 if not isinstance(saved, dict) or not isinstance(saved.get("record"), dict) or not isinstance(saved.get("handle"), dict):
                     raise ValueError("invalid saved candidate evaluation")
                 record = SubmitRecord(**saved["record"])
@@ -1505,8 +1697,6 @@ class EvalBroker:
             # can submit under it again -- a re-score comes in under a new
             # derived id, as it must, the claim being an exclusive mkdir that
             # nothing removes.
-            from multivac_rsi.attempt_disposition import written_off
-            written_off_ids = written_off(self._state_path.parent)
             raw_outcomes = raw.get("submission_outcomes")
             restored_outcomes = {
                 aid: cause for aid, cause in raw_outcomes.items()
@@ -1568,6 +1758,20 @@ class EvalBroker:
                 self._pending_evaluations[aid] = {"record":record, "handle":handle,
                     "finalized":False, "error":None}
             self._claimed_attempt_ids.update(known)
+            ledger_path = self._state_path.parent.parent / "ledger.jsonl"
+            if ledger_path.is_file() and (
+                self.paused_wall_s is None or self.extend_wall_s is None or self.extend_attempts is None
+            ):
+                try:
+                    from multivac_rsi.budget import resume_adjustments_from_ledger
+                    adj = resume_adjustments_from_ledger(ledger_path)
+                    self.apply_resume_adjustments(
+                        paused_wall_s=float(adj["paused_wall_s"]) if self.paused_wall_s is None else None,
+                        extend_wall_s=float(adj["extend_wall_s"]) if self.extend_wall_s is None else None,
+                        extend_attempts=int(adj["extend_attempts"]) if self.extend_attempts is None else None,
+                    )
+                except Exception:  # noqa: BLE001 - ledger integrity is validated by Budget.resume
+                    pass
         except (OSError, TypeError, ValueError, KeyError, json.JSONDecodeError) as exc:
             raise EvalBrokerError("saved broker state cannot be restored", "runtime") from exc
 
@@ -2739,12 +2943,10 @@ class EvalBroker:
         # they finish, score and may be selected. A request that cancelled them
         # would leave a half-finished operation with nothing to hand over,
         # which is the reason the loop deadline is a reserve and not a clock.
-        reason = self._operator_closed() or self.iteration_stop.reject_submit(
+        reason = self._operator_closed() or self._effective_iteration_stop().reject_submit(
             completed_attempts=len(self._history) + reserved,
             target_reached=self._target_attempt_id is not None,
-            elapsed_s=max(0.0, time.time() - self._started_at_wall)
-            if self._resume
-            else time.monotonic() - self._started_at,
+            elapsed_s=self._elapsed_wall_s(),
         )
         if reason:
             raise EvalBrokerError(reason, "budget")
@@ -3131,6 +3333,54 @@ class EvalBroker:
         if evidence is not None:
             submit_fields["improvement_ok"] = evidence.evidence_ok
         self.monitor.note_gate("submit", **submit_fields)
+        self._maybe_record_attempt_checkpoint(record, projected)
+
+    def _maybe_record_attempt_checkpoint(self, record: SubmitRecord, projected: Mapping[str, Any]) -> None:
+        """Best-effort attempt checkpoint persistence after finalized completion.
+
+        Never fails an evaluation. Lazily imports
+        :func:`multivac_rsi.attempt_checkpoint.record_attempt_checkpoint` when
+        available so broker operation remains decoupled and zero-overhead if the
+        checkpoint module is absent.
+        """
+        if self.on_attempt_completed is not None:
+            try:
+                self.on_attempt_completed(record, dict(projected))
+            except Exception:  # noqa: BLE001 - best-effort hook never fails an evaluation
+                logging.getLogger(__name__).debug(
+                    "on_attempt_completed hook failed for %s", record.attempt_id, exc_info=True
+                )
+        if self.final_protocol or self._state_path is None:
+            return
+        try:
+            from multivac_rsi.attempt_checkpoint import record_attempt_checkpoint
+        except ImportError:
+            return
+        try:
+            run_dir = self._state_path.parent.parent
+            harness = ""
+            session_id = ""
+            cfg_path = run_dir / "control" / "run_config.json"
+            if cfg_path.is_file() and not cfg_path.is_symlink():
+                cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+                agent_cfg = cfg.get("agent") if isinstance(cfg, Mapping) else None
+                if isinstance(agent_cfg, Mapping):
+                    harness = str(agent_cfg.get("harness") or "")
+                    session_id = str(agent_cfg.get("session_id") or "")
+            ledger_path = run_dir / "ledger.jsonl"
+            record_attempt_checkpoint(
+                run_dir,
+                record.attempt_id,
+                workspace_source=self.workroot if self.workroot.is_dir() else None,
+                harness=harness,
+                session_id=session_id,
+                broker_state_path=self._state_path,
+                ledger_path=ledger_path if ledger_path.is_file() else None,
+            )
+        except Exception:  # noqa: BLE001 - best-effort checkpoint never fails an evaluation
+            logging.getLogger(__name__).debug(
+                "attempt checkpoint persistence failed for %s", record.attempt_id, exc_info=True
+            )
 
     def _outcome_record(self, receipt: Any) -> dict | None:
         """One evaluation's checked outcome record, or None when it has none.
@@ -4000,7 +4250,7 @@ class EvalBroker:
                 "unbilled_calls": sum(self._calls_made(level) for level in self.levels),
                 "submissions": self.submission_counts(),
                 "selected_attempt_id": self.selected_attempt_id,
-                "iteration_stop": self.iteration_stop.to_dict(),
+                "iteration_stop": self._effective_iteration_stop().to_dict(),
                 "target_attempt_id": self._target_attempt_id,
                 # What the session's own loop needs to know about an operator's
                 # finish request: that research is closed, so ending the session
@@ -4366,7 +4616,7 @@ class EvalBroker:
         Agent selecting what it has measured -- would be the one this method
         forbids for as long as the run exists.
         """
-        stop = self.iteration_stop
+        stop = self._effective_iteration_stop()
         if self.finish_request() is not None:
             return None
         if not stop.allow_agent_select:
@@ -4379,7 +4629,7 @@ class EvalBroker:
             return None
         if stop.max_attempts is not None and completed >= int(stop.max_attempts):
             return None
-        if stop.wall_s is not None and max(0.0, time.time() - self._started_at_wall) >= float(stop.wall_s):
+        if stop.wall_s is not None and self._elapsed_wall_s() >= float(stop.wall_s):
             return None
         caps = "".join(text for value, text in (
             (stop.max_attempts, f", or {stop.max_attempts} completed evaluations"),
