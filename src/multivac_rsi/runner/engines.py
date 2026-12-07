@@ -1736,18 +1736,19 @@ class OpenCodeHarness(CliHarnessGlue):
         os.environ.setdefault("XDG_CONFIG_HOME", str(xdg / "config"))
         os.environ.setdefault("XDG_DATA_HOME", str(xdg / "data"))
         os.environ.setdefault("XDG_STATE_HOME", str(xdg / "state"))
+        from multivac_rsi.runner.native_checkpoint import is_valid_opencode_session_id
         # Same-session multi-turn: preserve restored/pinned OpenCode session ID across start().
         self._opencode_turn_count = 0
         restored_pin = None
         binding = config.get("native_session_restore") if isinstance(config, Mapping) else None
-        if isinstance(binding, Mapping):
+        if isinstance(binding, Mapping) and binding.get("pinned", True) is not False:
             cand = binding.get("opencode_session_id") or binding.get("native_session_id")
-            if isinstance(cand, str) and cand.startswith("ses_"):
-                restored_pin = cand
+            if is_valid_opencode_session_id(cand):
+                restored_pin = str(cand)
         if not restored_pin:
             existing = getattr(self, "_opencode_session", None)
-            if isinstance(existing, str) and existing.startswith("ses_"):
-                restored_pin = existing
+            if is_valid_opencode_session_id(existing):
+                restored_pin = str(existing)
         if not restored_pin:
             restored_pin = self._read_session_pin(Path(workdir))
         self._opencode_session = restored_pin
@@ -1868,10 +1869,11 @@ class OpenCodeHarness(CliHarnessGlue):
             data = json.loads(pin_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
+        from multivac_rsi.runner.native_checkpoint import is_valid_opencode_session_id
         if isinstance(data, dict):
             sid = data.get("opencode_session_id")
-            if isinstance(sid, str) and sid.startswith("ses_"):
-                return sid
+            if is_valid_opencode_session_id(sid):
+                return str(sid)
         return None
 
     def _write_session_pin(
@@ -1881,6 +1883,9 @@ class OpenCodeHarness(CliHarnessGlue):
         session_id: str | None = None,
         workdir: Path | None = None,
     ) -> Path:
+        from multivac_rsi.runner.native_checkpoint import is_valid_opencode_session_id
+        if not is_valid_opencode_session_id(opencode_sid):
+            raise ValueError(f"invalid opencode session id: {opencode_sid!r}")
         pin_path = self._session_pin_path(workdir)
         pin_path.parent.mkdir(parents=True, exist_ok=True)
         staging = pin_path.with_name(f".{pin_path.name}.tmp.{os.getpid()}")
@@ -1947,10 +1952,11 @@ class OpenCodeHarness(CliHarnessGlue):
         except OSError:
             return False
 
-    @staticmethod
-    def _backup_sqlite(src: Path, dst: Path) -> None:
-        """Take a consistent WAL-safe SQLite snapshot via stdlib sqlite3.Connection.backup()."""
+    @classmethod
+    def _backup_sqlite(cls, src: Path, dst: Path) -> None:
+        """Take a consistent WAL-safe single-file DELETE-mode SQLite snapshot via sqlite3.Connection.backup()."""
         import sqlite3
+        from multivac_rsi.runner.native_checkpoint import _sqlite_ro_uri
 
         if src.is_symlink() or not src.is_file():
             raise ValueError("sqlite checkpoint source must be a regular file")
@@ -1962,28 +1968,41 @@ class OpenCodeHarness(CliHarnessGlue):
         try:
             src_conn = sqlite3.connect(str(src), timeout=10.0)
         except sqlite3.Error:
-            src_conn = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
+            src_conn = sqlite3.connect(_sqlite_ro_uri(src, immutable=False), uri=True)
         try:
             dst_conn = sqlite3.connect(str(dst))
             try:
                 src_conn.backup(dst_conn)
+                # Switch backup destination out of WAL mode so the archived DB is a
+                # strictly self-contained single-file DELETE-mode SQLite database.
+                dst_conn.execute("PRAGMA journal_mode=DELETE")
+                dst_conn.commit()
             finally:
                 dst_conn.close()
         finally:
             src_conn.close()
+        for suf in cls._SQLITE_SIDECAR_SUFFIXES:
+            sidecar = dst.with_name(dst.name + suf)
+            if sidecar.is_symlink():
+                raise ValueError("sqlite backup sidecar must not be a symlink")
+            if sidecar.is_file():
+                sidecar.unlink()
         os.chmod(dst, 0o600)
 
     @classmethod
     def _read_session_id_from_sqlite(cls, db_path: Path) -> str | None:
         import sqlite3
+        from multivac_rsi.runner.native_checkpoint import _sqlite_ro_uri, is_valid_opencode_session_id
 
         if db_path.is_symlink() or not db_path.is_file():
             return None
         try:
-            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+            conn = sqlite3.connect(_sqlite_ro_uri(db_path, immutable=False), uri=True)
         except sqlite3.Error:
             return None
         try:
+            conn.execute("PRAGMA trusted_schema = OFF")
+            conn.execute("PRAGMA query_only = ON")
             tables = {
                 str(r[0]).lower(): str(r[0])
                 for r in conn.execute(
@@ -1999,8 +2018,8 @@ class OpenCodeHarness(CliHarnessGlue):
             if "id" not in cols:
                 return None
             row = conn.execute(f"SELECT id FROM {quoted} ORDER BY rowid ASC LIMIT 1").fetchone()
-            if row and isinstance(row[0], str) and row[0].startswith("ses_"):
-                return row[0]
+            if row and is_valid_opencode_session_id(row[0]):
+                return str(row[0])
         except sqlite3.Error:
             return None
         finally:
@@ -2008,16 +2027,19 @@ class OpenCodeHarness(CliHarnessGlue):
         return None
 
     def _detect_opencode_session_id(self, data_dir: Path | None = None) -> str | None:
+        from multivac_rsi.runner.native_checkpoint import is_valid_opencode_session_id
+
         pinned = getattr(self, "_opencode_session", None)
-        if isinstance(pinned, str) and pinned.startswith("ses_"):
-            return pinned
+        if is_valid_opencode_session_id(pinned):
+            return str(pinned)
         if self._workdir is not None:
             file_pin = self._read_session_pin(self._workdir)
             if file_pin:
                 return file_pin
         if self._binary and self._workdir is not None:
-            sessions = self._sessions(self._binary)
-            if sessions:
+            ignored = set(getattr(self, "_ignored_sessions", ()) or ())
+            sessions = [row for row in self._sessions(self._binary) if str(row["id"]) not in ignored]
+            if sessions and is_valid_opencode_session_id(sessions[0].get("id")):
                 return str(sessions[0]["id"])
         target_dir = data_dir if data_dir is not None else (self._opencode_data_dir() if self._workdir is not None else None)
         if target_dir is not None and target_dir.is_dir() and not target_dir.is_symlink():
@@ -2041,11 +2063,27 @@ class OpenCodeHarness(CliHarnessGlue):
                         row = json.loads(first)
                         if isinstance(row, dict) and row.get("type") == "session":
                             info = row.get("info") if isinstance(row.get("info"), dict) else {}
-                            if isinstance(info.get("id"), str) and info["id"].startswith("ses_"):
-                                return info["id"]
+                            if is_valid_opencode_session_id(info.get("id")):
+                                return str(info["id"])
                     except (OSError, IndexError, ValueError):
                         continue
         return None
+
+    def cleanup_checkpoint_staging(self) -> None:
+        """Remove temporary SQLite checkpoint staging files after export."""
+        import shutil
+
+        if self._workdir is None:
+            return
+        staging_root = Path(self._workdir) / ".rsi" / "opencode-checkpoint-staging"
+        if staging_root.is_symlink():
+            return
+        if staging_root.is_dir():
+            shutil.rmtree(staging_root, ignore_errors=True)
+
+    def stop(self) -> None:
+        self.cleanup_checkpoint_staging()
+        super().stop()
 
     def checkpoint_sources(self, session_id: str) -> tuple:
         import shutil
@@ -2107,15 +2145,26 @@ class OpenCodeHarness(CliHarnessGlue):
                             TraceSource(staging_root, rel_in_archive, label, format=fmt, kind="native_store")
                         )
 
+        opencode_sid = self._detect_opencode_session_id(data_dir)
         tdir = self._trace_dir()
         if tdir.is_symlink():
             raise TraceEvidenceError("opencode trace directory cannot be a symlink")
         if tdir.is_dir():
+            trace_files: list[Path] = []
             for p in sorted(tdir.glob("*.jsonl")):
                 if p.is_symlink():
                     raise TraceEvidenceError("opencode trace file cannot be a symlink")
-                if not p.is_file():
-                    continue
+                if p.is_file():
+                    trace_files.append(p)
+            if opencode_sid:
+                expected_name = re.sub(r"[^A-Za-z0-9_-]", "_", opencode_sid) + ".jsonl"
+                trace_files.sort(
+                    key=lambda p: (
+                        0 if p.name == expected_name else (1 if opencode_sid in p.name else 2),
+                        p.name,
+                    )
+                )
+            for p in trace_files:
                 rel_in_archive = f"opencode_trace/{p.name}"
                 dst = staging_root / rel_in_archive
                 dst.parent.mkdir(parents=True, exist_ok=True)
@@ -2130,7 +2179,6 @@ class OpenCodeHarness(CliHarnessGlue):
             return ()
 
         ordered = [*sqlite_sources, *other_store_sources, *trace_sources_list]
-        opencode_sid = self._detect_opencode_session_id(data_dir)
         meta_payload: dict[str, object] = {"session_id": session_id, "cwd": str(workdir)}
         if opencode_sid:
             meta_payload["opencode_session_id"] = opencode_sid
@@ -2184,6 +2232,7 @@ class OpenCodeHarness(CliHarnessGlue):
             TraceEvidenceError,
             _safe_read_tar_member,
             _write_restored_file,
+            is_valid_opencode_session_id,
             validate_native_checkpoint,
         )
 
@@ -2226,8 +2275,8 @@ class OpenCodeHarness(CliHarnessGlue):
                         parsed_meta = json.loads(raw.decode("utf-8"))
                         if isinstance(parsed_meta, dict):
                             cand = parsed_meta.get("opencode_session_id")
-                            if isinstance(cand, str) and cand.startswith("ses_"):
-                                meta_sid = cand
+                            if is_valid_opencode_session_id(cand):
+                                meta_sid = str(cand)
                     except (UnicodeDecodeError, ValueError):
                         pass
                     continue
@@ -2261,9 +2310,10 @@ class OpenCodeHarness(CliHarnessGlue):
             meta_sid,
             vmeta.get("opencode_session_id"),
             verified.get("native_session_id"),
+            vmeta.get("sqlite_first_session_id"),
         ):
-            if isinstance(cand, str) and cand.startswith("ses_"):
-                opencode_sid = cand
+            if is_valid_opencode_session_id(cand):
+                opencode_sid = str(cand)
                 break
         if opencode_sid is None:
             for db_candidate in restored_store_files:
@@ -2273,22 +2323,30 @@ class OpenCodeHarness(CliHarnessGlue):
                         opencode_sid = found
                         break
         if opencode_sid is None and restored_trace_files:
-            try:
-                first_line = restored_trace_files[0].read_text(encoding="utf-8", errors="replace").splitlines()[0]
-                row = json.loads(first_line)
-                if isinstance(row, dict) and row.get("type") == "session":
-                    info = row.get("info") if isinstance(row.get("info"), dict) else {}
-                    if isinstance(info.get("id"), str) and info["id"].startswith("ses_"):
-                        opencode_sid = info["id"]
-            except (OSError, IndexError, ValueError):
-                pass
+            for tf in restored_trace_files:
+                try:
+                    first_line = tf.read_text(encoding="utf-8", errors="replace").splitlines()[0]
+                    row = json.loads(first_line)
+                    if isinstance(row, dict) and row.get("type") == "session":
+                        info = row.get("info") if isinstance(row.get("info"), dict) else {}
+                        if is_valid_opencode_session_id(info.get("id")):
+                            opencode_sid = str(info["id"])
+                            break
+                except (OSError, IndexError, ValueError):
+                    continue
 
         imported_via_cli = False
         restore_mode = "sqlite_store" if restored_store_files else "exported_jsonl"
         if not restored_store_files and restored_trace_files:
-            # Legacy exported JSONL checkpoint: reconstruct OpenCode export JSON and
-            # attempt best-effort ``opencode import`` when the CLI is available.
+            # Legacy exported JSONL checkpoint: pick the trace matching opencode_sid (not blind [0]),
+            # reconstruct OpenCode export JSON, and attempt best-effort ``opencode import`` with isolated XDG.
             primary_trace = restored_trace_files[0]
+            if opencode_sid:
+                expected_trace_name = f"{opencode_sid}.jsonl"
+                for cand_tf in restored_trace_files:
+                    if cand_tf.name == expected_trace_name or opencode_sid in cand_tf.name:
+                        primary_trace = cand_tf
+                        break
             session_info: dict = {}
             messages: list[dict] = []
             for line in primary_trace.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -2316,9 +2374,19 @@ class OpenCodeHarness(CliHarnessGlue):
             binary = self._binary or shutil.which("opencode") or shutil.which("opencode-ai")
             if binary:
                 try:
+                    xdg_root = workdir / ".xdg"
+                    xdg_cfg = xdg_root / "config"
+                    xdg_state = xdg_root / "state"
+                    for check_p in (xdg_root, xdg_cfg, xdg_state):
+                        if check_p.is_symlink():
+                            raise TraceEvidenceError("opencode XDG directory cannot be a symlink")
+                    xdg_cfg.mkdir(parents=True, exist_ok=True)
+                    xdg_state.mkdir(parents=True, exist_ok=True)
+                    xdg_data_dir.mkdir(parents=True, exist_ok=True)
                     import_env = {**os.environ, **(dict(env) if env else {})}
                     import_env["XDG_DATA_HOME"] = str(xdg_data_dir)
-                    xdg_data_dir.mkdir(parents=True, exist_ok=True)
+                    import_env["XDG_CONFIG_HOME"] = str(xdg_cfg)
+                    import_env["XDG_STATE_HOME"] = str(xdg_state)
                     proc = subprocess.run(
                         [binary, "import", str(export_json_path)],
                         stdout=subprocess.DEVNULL,
@@ -2331,6 +2399,8 @@ class OpenCodeHarness(CliHarnessGlue):
                     imported_via_cli = proc.returncode == 0
                 except (OSError, subprocess.SubprocessError, ValueError):
                     imported_via_cli = False
+
+            should_pin_meta = bool(opencode_sid) and imported_via_cli
             meta_bytes = (
                 json.dumps(
                     {
@@ -2339,6 +2409,7 @@ class OpenCodeHarness(CliHarnessGlue):
                         "opencode_session_id": opencode_sid,
                         "restore_mode": restore_mode,
                         "imported_via_cli": imported_via_cli,
+                        "pinned": should_pin_meta,
                         "export_json": str(export_json_path),
                     },
                     sort_keys=True,
@@ -2350,19 +2421,28 @@ class OpenCodeHarness(CliHarnessGlue):
             )
             restored_paths.append(str(meta_path))
 
-        if opencode_sid:
+        # Only pin ses_... when the session actually exists in OpenCode's DB
+        # (sqlite_store restored OR legacy JSONL successfully imported via CLI).
+        should_pin = bool(opencode_sid) and (restore_mode == "sqlite_store" or imported_via_cli)
+        if should_pin and opencode_sid:
             self._opencode_session = opencode_sid
             self._fresh_session = False
             self._write_session_pin(opencode_sid, session_id=verified["session_id"], workdir=workdir)
+        else:
+            self._opencode_session = None
+            pin_path = self._session_pin_path(workdir)
+            if pin_path.is_file():
+                pin_path.unlink()
 
         binding = {
             "engine": "opencode",
             "session_id": verified["session_id"],
-            "native_session_id": opencode_sid or verified["session_id"],
-            "opencode_session_id": opencode_sid,
+            "native_session_id": (opencode_sid if should_pin else None) or verified["session_id"],
+            "opencode_session_id": opencode_sid if should_pin else None,
             "session_relative_path": verified["session_relative_path"],
             "session_sha256": verified["session_sha256"],
             "restore_mode": restore_mode,
+            "pinned": should_pin,
         }
         self._native_restore = dict(binding)
         return {
@@ -2374,6 +2454,7 @@ class OpenCodeHarness(CliHarnessGlue):
             "opencode_session_id": opencode_sid,
             "restore_mode": restore_mode,
             "imported_via_cli": imported_via_cli,
+            "pinned": should_pin,
             "restored_paths": restored_paths,
             "binding": binding,
             "archive_sha256": verified["archive_sha256"],
@@ -2545,7 +2626,10 @@ class OpenCodeHarness(CliHarnessGlue):
             self._ignored_sessions = ignored
             self._opencode_session = None
         if resume and not fresh_session:
-            native = str(session_id) if str(session_id or "").startswith("ses_") else self._pinned_session(binary)
+            from multivac_rsi.runner.native_checkpoint import is_valid_opencode_session_id
+            native = str(session_id) if is_valid_opencode_session_id(session_id) else self._pinned_session(binary)
+            if native and not is_valid_opencode_session_id(native):
+                native = None
             if native:
                 argv.extend(["--session", native])
             elif turns > 0 and not getattr(self, "_ignored_sessions", None):
@@ -2619,10 +2703,11 @@ class PiHarness(CliHarnessGlue):
         home = Path(workdir) / ".home"
         home.mkdir(parents=True, exist_ok=True)
         os.environ.setdefault("HOME", str(home))
+        from multivac_rsi.runner.native_checkpoint import is_safe_session_uuid
         binding = config.get("native_session_restore") if isinstance(config, Mapping) else None
         if isinstance(binding, Mapping):
             cand = binding.get("session_uuid") or binding.get("native_session_id")
-            if isinstance(cand, str) and cand.strip():
+            if isinstance(cand, str) and is_safe_session_uuid(cand.strip()):
                 self._pinned_session_uuid = cand.strip()
         self._install_profile()
 
@@ -2694,12 +2779,13 @@ class PiHarness(CliHarnessGlue):
             data = json.loads(pin_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
+        from multivac_rsi.runner.native_checkpoint import is_safe_session_uuid
         if isinstance(data, dict):
             pinned_sid = data.get("session_id")
             if session_id and pinned_sid and pinned_sid != session_id:
                 return None
             uid = data.get("session_uuid")
-            if isinstance(uid, str) and uid.strip():
+            if isinstance(uid, str) and is_safe_session_uuid(uid.strip()):
                 return uid.strip()
         return None
 
@@ -2710,6 +2796,9 @@ class PiHarness(CliHarnessGlue):
         session_id: str | None = None,
         workdir: Path | None = None,
     ) -> Path:
+        from multivac_rsi.runner.native_checkpoint import is_safe_session_uuid
+        if not is_safe_session_uuid(session_uuid):
+            raise ValueError(f"invalid pi session_uuid: {session_uuid!r}")
         pin_path = self._pin_path(workdir)
         pin_path.parent.mkdir(parents=True, exist_ok=True)
         staging = pin_path.with_name(f".{pin_path.name}.tmp.{os.getpid()}")
@@ -2860,12 +2949,14 @@ class PiHarness(CliHarnessGlue):
             return {}
         active_uuid = self._session_uuid(session_id)
         epoch = self._current_epoch(session_id)
-        return {
-            "session_uuid": active_uuid,
-            "native_session_id": active_uuid,
+        meta: dict[str, object] = {
             "epoch": epoch,
             "cwd": str(self._workdir),
         }
+        if self._session_files(active_uuid):
+            meta["session_uuid"] = active_uuid
+            meta["native_session_id"] = active_uuid
+        return meta
 
     def restore_checkpoint(
         self,
@@ -2885,6 +2976,7 @@ class PiHarness(CliHarnessGlue):
             TraceEvidenceError,
             _safe_read_tar_member,
             _write_restored_file,
+            is_safe_session_uuid,
             validate_native_checkpoint,
         )
 
@@ -2909,7 +3001,9 @@ class PiHarness(CliHarnessGlue):
             meta.get("session_uuid")
             or verified.get("native_session_id")
             or self._session_uuid_for_epoch(session_id, 0)
-        )
+        ).strip()
+        if not is_safe_session_uuid(target_uuid):
+            raise TraceEvidenceError("invalid pi session_uuid identity")
         restored_paths: list[str] = []
         primary_restored_name: str | None = None
         total_read = 0
@@ -3083,8 +3177,11 @@ class PiHarness(CliHarnessGlue):
         # turn's conversation instead of starting a model that never saw the
         # task. Measured on pi 0.85.1: the second turn's request carries the
         # first turn's messages. RSI_PI_RESUME=0 gives each turn its own.
+        from multivac_rsi.runner.native_checkpoint import is_safe_session_uuid
         turns = int(getattr(self, "_pi_turn_count", 0) or 0)
         native = self._session_uuid(session_id, None if pi_resume_enabled() else turns)
+        if not is_safe_session_uuid(native):
+            return HarnessTurnResult(messages=(), status="error", error="invalid pi session_uuid")
         argv = [binary, "-p", "--no-approve", "--thinking", "off",
                 "--session-dir", str(self._session_dir()), "--session-id", native]
         base_url = self._pi_base_url()

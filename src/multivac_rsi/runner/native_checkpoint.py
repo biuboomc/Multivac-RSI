@@ -20,6 +20,7 @@ import sqlite3
 import tarfile
 import tempfile
 from typing import Mapping, Sequence
+from urllib.parse import quote
 
 from multivac_rsi import legacy_identifiers
 from multivac_rsi.runner.trace_evidence import (
@@ -68,8 +69,35 @@ _CODEX_ROLLOUT_UUID_RE = re.compile(
     r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$"
 )
 _PI_SESSION_UUID_RE = _CODEX_ROLLOUT_UUID_RE
+_SAFE_SESSION_UUID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _OPENCODE_SID_RE = re.compile(r"(ses_[A-Za-z0-9_-]+)")
+_OPENCODE_SID_FULL_RE = re.compile(r"^ses_[A-Za-z0-9_-]{1,128}$")
 _SQLITE_MAGIC = b"SQLite format 3\x00"
+_SQLITE_VIRTUAL_TABLE_RE = re.compile(r"^\s*CREATE\s+VIRTUAL\s+TABLE\b", re.IGNORECASE)
+
+
+def is_safe_session_uuid(value: object) -> bool:
+    """Return True iff ``value`` is a safe single-segment session identifier (no traversal or CLI flags)."""
+    return (
+        isinstance(value, str)
+        and bool(_SAFE_SESSION_UUID_RE.fullmatch(value))
+        and ".." not in value
+    )
+
+
+def is_valid_opencode_session_id(value: object) -> bool:
+    """Return True iff ``value`` matches a strict OpenCode ``ses_...`` session identifier."""
+    return (
+        isinstance(value, str)
+        and bool(_OPENCODE_SID_FULL_RE.fullmatch(value))
+        and ".." not in value
+    )
+
+
+def _sqlite_ro_uri(db_path: Path, *, immutable: bool = False) -> str:
+    encoded = quote(str(Path(db_path).resolve()), safe="/:")
+    suffix = "?mode=ro&immutable=1" if immutable else "?mode=ro"
+    return f"file:{encoded}{suffix}"
 
 
 class NativeCheckpointCredentialError(TraceEvidenceError):
@@ -332,10 +360,11 @@ def _validate_json_payload(raw: bytes, *, max_bytes: int, secrets=()) -> dict:
     state: dict[str, object] = (
         {"json_keys": len(obj)} if isinstance(obj, dict) else {"json_items": len(obj)}
     )
-    if isinstance(obj, dict):
-        oc_sid = obj.get("opencode_session_id")
-        if isinstance(oc_sid, str) and oc_sid.startswith("ses_"):
-            state["opencode_session_id"] = oc_sid
+    if isinstance(obj, dict) and "opencode_session_id" in obj and obj["opencode_session_id"] is not None:
+        oc_sid = obj["opencode_session_id"]
+        if not is_valid_opencode_session_id(oc_sid):
+            raise TraceEvidenceError("invalid opencode session id in checkpoint metadata")
+        state["opencode_session_id"] = oc_sid
     return state
 
 
@@ -365,7 +394,12 @@ def _validate_pi_session(
         if rtype == "session":
             rid = row.get("id")
             if isinstance(rid, str) and rid.strip():
-                session_uuid = rid.strip()
+                cand = rid.strip()
+                if not is_safe_session_uuid(cand):
+                    raise TraceEvidenceError("invalid pi session_uuid identity")
+                session_uuid = cand
+            elif rid is not None:
+                raise TraceEvidenceError("invalid pi session_uuid identity")
             rcwd = row.get("cwd")
             if isinstance(rcwd, str) and rcwd.strip():
                 cwd = rcwd
@@ -392,6 +426,8 @@ def _validate_pi_session(
         else:
             stem = PurePosixPath(relative_path).stem
             if stem:
+                if not is_safe_session_uuid(stem):
+                    raise TraceEvidenceError("invalid pi session_uuid identity")
                 session_uuid = stem
     state: dict[str, object] = {"records_count": len(rows)}
     if session_uuid:
@@ -404,15 +440,18 @@ def _validate_pi_session(
 
 
 def _validate_sqlite_payload(raw: bytes, *, max_bytes: int, secrets=()) -> dict:
-    """Validate a SQLite database payload read-only and scan all text/blob columns for credentials."""
+    """Validate a SQLite database payload read-only/immutable and scan DDL, rows, and raw pages for credentials."""
     if len(raw) > max_bytes:
         raise TraceEvidenceError("checkpoint exceeds compressed byte limit")
     if len(raw) < len(_SQLITE_MAGIC) or raw[: len(_SQLITE_MAGIC)] != _SQLITE_MAGIC:
         raise TraceEvidenceError("invalid sqlite checkpoint database")
+    # Scan raw SQLite bytes first so credentials in DDL, indices, or unvacuumed freelist/deleted pages
+    # can never bypass credential scanning.
+    _scan_text_values((raw.decode("utf-8", errors="ignore"),), secrets=secrets)
     scan_budget = max(max_bytes * 4, 8 * 1024 * 1024)
     scanned_bytes = 0
     total_rows = 0
-    opencode_sid: str | None = None
+    first_opencode_sid: str | None = None
     cwd: str | None = None
     with tempfile.TemporaryDirectory(prefix="rsi-sqlite-val-") as tmpdir:
         db_path = Path(tmpdir) / "snapshot.db"
@@ -420,20 +459,32 @@ def _validate_sqlite_payload(raw: bytes, *, max_bytes: int, secrets=()) -> dict:
             os.chmod(db_path, 0o600)
             out.write(raw)
         try:
-            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+            conn = sqlite3.connect(_sqlite_ro_uri(db_path, immutable=True), uri=True)
         except sqlite3.Error:
             raise TraceEvidenceError("cannot open sqlite checkpoint database") from None
         try:
+            conn.execute("PRAGMA trusted_schema = OFF")
+            conn.execute("PRAGMA query_only = ON")
             try:
                 qc = conn.execute("PRAGMA quick_check").fetchall()
             except sqlite3.Error:
                 raise TraceEvidenceError("corrupt sqlite checkpoint database") from None
             if not qc or qc[0][0] != "ok":
                 raise TraceEvidenceError("corrupt sqlite checkpoint database")
-            table_rows = conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+            master_rows = conn.execute(
+                "SELECT type, name, sql FROM sqlite_master ORDER BY type, name"
             ).fetchall()
-            table_names = [str(r[0]) for r in table_rows if r and isinstance(r[0], str)]
+            ddl_texts: list[str] = []
+            table_names: list[str] = []
+            for mtype, mname, msql in master_rows:
+                if isinstance(msql, str) and msql:
+                    if _SQLITE_VIRTUAL_TABLE_RE.search(msql):
+                        raise TraceEvidenceError("sqlite checkpoint cannot contain virtual tables")
+                    ddl_texts.append(msql)
+                if mtype == "table" and isinstance(mname, str) and not mname.startswith("sqlite_"):
+                    table_names.append(mname)
+            if ddl_texts:
+                _scan_text_values(ddl_texts, secrets=secrets)
             for tname in table_names:
                 quoted = '"' + tname.replace('"', '""') + '"'
                 col_rows = conn.execute(f"PRAGMA table_info({quoted})").fetchall()
@@ -453,12 +504,15 @@ def _validate_sqlite_payload(raw: bytes, *, max_bytes: int, secrets=()) -> dict:
                     text_batch: list[str] = []
                     for row in batch:
                         total_rows += 1
-                        if is_session_table and id_col >= 0 and opencode_sid is None:
+                        if is_session_table and id_col >= 0:
                             cand_id = row[id_col]
                             if isinstance(cand_id, str) and cand_id.startswith("ses_"):
-                                opencode_sid = cand_id
-                                if dir_col >= 0 and isinstance(row[dir_col], str) and row[dir_col].strip():
-                                    cwd = row[dir_col]
+                                if not is_valid_opencode_session_id(cand_id):
+                                    raise TraceEvidenceError("invalid opencode session id in sqlite database")
+                                if first_opencode_sid is None:
+                                    first_opencode_sid = cand_id
+                                    if dir_col >= 0 and isinstance(row[dir_col], str) and row[dir_col].strip():
+                                        cwd = row[dir_col]
                         for val in row:
                             if isinstance(val, str):
                                 scanned_bytes += len(val.encode("utf-8", errors="ignore"))
@@ -479,8 +533,8 @@ def _validate_sqlite_payload(raw: bytes, *, max_bytes: int, secrets=()) -> dict:
         "sqlite_tables": len(table_names),
         "sqlite_rows": total_rows,
     }
-    if opencode_sid:
-        state["opencode_session_id"] = opencode_sid
+    if first_opencode_sid:
+        state["sqlite_first_session_id"] = first_opencode_sid
     if cwd is not None:
         state["cwd"] = cwd
     return state
@@ -508,17 +562,25 @@ def _validate_opencode_jsonl(
         if rtype == "session":
             cand = info.get("id")
             if isinstance(cand, str) and cand.strip():
-                opencode_sid = cand.strip()
+                stripped = cand.strip()
+                if not is_valid_opencode_session_id(stripped):
+                    raise TraceEvidenceError("invalid opencode session id in session header")
+                opencode_sid = stripped
+            elif cand is not None:
+                raise TraceEvidenceError("invalid opencode session id in session header")
             rcwd = info.get("directory") or info.get("cwd")
             if isinstance(rcwd, str) and rcwd.strip():
                 cwd = rcwd
         elif rtype == "message" and opencode_sid is None:
             cand = info.get("sessionID")
             if isinstance(cand, str) and cand.strip():
-                opencode_sid = cand.strip()
+                stripped = cand.strip()
+                if not is_valid_opencode_session_id(stripped):
+                    raise TraceEvidenceError("invalid opencode session id in message")
+                opencode_sid = stripped
     if not opencode_sid and relative_path:
         match = _OPENCODE_SID_RE.search(relative_path)
-        if match:
+        if match and is_valid_opencode_session_id(match.group(1)):
             opencode_sid = match.group(1)
     state: dict[str, object] = {"records_count": len(rows)}
     if opencode_sid:
@@ -758,11 +820,12 @@ def pack_native_checkpoint_v2(
         primary_entry = manifest_files[0]
     resolved_native_sid = (
         native_session_id
+        or (metadata.get("native_session_id") if metadata else None)
+        or (metadata.get("opencode_session_id") if metadata else None)
         or primary_state.get("thread_id")
         or primary_state.get("session_uuid")
         or primary_state.get("opencode_session_id")
-        or (metadata.get("native_session_id") if metadata else None)
-        or (metadata.get("opencode_session_id") if metadata else None)
+        or primary_state.get("sqlite_first_session_id")
         or (metadata.get("session_uuid") if metadata else None)
         or session_id
     )
@@ -770,6 +833,12 @@ def pack_native_checkpoint_v2(
     if metadata:
         for k, v in metadata.items():
             combined_meta.setdefault(str(k), v)
+    if canonical == "pi" and combined_meta.get("session_uuid") is not None:
+        if not is_safe_session_uuid(combined_meta["session_uuid"]):
+            raise TraceEvidenceError("invalid pi session_uuid identity")
+    if canonical == "opencode" and combined_meta.get("opencode_session_id") is not None:
+        if not is_valid_opencode_session_id(combined_meta["opencode_session_id"]):
+            raise TraceEvidenceError("invalid opencode session id in checkpoint metadata")
     if redact_credentials:
         combined_meta["redacted"] = True
 
@@ -869,23 +938,35 @@ def export_native_checkpoint(
     if not sources:
         raise TraceEvidenceError("native checkpoint source is missing or ambiguous")
 
-    packed_files: list[dict[str, object]] = []
-    for idx, source in enumerate(sources):
-        relative = _relative(source.relative_path)
-        raw = _read_source(source, max_bytes)
-        packed_files.append(
-            {
-                "path": relative.as_posix(),
-                "data": raw,
-                "format": getattr(source, "format", "jsonl"),
-                "role": "primary" if idx == 0 else "auxiliary",
-            }
-        )
-    meta_fn = getattr(harness, "checkpoint_metadata", None)
-    extra_meta = dict(meta_fn(session_id)) if callable(meta_fn) else None
+    cleanup_fn = getattr(harness, "cleanup_checkpoint_staging", None)
+    try:
+        packed_files: list[dict[str, object]] = []
+        for idx, source in enumerate(sources):
+            relative = _relative(source.relative_path)
+            raw = _read_source(source, max_bytes)
+            packed_files.append(
+                {
+                    "path": relative.as_posix(),
+                    "data": raw,
+                    "format": getattr(source, "format", "jsonl"),
+                    "role": "primary" if idx == 0 else "auxiliary",
+                }
+            )
+        meta_fn = getattr(harness, "checkpoint_metadata", None)
+        extra_meta = dict(meta_fn(session_id)) if callable(meta_fn) else None
+    finally:
+        if callable(cleanup_fn):
+            try:
+                cleanup_fn()
+            except Exception:
+                pass
     ckpt_format = None
-    if extra_meta and extra_meta.get("format"):
-        ckpt_format = str(extra_meta.pop("format"))
+    native_sid = None
+    if extra_meta:
+        if extra_meta.get("format"):
+            ckpt_format = str(extra_meta.pop("format"))
+        if extra_meta.get("native_session_id"):
+            native_sid = str(extra_meta["native_session_id"])
     return pack_native_checkpoint_v2(
         engine=engine,
         session_id=active_sid,
@@ -893,6 +974,7 @@ def export_native_checkpoint(
         destination=Path(destination),
         max_bytes=max_bytes,
         secrets=secrets,
+        native_session_id=native_sid,
         checkpoint_format=ckpt_format,
         metadata=extra_meta,
         redact_credentials=redact_credentials,
@@ -984,6 +1066,20 @@ def _validate_v2(archive: tarfile.TarFile, members, manifest: dict, path: Path, 
     meta = manifest.get("metadata")
     if not isinstance(meta, dict):
         raise TraceEvidenceError("checkpoint native state metadata differs")
+    if manifest_engine == "pi":
+        suid = meta.get("session_uuid")
+        if suid is not None and not is_safe_session_uuid(suid):
+            raise TraceEvidenceError("invalid pi session_uuid identity")
+        nsid = manifest.get("native_session_id")
+        if nsid is not None and not is_safe_session_uuid(nsid):
+            raise TraceEvidenceError("invalid pi session_uuid identity")
+    elif manifest_engine == "opencode":
+        osid = meta.get("opencode_session_id")
+        if osid is not None and not is_valid_opencode_session_id(osid):
+            raise TraceEvidenceError("invalid opencode session id in checkpoint metadata")
+        nsid = manifest.get("native_session_id")
+        if isinstance(nsid, str) and nsid.startswith("ses_") and not is_valid_opencode_session_id(nsid):
+            raise TraceEvidenceError("invalid opencode session id in checkpoint manifest")
     for key, value in primary_state.items():
         if meta.get(key) != value:
             raise TraceEvidenceError("checkpoint native state metadata differs")
@@ -1005,9 +1101,11 @@ def validate_native_checkpoint(path, *, session_id, max_bytes, secrets=(), engin
         for item in members:
             _relative(item.name)
         entry = archive.getmember("manifest.json")
-        if entry.size > 512 * 1024:
-            raise TraceEvidenceError("checkpoint manifest exceeds limit")
-        manifest = json.load(archive.extractfile(entry))
+        manifest_raw = _safe_read_tar_member(archive, entry, 512 * 1024)
+        try:
+            manifest = json.loads(manifest_raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise TraceEvidenceError("checkpoint manifest is invalid JSON") from None
         if not isinstance(manifest, dict):
             raise TraceEvidenceError("checkpoint identity differs")
         schema = legacy_identifiers.current(manifest.get("schema_version"))
@@ -1022,21 +1120,27 @@ def validate_native_checkpoint(path, *, session_id, max_bytes, secrets=(), engin
         raise TraceEvidenceError("checkpoint identity differs")
 
 
-def _write_restored_file(root: Path, relative: PurePosixPath, raw: bytes, *, overwrite: bool = False) -> Path:
-    """Safely extract ``raw`` under ``root / relative``, refusing any symlink traversal."""
+def _write_restored_file(root: Path, relative: PurePosixPath | str, raw: bytes, *, overwrite: bool = False) -> Path:
+    """Safely extract ``raw`` under ``root / relative``, refusing traversal and symlinks."""
+    rel = _relative(relative.as_posix() if isinstance(relative, PurePosixPath) else str(relative))
     root = Path(root)
     if root.is_symlink():
         raise TraceEvidenceError("checkpoint restore root cannot be a symlink")
     root.mkdir(parents=True, exist_ok=True)
+    root_resolved = root.resolve()
     cursor = root
-    for part in relative.parts[:-1]:
+    for part in rel.parts[:-1]:
         cursor = cursor / part
         if cursor.is_symlink():
             raise TraceEvidenceError("checkpoint install cannot traverse symlinks")
         cursor.mkdir(exist_ok=True)
-    destination = cursor / relative.name
+    if not cursor.resolve().is_relative_to(root_resolved):
+        raise TraceEvidenceError("checkpoint restore path escapes target root")
+    destination = cursor / rel.name
     if destination.is_symlink():
         raise TraceEvidenceError("checkpoint cannot overwrite a symlink")
+    if not destination.parent.resolve().is_relative_to(root_resolved):
+        raise TraceEvidenceError("checkpoint restore path escapes target root")
     if destination.exists() and not overwrite:
         raise TraceEvidenceError("checkpoint cannot overwrite an existing session")
     if overwrite and destination.exists():

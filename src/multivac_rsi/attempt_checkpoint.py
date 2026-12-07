@@ -27,8 +27,11 @@ from multivac_rsi.runner.native_checkpoint import (
     DEFAULT_MAX_BYTES,
     SCHEMA as NATIVE_CKPT_V1,
     _is_valid_epoch_session_id,
+    _safe_read_tar_member,
     _write_checkpoint_tar,
     canonical_engine_name,
+    is_safe_session_uuid,
+    is_valid_opencode_session_id,
     pack_native_checkpoint_v2,
     validate_native_checkpoint,
     zstd_compress,
@@ -1319,13 +1322,33 @@ def _discover_legacy_session_archive(run_dir: Path) -> tuple[Path, str]:
     raise FileNotFoundError(f"no native checkpoint or trace archive found in legacy run: {run_dir}")
 
 
-def _extract_primary_session_from_archive(archive_path: Path, source_kind: str) -> tuple[bytes, str, str, dict[str, Any]]:
-    """Return ``(raw_bytes, member_rel_path, encoding, archive_manifest)``."""
+def _extract_primary_session_from_archive(
+    archive_path: Path,
+    source_kind: str,
+    *,
+    max_bytes: int = DEFAULT_MAX_BYTES,
+) -> tuple[bytes, str, str, dict[str, Any]]:
+    """Return ``(raw_bytes, member_rel_path, encoding, archive_manifest)`` with bounded tar reads."""
     with tarfile.open(archive_path, "r:gz") as tar:
         manifest_member = tar.getmember("manifest.json")
-        manifest = json.load(tar.extractfile(manifest_member))
+        if not manifest_member.isfile():
+            raise ValueError("legacy session archive manifest is not a regular file")
+        manifest_raw = _safe_read_tar_member(tar, manifest_member, 512 * 1024)
+        try:
+            manifest = json.loads(manifest_raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise ValueError("legacy session archive has invalid manifest") from None
         if not isinstance(manifest, dict):
             raise ValueError("legacy session archive has invalid manifest")
+
+        meta = manifest.get("metadata") if isinstance(manifest.get("metadata"), dict) else {}
+        preferred_sid = str(
+            meta.get("opencode_session_id")
+            or manifest.get("native_session_id")
+            or meta.get("session_uuid")
+            or ""
+        ).strip()
+
         if source_kind.startswith("native_checkpoint"):
             rel = str(manifest.get("session_relative_path") or "")
             files = manifest.get("files")
@@ -1340,27 +1363,53 @@ def _extract_primary_session_from_archive(archive_path: Path, source_kind: str) 
                         encoding = str(item["format"])
                         break
                 if encoding not in {"jsonl", "zstd_jsonl"}:
-                    for item in files:
-                        if isinstance(item, dict) and item.get("format") in {"jsonl", "zstd_jsonl"} and item.get("path"):
-                            rel = str(item["path"])
-                            encoding = str(item["format"])
-                            break
+                    jsonl_items = [
+                        item
+                        for item in files
+                        if isinstance(item, dict)
+                        and item.get("format") in {"jsonl", "zstd_jsonl"}
+                        and item.get("path")
+                    ]
+                    chosen_jsonl = None
+                    if preferred_sid:
+                        for item in jsonl_items:
+                            if preferred_sid in str(item.get("path") or ""):
+                                chosen_jsonl = item
+                                break
+                    if chosen_jsonl is None and jsonl_items:
+                        chosen_jsonl = jsonl_items[0]
+                    if chosen_jsonl is not None:
+                        rel = str(chosen_jsonl["path"])
+                        encoding = str(chosen_jsonl["format"])
             _relative(rel)
-            raw = tar.extractfile(rel).read()
+            member = tar.getmember(rel)
+            if not member.isfile():
+                raise ValueError("legacy checkpoint member is not a regular file")
+            raw = _safe_read_tar_member(tar, member, max_bytes)
             return raw, rel, encoding, manifest
+
         files = manifest.get("files")
         if not isinstance(files, list) or not files:
             raise ValueError("legacy trace archive has no files")
+        jsonl_candidates = [item for item in files if isinstance(item, dict) and item.get("kind") == "native_jsonl"]
+        if not jsonl_candidates:
+            jsonl_candidates = [item for item in files if isinstance(item, dict) and item.get("path")]
+        if not jsonl_candidates:
+            raise ValueError("legacy trace archive has no readable files")
         chosen = None
-        for item in files:
-            if isinstance(item, dict) and item.get("kind") == "native_jsonl":
-                chosen = item
-                break
+        if preferred_sid:
+            for item in jsonl_candidates:
+                if preferred_sid in str(item.get("path") or ""):
+                    chosen = item
+                    break
         if chosen is None:
-            chosen = files[0]
+            chosen = jsonl_candidates[0]
         rel = str(chosen["path"])
         _relative(rel)
-        raw = tar.extractfile(rel).read()
+        member = tar.getmember(rel)
+        if not member.isfile():
+            raise ValueError("legacy trace member is not a regular file")
+        raw = _safe_read_tar_member(tar, member, max_bytes)
         return raw, rel, "jsonl", manifest
 
 
@@ -1660,7 +1709,9 @@ def _pack_pi_synthesized(
     secrets,
     allow_auto_redact: bool,
 ) -> tuple[str, bool]:
-    session_uuid = str(session_meta.get("session_uuid") or session_meta.get("native_session_id") or session_id)
+    session_uuid = str(session_meta.get("session_uuid") or session_meta.get("native_session_id") or session_id).strip()
+    if not is_safe_session_uuid(session_uuid):
+        raise ValueError(f"invalid pi session_uuid: {session_uuid!r}")
     src_name = PurePosixPath(source_rel).name if source_rel else ""
     rel_path = src_name if (src_name.endswith(".jsonl") and session_uuid in src_name) else f"{session_uuid}.jsonl"
     return _pack_v2_synthesized(
@@ -1690,7 +1741,12 @@ def _pack_opencode_synthesized(
     secrets,
     allow_auto_redact: bool,
 ) -> tuple[str, bool]:
-    opencode_sid = str(session_meta.get("opencode_session_id") or session_meta.get("native_session_id") or session_id)
+    opencode_sid = str(session_meta.get("opencode_session_id") or session_meta.get("native_session_id") or session_id).strip()
+    if opencode_sid.startswith("ses_"):
+        if not is_valid_opencode_session_id(opencode_sid):
+            raise ValueError(f"invalid opencode session id: {opencode_sid!r}")
+    elif not is_safe_session_uuid(opencode_sid):
+        raise ValueError(f"invalid opencode session id: {opencode_sid!r}")
     safe_name = re.sub(r"[^A-Za-z0-9_-]", "_", opencode_sid) or "session"
     rel_path = f"opencode_trace/{safe_name}.jsonl"
     return _pack_v2_synthesized(
@@ -1833,7 +1889,7 @@ def synthesize_attempt_checkpoint_from_legacy(
 
     source_archive, source_kind = _discover_legacy_session_archive(run_root)
     raw_session, source_rel, source_encoding, archive_manifest = _extract_primary_session_from_archive(
-        source_archive, source_kind
+        source_archive, source_kind, max_bytes=max_bytes
     )
     if source_encoding not in {"jsonl", "zstd_jsonl"}:
         for fallback_rel, fallback_kind in (
@@ -1844,7 +1900,7 @@ def synthesize_attempt_checkpoint_from_legacy(
             if fb_path.is_file() and not fb_path.is_symlink():
                 source_archive, source_kind = fb_path, fallback_kind
                 raw_session, source_rel, source_encoding, archive_manifest = _extract_primary_session_from_archive(
-                    source_archive, source_kind
+                    source_archive, source_kind, max_bytes=max_bytes
                 )
                 break
 

@@ -925,31 +925,40 @@ class TestB90PiAndOpenCodeResume(unittest.TestCase):
             self.assertEqual(packed["verified"]["format"], "opencode_export_jsonl")
             self.assertEqual(packed["verified"]["native_session_id"], oc_sid)
 
-            # Restore when opencode binary is NOT available: writes clean metadata & export JSON without crashing
+            # Restore when opencode binary is NOT available: writes clean metadata & export JSON without crashing,
+            # and MUST NOT pin a phantom ses_... ID (and removes any stale pin file).
             ws_no_cli = root / "ws_no_cli"
-            ws_no_cli.mkdir()
+            (ws_no_cli / ".rsi").mkdir(parents=True)
+            stale_pin = ws_no_cli / ".rsi" / "opencode_session_pin.json"
+            stale_pin.write_text(json.dumps({"opencode_session_id": "ses_stale"}) + "\n", encoding="utf-8")
             h_no_cli = OpenCodeHarness()
             with mock.patch("shutil.which", return_value=None):
                 res1 = restore_native_checkpoint(arch, harness=h_no_cli, workdir=ws_no_cli, session_id="oc-legacy-1")
             self.assertTrue(res1["ok"])
             self.assertEqual(res1["restore_mode"], "exported_jsonl")
             self.assertFalse(res1["imported_via_cli"])
+            self.assertFalse(res1["pinned"])
             self.assertEqual(res1["opencode_session_id"], oc_sid)
-            self.assertEqual(h_no_cli._opencode_session, oc_sid)
-            self.assertTrue((ws_no_cli / ".rsi" / "opencode_restore_meta.json").is_file())
+            self.assertIsNone(h_no_cli._opencode_session)
+            self.assertFalse(stale_pin.exists())
+            self.assertFalse(res1["binding"]["pinned"])
+            self.assertIsNone(res1["binding"]["opencode_session_id"])
+            rmeta = json.loads((ws_no_cli / ".rsi" / "opencode_restore_meta.json").read_text(encoding="utf-8"))
+            self.assertFalse(rmeta["pinned"])
             self.assertTrue((ws_no_cli / ".rsi" / "opencode-trace" / f"{oc_sid}.export.json").is_file())
             export_doc = json.loads((ws_no_cli / ".rsi" / "opencode-trace" / f"{oc_sid}.export.json").read_text(encoding="utf-8"))
             self.assertEqual(export_doc["info"]["id"], oc_sid)
             self.assertGreaterEqual(len(export_doc["messages"]), 2)
 
             # Restore when opencode binary IS available: invokes ``opencode import <export.json>``
+            # with isolated XDG_DATA_HOME / XDG_CONFIG_HOME / XDG_STATE_HOME and pins ses_... on success.
             ws_cli = root / "ws_cli"
             ws_cli.mkdir()
             h_cli = OpenCodeHarness()
-            import_calls: list[list[str]] = []
+            import_calls: list[tuple[list[str], dict]] = []
 
             def fake_run(cmd, **kwargs):
-                import_calls.append(list(cmd))
+                import_calls.append((list(cmd), dict(kwargs.get("env") or {})))
                 return subprocess.CompletedProcess(cmd, 0)
 
             with (
@@ -959,8 +968,15 @@ class TestB90PiAndOpenCodeResume(unittest.TestCase):
                 res2 = restore_native_checkpoint(arch, harness=h_cli, workdir=ws_cli, session_id="oc-legacy-1")
             self.assertTrue(res2["ok"])
             self.assertTrue(res2["imported_via_cli"])
+            self.assertTrue(res2["pinned"])
+            self.assertEqual(h_cli._opencode_session, oc_sid)
+            self.assertTrue((ws_cli / ".rsi" / "opencode_session_pin.json").is_file())
             self.assertEqual(len(import_calls), 1)
-            self.assertEqual(import_calls[0][:2], ["/fake/bin/opencode", "import"])
+            self.assertEqual(import_calls[0][0][:2], ["/fake/bin/opencode", "import"])
+            imp_env = import_calls[0][1]
+            self.assertEqual(imp_env["XDG_DATA_HOME"], str(ws_cli / ".xdg" / "data"))
+            self.assertEqual(imp_env["XDG_CONFIG_HOME"], str(ws_cli / ".xdg" / "config"))
+            self.assertEqual(imp_env["XDG_STATE_HOME"], str(ws_cli / ".xdg" / "state"))
 
     # ------------------------------------------------------------------
     # End-to-End create_forked_run + prepare_in_place_resume (ZERO engine branches in run_fork.py!)
@@ -1242,6 +1258,245 @@ class TestB90PiAndOpenCodeResume(unittest.TestCase):
             self.assertEqual(rc_oc, 0)
             self.assertEqual(seen_oc["opencode_sid"], oc_sid)
             self.assertTrue((ws_oc / ".xdg" / "data" / "opencode" / "opencode.db").is_file())
+
+    # ------------------------------------------------------------------
+    # Dual Pre-Review Hardening Regression Tests
+    # ------------------------------------------------------------------
+    def test_security_rejects_traversal_absolute_and_flag_session_ids(self):
+        from multivac_rsi.runner.native_checkpoint import _write_restored_file
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            # 1. _write_restored_file itself refuses traversal & absolute paths
+            dst_root = root / "safe_root"
+            dst_root.mkdir()
+            for bad_rel in ("../escape.jsonl", "../../etc/passwd", "/tmp/pwned.jsonl", "sub/../../escape"):
+                with self.assertRaises(TraceEvidenceError, msg=bad_rel):
+                    _write_restored_file(dst_root, bad_rel, b"nope")
+            self.assertFalse((root / "escape.jsonl").exists())
+
+            # 2. Pi session_uuid traversal, absolute path, and CLI flag injection refused at pack & validate/restore
+            for bad_id in ("../../../escape", "/tmp/pwned", "--flag", "bad/slash", "a..b"):
+                bad_rows = _pi_rows(session_uuid=bad_id, include_att2=False)
+                raw = _jsonl_bytes(bad_rows)
+                with self.assertRaises(TraceEvidenceError, msg=f"pack pi {bad_id}"):
+                    pack_native_checkpoint_v2(
+                        engine="pi",
+                        session_id="pi-bad",
+                        files=[{"path": "sess.jsonl", "data": raw, "format": "jsonl", "role": "primary"}],
+                        destination=root / "bad_pi.tar.gz",
+                    )
+                with self.assertRaises(ValueError, msg=f"synth pi {bad_id}"):
+                    pack_synthesized_session_archive(
+                        engine="pi",
+                        session_id="pi-bad",
+                        raw_session=raw,
+                        destination=root / "bad_pi_synth.tar.gz",
+                        session_meta={"session_uuid": bad_id, "native_session_id": bad_id},
+                    )
+
+            # Crafted archive bypassing pack_native_checkpoint_v2 with tampered manifest metadata
+            clean_raw = _jsonl_bytes(_pi_rows(include_att2=False))
+            crafted_tar = root / "crafted_pi.tar.gz"
+            crafted_mf = {
+                "schema_version": SCHEMA_V2,
+                "engine": "pi",
+                "session_id": "pi-bad",
+                "native_session_id": "../../../escape",
+                "format": "pi_session_jsonl",
+                "files": [
+                    {
+                        "path": "sess.jsonl",
+                        "bytes": len(clean_raw),
+                        "sha256": hashlib.sha256(clean_raw).hexdigest(),
+                        "format": "jsonl",
+                        "role": "primary",
+                    }
+                ],
+                "session_relative_path": "sess.jsonl",
+                "session_sha256": hashlib.sha256(clean_raw).hexdigest(),
+                "bytes": len(clean_raw),
+                "total_bytes": len(clean_raw),
+                "metadata": {"records_count": 5, "session_uuid": "../../../escape", "cwd": "/workspace"},
+            }
+            with tarfile.open(crafted_tar, "w:gz") as tf:
+                for n, b in (("manifest.json", json.dumps(crafted_mf).encode()), ("sess.jsonl", clean_raw)):
+                    ti = tarfile.TarInfo(n)
+                    ti.size = len(b)
+                    tf.addfile(ti, io.BytesIO(b))
+            ws_target = root / "ws_pi_target"
+            ws_target.mkdir()
+            with self.assertRaises(TraceEvidenceError):
+                restore_native_checkpoint(crafted_tar, harness="pi", workdir=ws_target, session_id="pi-bad")
+            self.assertFalse((root / "escape.jsonl").exists())
+
+            # Poisoned Pi pin file is ignored (never injected as CLI flag)
+            pin_ws = root / "ws_pin_poison"
+            pi_sess_dir = pin_ws / ".rsi" / "pi-sessions"
+            pi_sess_dir.mkdir(parents=True)
+            (pi_sess_dir / "multivac_session_pin.json").write_text(
+                json.dumps({"session_id": "pi-s", "session_uuid": "--evil-flag"}), encoding="utf-8"
+            )
+            h_pi = PiHarness()
+            h_pi.start(workdir=pin_ws, config={"harness": "pi"})
+            self.assertIsNone(h_pi._read_session_pin("pi-s"))
+            self.assertNotEqual(h_pi._session_uuid("pi-s"), "--evil-flag")
+
+            # 3. OpenCode invalid ses_... IDs refused in JSONL, meta JSON, and SQLite DB
+            for bad_oc in ("ses_../../evil", "ses_/tmp/pwn", "ses_bad space", "--flag"):
+                bad_oc_rows = _opencode_rows(opencode_sid=bad_oc, include_att2=False)
+                with self.assertRaises(TraceEvidenceError, msg=f"oc jsonl {bad_oc}"):
+                    pack_native_checkpoint_v2(
+                        engine="opencode",
+                        session_id="oc-bad",
+                        files=[{"path": "opencode_trace/s.jsonl", "data": _jsonl_bytes(bad_oc_rows), "format": "jsonl", "role": "primary"}],
+                        destination=root / "bad_oc.tar.gz",
+                    )
+
+    def test_sqlite_hardening_freelist_deleted_secret_ddl_virtual_table_delete_mode_and_uri_chars(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            # 1. Secret deleted before backup() (remains in unvacuumed freelist page!) -> caught
+            ws_del = root / "ws_deleted_secret"
+            ws_del.mkdir()
+            db_del = ws_del / ".xdg" / "data" / "opencode" / "opencode.db"
+            db_del.parent.mkdir(parents=True)
+            conn = sqlite3.connect(str(db_del))
+            conn.execute("PRAGMA secure_delete = OFF")
+            conn.execute("CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT)")
+            conn.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)")
+            conn.execute("INSERT INTO session VALUES ('ses_01freelist', '/workspace')")
+            conn.execute(
+                "INSERT INTO notes VALUES (1, ?)",
+                ("padding " * 20 + "sk-freelistdeletedsecret1234567890",),
+            )
+            conn.commit()
+            conn.execute("DELETE FROM notes WHERE id = 1")
+            conn.commit()
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM notes").fetchone()[0], 0)
+            conn.close()
+            self.assertIn(b"sk-freelistdeletedsecret1234567890", db_del.read_bytes())
+            h_del = OpenCodeHarness()
+            h_del.start(workdir=ws_del, config={"harness": "opencode"})
+            with self.assertRaises(NativeCheckpointCredentialError):
+                export_native_checkpoint(h_del, session_id="oc-del", destination=root / "del.tar.gz", max_bytes=2 * 1024 * 1024)
+            # Also confirm staging dir cleaned up even when export raises!
+            self.assertFalse((ws_del / ".rsi" / "opencode-checkpoint-staging").exists())
+
+            # 2. Secret inside sqlite_master DDL (e.g. VIEW / DEFAULT) -> caught
+            ws_ddl = root / "ws_ddl_secret"
+            ws_ddl.mkdir()
+            db_ddl = ws_ddl / ".xdg" / "data" / "opencode" / "opencode.db"
+            db_ddl.parent.mkdir(parents=True)
+            conn = sqlite3.connect(str(db_ddl))
+            conn.execute("CREATE TABLE session (id TEXT PRIMARY KEY, token TEXT DEFAULT 'Bearer secretDDLtoken1234567890')")
+            conn.commit()
+            conn.close()
+            h_ddl = OpenCodeHarness()
+            h_ddl.start(workdir=ws_ddl, config={"harness": "opencode"})
+            with self.assertRaises(NativeCheckpointCredentialError):
+                export_native_checkpoint(h_ddl, session_id="oc-ddl", destination=root / "ddl.tar.gz", max_bytes=2 * 1024 * 1024)
+
+            # 3. CREATE VIRTUAL TABLE rejected in untrusted checkpoint DBs
+            ws_vt = root / "ws_vtable"
+            ws_vt.mkdir()
+            db_vt = ws_vt / ".xdg" / "data" / "opencode" / "opencode.db"
+            db_vt.parent.mkdir(parents=True)
+            conn = sqlite3.connect(str(db_vt))
+            conn.execute("CREATE VIRTUAL TABLE vt USING fts5(content)")
+            conn.commit()
+            conn.close()
+            h_vt = OpenCodeHarness()
+            h_vt.start(workdir=ws_vt, config={"harness": "opencode"})
+            with self.assertRaises(TraceEvidenceError):
+                export_native_checkpoint(h_vt, session_id="oc-vt", destination=root / "vt.tar.gz", max_bytes=2 * 1024 * 1024)
+
+            # 4. WAL-mode source backs up to self-contained DELETE-mode DB, cleans staging, and handles URI chars (?, #, %)
+            ws_uri = root / "ws with #hash ?q %20"
+            ws_uri.mkdir()
+            db_uri = ws_uri / ".xdg" / "data" / "opencode" / "opencode.db"
+            wal_conn = _create_opencode_sqlite_db(db_uri, opencode_sid="ses_01urimode", directory=str(ws_uri), wal_mode=True)
+            try:
+                h_uri = OpenCodeHarness()
+                h_uri.start(workdir=ws_uri, config={"harness": "opencode"})
+                h_uri._opencode_session = "ses_01urimode"
+                arch_uri = root / "uri.tar.gz"
+                receipt = export_native_checkpoint(h_uri, session_id="oc-uri", destination=arch_uri, max_bytes=2 * 1024 * 1024)
+            finally:
+                wal_conn.close()
+            self.assertTrue(receipt["ok"])
+            self.assertFalse((ws_uri / ".rsi" / "opencode-checkpoint-staging").exists())
+
+            ws_out = root / "ws_uri_out"
+            ws_out.mkdir()
+            restore_native_checkpoint(arch_uri, harness="opencode", workdir=ws_out, session_id="oc-uri")
+            restored_db = ws_out / ".xdg" / "data" / "opencode" / "opencode.db"
+            conn_chk = sqlite3.connect(str(restored_db))
+            try:
+                jmode = conn_chk.execute("PRAGMA journal_mode").fetchone()[0]
+                self.assertEqual(str(jmode).lower(), "delete")
+            finally:
+                conn_chk.close()
+
+    def test_opencode_multi_session_preserves_active_session_id_and_active_trace(self):
+        from multivac_rsi.attempt_checkpoint import _extract_primary_session_from_archive
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ws1 = root / "ws_multi"
+            ws1.mkdir()
+            db_path = ws1 / ".xdg" / "data" / "opencode" / "opencode.db"
+            _create_opencode_sqlite_db(
+                db_path,
+                opencode_sid="ses_01aaa_old",
+                directory=str(ws1),
+                messages=[("m_old", "assistant", "old session msg")],
+            )
+            conn = sqlite3.connect(str(db_path))
+            conn.execute(
+                "INSERT INTO session (id, directory, title, created) VALUES (?, ?, ?, ?)",
+                ("ses_01zzz_new", str(ws1), "Fresh Epoch Session", 1700000100),
+            )
+            conn.execute(
+                "INSERT INTO message (id, session_id, role, content) VALUES (?, ?, ?, ?)",
+                ("m_new", "ses_01zzz_new", "assistant", "new session msg"),
+            )
+            conn.commit()
+            conn.close()
+
+            tdir = ws1 / ".rsi" / "opencode-trace"
+            tdir.mkdir(parents=True)
+            (tdir / "ses_01aaa_old.jsonl").write_bytes(_jsonl_bytes(_opencode_rows("ses_01aaa_old", include_att2=False)))
+            (tdir / "ses_01zzz_new.jsonl").write_bytes(_jsonl_bytes(_opencode_rows("ses_01zzz_new", include_att2=True)))
+
+            h1 = OpenCodeHarness()
+            h1.start(workdir=ws1, config={"harness": "opencode"})
+            h1._opencode_session = "ses_01zzz_new"
+
+            arch = root / "multi_oc.tar.gz"
+            receipt = export_native_checkpoint(h1, session_id="oc-multi", destination=arch, max_bytes=4 * 1024 * 1024)
+            # Active ses_01zzz_new MUST win over oldest SQLite row ses_01aaa_old!
+            self.assertEqual(receipt["native_session_id"], "ses_01zzz_new")
+            self.assertEqual(receipt["metadata"]["opencode_session_id"], "ses_01zzz_new")
+            trace_paths = [f["path"] for f in receipt["files"] if f["path"].startswith("opencode_trace/")]
+            self.assertEqual(trace_paths[0], "opencode_trace/ses_01zzz_new.jsonl")
+
+            # _extract_primary_session_from_archive picks active trace, not alphabetically first!
+            raw_extracted, rel_extracted, enc_extracted, _mf = _extract_primary_session_from_archive(arch, "native_checkpoint")
+            self.assertEqual(rel_extracted, "opencode_trace/ses_01zzz_new.jsonl")
+            self.assertEqual(enc_extracted, "jsonl")
+            self.assertIn("ses_01zzz_new", raw_extracted.decode("utf-8"))
+
+            # Restore pins active ses_01zzz_new!
+            ws2 = root / "ws_multi_restored"
+            ws2.mkdir()
+            h2 = OpenCodeHarness()
+            res = restore_native_checkpoint(arch, harness=h2, workdir=ws2, session_id="oc-multi")
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["pinned"])
+            self.assertEqual(res["opencode_session_id"], "ses_01zzz_new")
+            self.assertEqual(h2._opencode_session, "ses_01zzz_new")
 
 
 if __name__ == "__main__":
