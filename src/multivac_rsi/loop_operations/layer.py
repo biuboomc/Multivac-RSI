@@ -1352,9 +1352,14 @@ class LayerCoordinator:
                         and int(boundary.get("seq") or 0) > self.handled_seq):
                     self._current_boundary_seq = int(boundary.get("seq") or 0) or None
                     self._idle_boundary(boundary)
-                elif boundary.get("state") == "held" and int(boundary.get("round") or 0) > self.handled_round:
-                    self._current_boundary_seq = int(boundary.get("seq") or 0) or None
-                    self._boundary(int(boundary["round"]))
+                elif boundary.get("state") == "held":
+                    b_round = int(boundary.get("round") or 0)
+                    if b_round > self.handled_round:
+                        self._current_boundary_seq = int(boundary.get("seq") or 0) or None
+                        self._boundary(b_round)
+                    elif b_round > 0 and b_round <= self.handled_round:
+                        self._claim_driver(b_round)
+                        self.release_lower(b_round)
             except LayerDriverSyncError as error:
                 self._fail_closed(error)
                 return
@@ -1458,7 +1463,7 @@ class LayerCoordinator:
             self.lower_resumed = True
             self._claimed = False
             if self.link is not None and callable(getattr(self.link, "reattach", None)):
-                self.link.reattach(reset_driver=True)
+                self.link.reattach(reset_driver=True, released_round=self.handled_round, sync_rounds=True)
             self.host.trajectory_journal().append(
                 "layer_lower_resumed",
                 index=self.index,

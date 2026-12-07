@@ -1858,5 +1858,32 @@ class TestBatch90cForkAuthorityRefresh(unittest.TestCase):
         self.assertEqual(end_row["time"], 1796519600601)
         self.assertEqual(end_row["data"], {"turn": 2, "reason": {"kind": "completed"}})
 
+
+    def test_layer_link_reattach_sync_rounds_prevents_stale_round_rehold_on_resume(self):
+        from multivac_rsi.layer_link import AgentProfile, LayerLink
+
+        class _Journal:
+            def append(self, *args, **kwargs):
+                pass
+
+        class _Host:
+            def __init__(self, run_dir):
+                self.run_dir = run_dir
+                self._j = _Journal()
+
+            def trajectory_journal(self):
+                return self._j
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "l0"
+            run_dir.mkdir()
+            host = _Host(run_dir)
+            link = LayerLink(host, AgentProfile(host, "codex", None), index=0)
+            link.rounds_source = lambda: [{"round": 1}, {"round": 2}, {"round": 3}]
+            self.assertEqual(link.released_round, 0)
+            link.reattach(reset_driver=True, sync_rounds=True)
+            self.assertEqual(link.released_round, 3)
+            self.assertIsNone(link.boundary)
+
 if __name__ == "__main__":
     unittest.main()

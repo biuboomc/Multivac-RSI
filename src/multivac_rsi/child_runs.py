@@ -786,7 +786,7 @@ class ChildControlServer:
         self._stop = threading.Event()
         link = getattr(self.host, "layer_link", None)
         if link is not None and callable(getattr(link, "reattach", None)):
-            link.reattach(reset_driver=True)
+            link.reattach(reset_driver=True, sync_rounds=True)
         return self.start()
 
     def _watch_parent(self) -> None:

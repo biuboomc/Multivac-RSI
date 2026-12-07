@@ -3417,6 +3417,8 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                     # The base task run: its rounds are the stack's boundaries.
                     host.layer_link.index = 0
                     host.bind_layer_action(BaseLayerAction(host.layer_link, host, clock_s=IDLE_CLOCK_S))
+                if is_resuming:
+                    host.layer_link.reattach(reset_driver=True, sync_rounds=True)
             child_control = ChildControlServer(host, thaw_json(link),
                                                workdir=config.worker.get("workdir", "/workspace")).start()
         _require_directory(heartbeat, "the startup record was written")
