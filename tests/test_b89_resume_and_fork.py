@@ -1438,5 +1438,36 @@ class TestBatch90cForkAuthorityRefresh(unittest.TestCase):
             self.assertEqual(ov_rebound["agent"]["driver_transport"]["advertise_host"], "192.0.2.77")
 
 
+
+    def test_restore_agent_allows_run_fork_resume_without_plugin_supports_resume(self) -> None:
+        from types import SimpleNamespace
+        from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
+
+        with tempfile.TemporaryDirectory() as td:
+            run_dir = Path(td)
+            stage_rsi = run_dir / "agent_stage" / ".rsi"
+            stage_rsi.mkdir(parents=True)
+            for name in ("opening_brief.md", "run_intent.json", "inventory.json", "submission_workspace.json"):
+                (stage_rsi / name).write_text("{}", encoding="utf-8")
+            (run_dir / "control" / "task").mkdir(parents=True)
+
+            setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)
+            setup.plugin = SimpleNamespace(supports_resume=False)
+            setup.context = SimpleNamespace()
+            setup.actions_config = None
+
+            host = SimpleNamespace(resumed=True, run_dir=run_dir)
+            pkg = SimpleNamespace()
+
+            # Legacy weights-resume default remains strict.
+            with self.assertRaises(ValueError):
+                setup.restore_agent(host, pkg)
+
+            # Explicit --resume-run / --fork-from path succeeds and returns retained stage.
+            stage = setup.restore_agent(host, pkg, require_plugin_resume=False)
+            self.assertEqual(stage, run_dir / "agent_stage")
+            self.assertTrue(setup.context.resume)
+
+
 if __name__ == "__main__":
     unittest.main()

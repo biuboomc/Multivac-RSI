@@ -1658,11 +1658,11 @@ class ConfiguredTaskSetup:
                 "channels": {c["id"]: c["count"] for c in index["channels"]},
                 "sealed_files_checked": len(sealed)}, True
 
-    def restore_agent(self, host, package):
+    def restore_agent(self, host, package, *, require_plugin_resume: bool = True):
         """Reuse the retained stage and private protocol; never re-stage assets."""
         if not host.resumed:
             raise ValueError("configured task restore requires a resumed Host")
-        if getattr(self.plugin, "supports_resume", False) is not True:
+        if require_plugin_resume and getattr(self.plugin, "supports_resume", False) is not True:
             raise ValueError("selected task evaluation plugin does not support restoration")
         self.context.host, self.context.package = host, package
         self.context.private_dir = host.run_dir / "control/task"

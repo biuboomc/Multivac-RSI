@@ -3445,7 +3445,10 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                 (host.run_dir / "agent_stage/.rsi/opening_brief.md").is_file()
                 or (host.run_dir / "workspace/.rsi/opening_brief.md").is_file()
             ):
-                stage = Path(restore_agent(host, package))
+                if "require_plugin_resume" in inspect.signature(restore_agent).parameters:
+                    stage = Path(restore_agent(host, package, require_plugin_resume=False))
+                else:
+                    stage = Path(restore_agent(host, package))
             else:
                 stage = Path(setup.prepare_agent(host, package))
             episode = None
