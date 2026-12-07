@@ -35,6 +35,7 @@ from multivac_rsi.runner.native_checkpoint import (
     pack_native_checkpoint_v2,
     validate_native_checkpoint,
     zstd_compress,
+    zstd_compress_dsh_session,
 )
 from multivac_rsi.runner.trace_evidence import _decode, _relative
 
@@ -1265,7 +1266,7 @@ def truncate_session_after_attempt(
     kept, engine_meta = handler(rows, after_attempt)
 
     encoded_jsonl = ("\n".join(json.dumps(row, ensure_ascii=False) for row in kept) + "\n").encode("utf-8")
-    out_bytes = zstd_compress(encoded_jsonl) if encoding == "zstd_jsonl" else encoded_jsonl
+    out_bytes = zstd_compress_dsh_session(encoded_jsonl) if encoding == "zstd_jsonl" else encoded_jsonl
     metadata = {
         "harness": engine,
         "after_attempt": after_attempt,
@@ -1499,7 +1500,7 @@ def _pack_dsh_synthesized(
     secrets,
     allow_auto_redact: bool,
 ) -> tuple[str, bool]:
-    zstd_payload = raw_session if source_encoding == "zstd_jsonl" else zstd_compress(raw_session)
+    zstd_payload = raw_session if source_encoding == "zstd_jsonl" else zstd_compress_dsh_session(raw_session)
     header_sid = str(session_meta.get("native_session_id") or session_id)
     effective_sid = header_sid
     rel_path = (
@@ -1573,6 +1574,37 @@ def _pack_v2_synthesized(
     return session_id, redacted
 
 
+_CODEX_CANONICAL_ROLLOUT_RE = re.compile(
+    r"^rollout-(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})-.+\.jsonl$"
+)
+_ISO_TS_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})")
+
+
+def _canonical_codex_rollout_rel_path(source_rel: str, thread_id: str, raw_session: bytes) -> str:
+    """Return a Codex-canonical ``sessions/YYYY/MM/DD/rollout-YYYY-MM-DDTHH-MM-SS-<id>.jsonl`` path."""
+    basename = PurePosixPath(source_rel).name if source_rel else ""
+    m = _CODEX_CANONICAL_ROLLOUT_RE.match(basename)
+    if source_rel.startswith("sessions/") and m:
+        return source_rel
+    if m:
+        return f"sessions/{m.group(1)}/{m.group(2)}/{m.group(3)}/{basename}"
+    y, mo, d, hh, mm, ss = "2026", "01", "01", "00", "00", "00"
+    first_line = raw_session.split(b"\n", 1)[0].strip()
+    if first_line:
+        try:
+            obj = json.loads(first_line)
+            ts = obj.get("timestamp") if isinstance(obj, dict) else None
+            if not ts and isinstance(obj, dict) and isinstance(obj.get("payload"), dict):
+                ts = obj["payload"].get("timestamp")
+            if isinstance(ts, str):
+                tm = _ISO_TS_RE.match(ts)
+                if tm:
+                    y, mo, d, hh, mm, ss = tm.groups()
+        except ValueError:
+            pass
+    return f"sessions/{y}/{mo}/{d}/rollout-{y}-{mo}-{d}T{hh}-{mm}-{ss}-{thread_id}.jsonl"
+
+
 def _pack_codex_synthesized(
     *,
     session_id: str,
@@ -1587,11 +1619,7 @@ def _pack_codex_synthesized(
     allow_auto_redact: bool,
 ) -> tuple[str, bool]:
     thread_id = str(session_meta.get("thread_id") or session_meta.get("native_session_id") or session_id)
-    rel_path = (
-        source_rel
-        if source_rel.startswith("sessions/") and source_rel.endswith(".jsonl")
-        else f"sessions/synthesized/rollout-synthesized-{thread_id}.jsonl"
-    )
+    rel_path = _canonical_codex_rollout_rel_path(source_rel, thread_id, raw_session)
     return _pack_v2_synthesized(
         engine="codex",
         session_id=session_id,

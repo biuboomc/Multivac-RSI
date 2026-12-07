@@ -141,6 +141,14 @@ def zstd_compress(data: bytes, level: int = 3) -> bytes:
     return buf.raw[:written]
 
 
+def zstd_compress_dsh_session(data: bytes, level: int = 3) -> bytes:
+    """Compress a DSH v3 JSONL session with Frame 0 = single header line, Frame 1 = body."""
+    nl = data.find(b"\n")
+    if nl == -1 or nl == len(data) - 1:
+        return zstd_compress(data, level=level)
+    return zstd_compress(data[: nl + 1], level=level) + zstd_compress(data[nl + 1 :], level=level)
+
+
 def _safe_read_tar_member(archive: tarfile.TarFile, member: tarfile.TarInfo, limit_bytes: int) -> bytes:
     """Extract a single tar member enforcing a strict decompressed byte bound."""
     if limit_bytes < 0 or member.size > limit_bytes:
@@ -713,7 +721,7 @@ def _redact_jsonl_payload(raw: bytes, *, file_format: str, max_bytes: int, secre
     redacted_rows = [_redact(row, secrets) for row in rows]
     encoded = ("\n".join(json.dumps(row, ensure_ascii=False) for row in redacted_rows) + "\n").encode("utf-8")
     if file_format == "zstd_jsonl":
-        return zstd_compress(encoded)
+        return zstd_compress_dsh_session(encoded)
     return encoded
 
 

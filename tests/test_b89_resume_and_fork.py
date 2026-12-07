@@ -1804,5 +1804,40 @@ class TestBatch90cForkAuthorityRefresh(unittest.TestCase):
             self.assertEqual(ov["counts"]["running"], 1)
             self.assertEqual([c.get("run") or c.get("name") for c in ov["running"]], ["remote-live"])
 
+
+    def test_zstd_compress_dsh_session_puts_single_header_line_in_first_frame(self):
+        import ctypes
+        from multivac_rsi.runner.native_checkpoint import zstd_compress_dsh_session
+        from multivac_rsi.runner.trace_evidence import _decode, _zstd_library
+
+        header = '{"type":"session","version":3,"id":"s1","createdAt":1,"cwd":"/workspace"}\n'
+        body = '{"type":"user","seq":1,"text":"hi"}\n{"type":"assistant","seq":2,"text":"ok"}\n'
+        raw = (header + body).encode("utf-8")
+        compressed = zstd_compress_dsh_session(raw)
+        lib = _zstd_library()
+        lib.ZSTD_findFrameCompressedSize.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+        lib.ZSTD_findFrameCompressedSize.restype = ctypes.c_size_t
+        f0 = int(lib.ZSTD_findFrameCompressedSize(compressed, len(compressed)))
+        self.assertGreater(f0, 0)
+        self.assertLess(f0, len(compressed))
+        self.assertEqual(_decode(compressed[:f0], "zstd_jsonl", 4096), header.encode("utf-8"))
+        self.assertEqual(_decode(compressed, "zstd_jsonl", 4096), raw)
+
+    def test_canonical_codex_rollout_rel_path_preserves_or_derives_canonical_name(self):
+        from multivac_rsi.attempt_checkpoint import _canonical_codex_rollout_rel_path
+
+        tid = "01a247be-2cbe-7f52-b2f8-f02c5034fe22"
+        self.assertEqual(
+            _canonical_codex_rollout_rel_path(
+                f"native/rollout-2026-12-05T19-46-15-{tid}.jsonl", tid, b""
+            ),
+            f"sessions/2026/12/05/rollout-2026-12-05T19-46-15-{tid}.jsonl",
+        )
+        raw = json.dumps({"timestamp": "2026-12-06T08:15:30.123Z", "type": "session_meta"}).encode() + b"\n"
+        self.assertEqual(
+            _canonical_codex_rollout_rel_path("native/custom.jsonl", tid, raw),
+            f"sessions/2026/12/06/rollout-2026-12-06T08-15-30-{tid}.jsonl",
+        )
+
 if __name__ == "__main__":
     unittest.main()
