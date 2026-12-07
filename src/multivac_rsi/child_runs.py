@@ -442,8 +442,9 @@ def fork_layer_chain(
         if src_cfg is not None:
             rewritten_cfg = _rewrite_path_strings(src_cfg, replacements)
             try:
-                from multivac_rsi.run_fork import rebind_control_host
+                from multivac_rsi.run_fork import rebind_control_host, rebind_runtime_source_root
                 rewritten_cfg = rebind_control_host(rewritten_cfg)
+                rewritten_cfg = rebind_runtime_source_root(rewritten_cfg)
             except ImportError:
                 pass
             rewritten_cfg["run_dir"] = str(dst_layer)
@@ -539,9 +540,14 @@ def fork_layer_chain(
             else:
                 rewritten = _rewrite_path_strings(parsed, replacements)
                 if meta_name in ("source.json", "overlay.json"):
-                    from multivac_rsi.run_fork import rebind_control_host, _extract_cfg_advertise_hosts
+                    from multivac_rsi.run_fork import (
+                        rebind_control_host,
+                        rebind_runtime_source_root,
+                        _extract_cfg_advertise_hosts,
+                    )
                     parent_hosts = _extract_cfg_advertise_hosts(src_cfg) if isinstance(src_cfg, dict) else ()
                     rewritten = rebind_control_host(rewritten, extra_old_hosts=parent_hosts)
+                    rewritten = rebind_runtime_source_root(rewritten)
                 if meta_name == "child.json" and isinstance(rewritten, dict):
                     rewritten["state"] = "interrupted"
                     rewritten.pop("ended_at", None)

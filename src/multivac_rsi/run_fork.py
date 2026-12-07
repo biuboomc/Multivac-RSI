@@ -368,6 +368,47 @@ def refresh_forked_authority(run_dir: Path, auth_doc: dict[str, Any]) -> dict[st
     return RunAuthority(cfg_copy).document()
 
 
+
+def _current_platform_source_root() -> str | None:
+    """Return the active controller's repository root (parent of ``src/multivac_rsi``) if present."""
+    here = Path(__file__).resolve()
+    if len(here.parents) >= 3:
+        candidate = here.parents[2]
+        if (candidate / "src" / "multivac_rsi" / "__init__.py").is_file():
+            return str(candidate)
+    return None
+
+
+def rebind_runtime_source_root(cfg: Any, *, target_source_root: str | None = None) -> Any:
+    """Update stale ``worker.runtime_source_root`` fields to match the current controller revision.
+
+    When resuming or forking a run created under an older ``platform-snapshot-*``,
+    the worker pod would otherwise stage an older ``runner/main.py`` that lacks
+    controller-expected flags (such as ``--resume-checkpoint``). Updating only
+    ``runtime_source_root`` entries keeps controller and worker protocol aligned.
+    """
+    if not isinstance(cfg, Mapping):
+        return cfg
+    new_root = target_source_root if target_source_root is not None else _current_platform_source_root()
+    if not new_root:
+        return cfg
+
+    def walk(obj: Any) -> Any:
+        if isinstance(obj, list):
+            return [walk(x) for x in obj]
+        if isinstance(obj, dict):
+            out = {}
+            for k, v in obj.items():
+                if k == "runtime_source_root" and isinstance(v, str) and v.strip():
+                    out[k] = new_root
+                else:
+                    out[k] = walk(v)
+            return out
+        return obj
+
+    return walk(dict(cfg))
+
+
 def rebind_control_host(cfg: Any, *, target_control_host: str | None = None, extra_old_hosts: Iterable[str] = ()) -> Any:
     """Rebind stale advertise_host / proxy IP strings in a forked run_config to the current host."""
     if not isinstance(cfg, Mapping):
@@ -1328,6 +1369,21 @@ def prepare_in_place_resume(
             },
         )
 
+    # 5b. Keep worker.runtime_source_root aligned with the active controller revision on resume.
+    if not check_only:
+        rc_path = root / "control" / "run_config.json"
+        if rc_path.is_file() and not rc_path.is_symlink():
+            cur_cfg = _read_json_file(rc_path, label="control/run_config.json")
+            rebound_cfg = rebind_runtime_source_root(cur_cfg)
+            if rebound_cfg != cur_cfg:
+                _write_json_atomic(rc_path, rebound_cfg)
+                auth_path = root / "control" / "authority.json"
+                if auth_path.is_file() and not auth_path.is_symlink():
+                    cur_auth = _read_json_file(auth_path, label="control/authority.json")
+                    new_auth = refresh_forked_authority(root, cur_auth)
+                    if new_auth != cur_auth:
+                        _write_json_atomic(auth_path, new_auth)
+
     # 6. Resolve latest completed attempt checkpoint.
     completed = _completed_history_ids(root)
     latest_completed = completed[-1] if completed else None
@@ -1484,6 +1540,7 @@ def create_forked_run(
     # 1. Config: copy + rewrite run_dir + apply config_patch + extensions.
     forked_config = _rewrite_paths(copy.deepcopy(source_config), source_prefixes, target_resolved)
     forked_config = rebind_control_host(forked_config)
+    forked_config = rebind_runtime_source_root(forked_config)
     forked_config["run_dir"] = target_resolved
     if config_patch is not None:
         forked_config = _merge_patch(forked_config, config_patch)

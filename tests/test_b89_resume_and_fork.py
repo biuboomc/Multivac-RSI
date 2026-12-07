@@ -1469,5 +1469,32 @@ class TestBatch90cForkAuthorityRefresh(unittest.TestCase):
             self.assertTrue(setup.context.resume)
 
 
+
+    def test_rebind_runtime_source_root_updates_nested_worker_roots(self) -> None:
+        from multivac_rsi.run_fork import rebind_runtime_source_root
+
+        cfg = {
+            "agent": {"worker": {"runtime_source_root": "/old/platform-snapshot-1111111"}},
+            "task_setup": {
+                "options": {
+                    "evaluation": {
+                        "options": {
+                            "base_patch": [
+                                {"agent": {"worker": {"runtime_source_root": "/old/platform-snapshot-1111111"}}}
+                            ]
+                        }
+                    }
+                }
+            },
+        }
+        rebound = rebind_runtime_source_root(cfg, target_source_root="/new/wt-integ")
+        self.assertEqual(rebound["agent"]["worker"]["runtime_source_root"], "/new/wt-integ")
+        self.assertEqual(
+            rebound["task_setup"]["options"]["evaluation"]["options"]["base_patch"][0]["agent"]["worker"]["runtime_source_root"],
+            "/new/wt-integ",
+        )
+        self.assertEqual(cfg["agent"]["worker"]["runtime_source_root"], "/old/platform-snapshot-1111111")
+
+
 if __name__ == "__main__":
     unittest.main()
