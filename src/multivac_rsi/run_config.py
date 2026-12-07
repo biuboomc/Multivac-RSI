@@ -2411,6 +2411,8 @@ def parent_link_to_start(config: RunConfig, *, finalizing: bool):
 
 def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None,
                     finalize_only=None, force_takeover: bool = False,
+                    extend_wall_hours: float | None = None,
+                    extend_attempts: int | None = None,
                     resume_plan: Mapping | None = None):
     """Initialize once and delegate the entire research session to the Agent."""
     from multivac_rsi.artifacts import object_store_scope
@@ -2428,6 +2430,8 @@ def run_from_config(config: RunConfig, *, adapter_registry=None, resume=None,
         with config._device_scope():
             return _run_from_config(config, adapter_registry=adapter_registry, resume=resume,
                                     finalize_only=finalize_only, force_takeover=force_takeover,
+                                    extend_wall_hours=extend_wall_hours,
+                                    extend_attempts=extend_attempts,
                                     resume_plan=resume_plan)
 
 
@@ -3107,17 +3111,23 @@ def _session_spent_with_reserve(*, timeout_s, grace_s, elapsed_s, remaining_wall
 
 def _run_from_config(config: RunConfig, *, adapter_registry=None, resume=None,
                      finalize_only=None, force_takeover: bool = False,
+                     extend_wall_hours: float | None = None,
+                     extend_attempts: int | None = None,
                      resume_plan: Mapping | None = None):
     with config._device_scope():
         return _run_from_config_in_scope(
             config, adapter_registry=adapter_registry, resume=resume,
             finalize_only=finalize_only, force_takeover=force_takeover,
+            extend_wall_hours=extend_wall_hours,
+            extend_attempts=extend_attempts,
             resume_plan=resume_plan,
         )
 
 
 def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resume=None,
                               finalize_only=None, force_takeover: bool = False,
+                              extend_wall_hours: float | None = None,
+                              extend_attempts: int | None = None,
                               resume_plan: Mapping | None = None):
     from multivac_rsi.compute.resolver import ComputeBackendResolver
     from multivac_rsi.evaluation_runtime import default_evaluation_registry
@@ -3363,6 +3373,22 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
         heartbeat.notify(host.on_ownership_lost)
         _require_directory(heartbeat, "this run's observation started")
         host.run_config = config
+        if is_resuming:
+            eff_ext_wall_h = extend_wall_hours
+            if eff_ext_wall_h is None and isinstance(resume_plan, Mapping):
+                ext_s = resume_plan.get("extend_wall_s")
+                if type(ext_s) in (int, float) and ext_s > 0:
+                    eff_ext_wall_h = float(ext_s) / 3600.0
+            eff_ext_att = extend_attempts
+            if eff_ext_att is None and isinstance(resume_plan, Mapping):
+                ext_a = resume_plan.get("extend_attempts")
+                if type(ext_a) is int and ext_a > 0:
+                    eff_ext_att = int(ext_a)
+            host.resume_options = {
+                "force_takeover": bool(force_takeover),
+                "extend_wall_hours": eff_ext_wall_h,
+                "extend_attempts": eff_ext_att,
+            }
         if fork is not None:
             from multivac_rsi.run_nodes import begin_fork
             begin_fork(host, fork, config)
@@ -5545,6 +5571,8 @@ def main(argv=None):
                     config,
                     resume=resume,
                     force_takeover=args.force_takeover,
+                    extend_wall_hours=args.extend_wall_hours,
+                    extend_attempts=args.extend_attempts,
                     resume_plan=plan,
                 )
             except _TopOwnershipRefused as refused:
@@ -5571,54 +5599,130 @@ def main(argv=None):
             return 0 if report.get("ok") is True else 1
 
         if args.fork_from is not None:
-            from multivac_rsi.run_fork import _merge_patch, create_forked_run, validate_resume_vs_fork_mode
+            from multivac_rsi.child_runs import fork_layer_chain, locate_attempt_in_tree
+            from multivac_rsi.run_fork import (
+                _merge_patch,
+                create_forked_run,
+                stage_upper_layer_resume_checkpoint,
+                validate_resume_vs_fork_mode,
+            )
             if args.after_attempt is None:
                 raise ValueError("--fork-from requires --after-attempt <attempt_id>")
             if args.into is None:
                 raise ValueError("--fork-from requires --into <new_run_dir>")
-            validate_resume_vs_fork_mode(
-                args.fork_from, after_attempt=args.after_attempt, target_run_dir=args.into
-            )
             config_patch = None
             if overlay:
                 merged_patch: dict = {}
                 for patch in overlay:
                     merged_patch = _merge_patch(merged_patch, patch)
                 config_patch = merged_patch
-            if args.check or args.check_plugins:
-                plan = create_forked_run(
+            chain = locate_attempt_in_tree(args.fork_from, args.after_attempt)
+            if len(chain) > 1:
+                src_root = Path(args.fork_from).resolve()
+                dst_root = Path(args.into)
+                if dst_root.is_symlink():
+                    raise ValueError(f"target fork directory cannot be a symlink: {dst_root}")
+                if dst_root.resolve() == src_root or dst_root.resolve().is_relative_to(src_root):
+                    raise ValueError(
+                        f"target directory {dst_root} must be a distinct directory outside source run {args.fork_from}"
+                    )
+                if dst_root.exists() and (not dst_root.is_dir() or any(dst_root.iterdir())):
+                    raise ValueError(f"target fork directory already exists and is non-empty: {dst_root}")
+                leaf_src = chain[-1]
+                leaf_rel = leaf_src.resolve().relative_to(src_root)
+                leaf_dst_preview = dst_root / leaf_rel
+                if args.check or args.check_plugins:
+                    leaf_plan = create_forked_run(
+                        leaf_src,
+                        after_attempt=args.after_attempt,
+                        target_run_dir=leaf_dst_preview,
+                        config_patch=config_patch,
+                        extend_wall_hours=args.extend_wall_hours,
+                        extend_attempts=args.extend_attempts,
+                        check_only=True,
+                    )
+                    report = {
+                        "ok": True,
+                        "mode": "fork_check",
+                        "multi_layer": True,
+                        "depth": len(chain),
+                        "source_chain": [str(p) for p in chain],
+                        "source_run_dir": str(args.fork_from),
+                        "target_run_dir": str(args.into),
+                        "after_attempt": args.after_attempt,
+                        "fork_plan": leaf_plan,
+                    }
+                    print(json.dumps(report, ensure_ascii=False))
+                    return 0
+
+                def _fork_leaf(src_leaf, *, after_attempt, target_run_dir, now_wall=None):
+                    return create_forked_run(
+                        src_leaf,
+                        after_attempt=after_attempt,
+                        target_run_dir=target_run_dir,
+                        config_patch=config_patch,
+                        extend_wall_hours=args.extend_wall_hours,
+                        extend_attempts=args.extend_attempts,
+                        now_wall=now_wall,
+                        check_only=False,
+                    )
+
+                fork_plan = fork_layer_chain(
+                    args.fork_from,
+                    after_attempt=args.after_attempt,
+                    target_root=args.into,
+                    fork_leaf_fn=_fork_leaf,
+                )
+                upper_staged = []
+                for src_layer, dst_layer in zip(
+                    fork_plan["source_chain"][:-1], fork_plan["target_chain"][:-1]
+                ):
+                    upper_staged.append(stage_upper_layer_resume_checkpoint(src_layer, dst_layer))
+                fork_plan["upper_layer_checkpoints"] = upper_staged
+            else:
+                validate_resume_vs_fork_mode(
+                    args.fork_from, after_attempt=args.after_attempt, target_run_dir=args.into
+                )
+                if args.check or args.check_plugins:
+                    plan = create_forked_run(
+                        args.fork_from,
+                        after_attempt=args.after_attempt,
+                        target_run_dir=args.into,
+                        config_patch=config_patch,
+                        extend_wall_hours=args.extend_wall_hours,
+                        extend_attempts=args.extend_attempts,
+                        check_only=True,
+                    )
+                    report = {
+                        "ok": True,
+                        "mode": "fork_check",
+                        "source_run_dir": str(args.fork_from),
+                        "target_run_dir": str(args.into),
+                        "after_attempt": args.after_attempt,
+                        "fork_plan": plan,
+                    }
+                    print(json.dumps(report, ensure_ascii=False))
+                    return 0
+                fork_plan = create_forked_run(
                     args.fork_from,
                     after_attempt=args.after_attempt,
                     target_run_dir=args.into,
                     config_patch=config_patch,
                     extend_wall_hours=args.extend_wall_hours,
                     extend_attempts=args.extend_attempts,
-                    check_only=True,
+                    check_only=False,
                 )
-                report = {
-                    "ok": True,
-                    "mode": "fork_check",
-                    "source_run_dir": str(args.fork_from),
-                    "target_run_dir": str(args.into),
-                    "after_attempt": args.after_attempt,
-                    "fork_plan": plan,
-                }
-                print(json.dumps(report, ensure_ascii=False))
-                return 0
-            fork_plan = create_forked_run(
-                args.fork_from,
-                after_attempt=args.after_attempt,
-                target_run_dir=args.into,
-                config_patch=config_patch,
-                extend_wall_hours=args.extend_wall_hours,
-                extend_attempts=args.extend_attempts,
-                check_only=False,
-            )
             config = RunConfig.load(args.into / "control" / "run_config.json")
             _install_stop_signals()
             from multivac_rsi.run_takeover import OwnershipLost as _OwnershipLost
             try:
-                report = run_from_config(config, resume=resume, resume_plan=fork_plan)
+                report = run_from_config(
+                    config,
+                    resume=resume,
+                    extend_wall_hours=args.extend_wall_hours,
+                    extend_attempts=args.extend_attempts,
+                    resume_plan=fork_plan,
+                )
             except _TopOwnershipRefused as refused:
                 print(json.dumps({"ok": False, "stop": "ownership_refused", "error": str(refused)},
                                  ensure_ascii=False))

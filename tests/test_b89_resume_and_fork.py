@@ -463,10 +463,54 @@ def _build_synthetic_run(
     }
     (run_dir / OWNER_FILE).write_text(json.dumps(owner_doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
-    # Native checkpoint snapshot for fallback staging test
-    ckpt_dir = run_dir / "agent_process" / "native_checkpoint"
-    ckpt_dir.mkdir(parents=True, exist_ok=True)
-    (ckpt_dir / "native_checkpoint_snapshot.tar.gz").write_bytes(b"fake-tar-gz-bytes")
+    # Valid gzipped session_evidence_snapshot.tar.gz matching the run's harness & attempts
+    import tarfile as _tarfile
+    trace_dir = run_dir / "agent_process" / "native_trace"
+    trace_dir.mkdir(parents=True, exist_ok=True)
+    snap_path = trace_dir / "session_evidence_snapshot.tar.gz"
+    if harness == "dsh":
+        rows = [
+            {"type": "session", "version": 3, "id": session_id, "cwd": "/workspace"},
+            {"seq": 0, "type": "user/message", "data": {"source": {"kind": "user"}, "content": [{"type": "text", "text": "Start optimizing"}]}},
+        ]
+        seq = 1
+        for aid, score, _ts in attempts:
+            rows.append({"seq": seq, "type": "tool/call", "data": {"id": f"call-{aid}", "name": "submit_attempt", "arguments": {"attempt_id": aid}}})
+            seq += 1
+            rows.append({"seq": seq, "type": "tool/result", "data": {"call_id": f"call-{aid}", "output": json.dumps({"attempt_id": aid, "status": "completed", "score": score})}})
+            seq += 1
+            rows.append({"seq": seq, "type": "turn/end", "data": {}})
+            seq += 1
+        rel_sess = f"sessions/{session_id}/session.v3.jsonl"
+        manifest = {"schema_version": "multivac_rsi.native_trace_evidence.v1", "engine": "dsh", "session_id": session_id, "files": [{"path": rel_sess, "encoding": "jsonl"}]}
+    elif harness in ("claude", "claude-code"):
+        rows = []
+        prev_uuid = None
+        for idx, (aid, score, _ts) in enumerate(attempts):
+            u1 = f"u-{idx}-a"
+            u2 = f"u-{idx}-r"
+            rows.append({"type": "assistant", "uuid": u1, "parentUuid": prev_uuid, "sessionId": session_id, "cwd": "/workspace", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": f"tu-{aid}", "name": "submit_attempt", "input": {"attempt_id": aid}}]}})
+            rows.append({"type": "user", "uuid": u2, "parentUuid": u1, "sessionId": session_id, "cwd": "/workspace", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"tu-{aid}", "content": json.dumps({"attempt_id": aid, "status": "completed", "score": score})}]}})
+            prev_uuid = u2
+        rel_sess = f"projects/-workspace/{session_id}.jsonl"
+        manifest = {"schema_version": "multivac_rsi.native_trace_evidence.v1", "engine": "claude-code", "session_id": session_id, "files": [{"path": rel_sess, "encoding": "jsonl"}]}
+    else:
+        rows = [
+            {"type": "session_meta", "payload": {"id": session_id, "cwd": "/workspace"}},
+            {"type": "event_msg", "payload": {"type": "user_message", "message": "Start optimizing"}},
+        ]
+        for aid, score, _ts in attempts:
+            rows.append({"type": "response_item", "payload": {"type": "function_call", "call_id": f"fc-{aid}", "name": "submit_attempt", "arguments": json.dumps({"attempt_id": aid})}})
+            rows.append({"type": "response_item", "payload": {"type": "function_call_output", "call_id": f"fc-{aid}", "output": json.dumps({"attempt_id": aid, "status": "completed", "score": score})}})
+        rel_sess = f"sessions/2026/12/07/rollout-2026-12-07-{session_id}.jsonl"
+        manifest = {"schema_version": "multivac_rsi.native_trace_evidence.v1", "engine": "codex", "session_id": session_id, "files": [{"path": rel_sess, "encoding": "jsonl"}]}
+    sess_bytes = ("\n".join(json.dumps(r) for r in rows) + "\n").encode("utf-8")
+    mf_bytes = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
+    with _tarfile.open(snap_path, "w:gz") as tf:
+        for arcname, payload in (("manifest.json", mf_bytes), (rel_sess, sess_bytes)):
+            ti = _tarfile.TarInfo(arcname)
+            ti.size = len(payload)
+            tf.addfile(ti, io.BytesIO(payload))
 
     return broker_state
 

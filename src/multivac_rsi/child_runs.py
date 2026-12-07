@@ -463,6 +463,7 @@ def fork_layer_chain(
         _write_json_atomic(dst_layer / FORK_LINEAGE_REL, lineage_doc)
 
         _copy_file_safe(source_root, src_layer / "ledger.jsonl", dst_layer / "ledger.jsonl")
+        _copy_file_safe(source_root, src_layer / "monitor_trajectory.jsonl", dst_layer / "monitor_trajectory.jsonl")
         _copy_file_safe(source_root, src_layer / "task_spec.json", dst_layer / "task_spec.json")
         _copy_tree_safe(source_root, src_layer / "control" / "layer", dst_layer / "control" / "layer",
                         rewrite_json_replacements=replacements)

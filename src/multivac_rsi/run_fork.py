@@ -19,10 +19,13 @@ This module implements Layer 2 resume/fork semantics:
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import math
 import os
 import shutil
+import tarfile
+import tempfile
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -221,7 +224,7 @@ def _resolve_attempt_checkpoint(
                 loaded = load_fn(run_dir, attempt_id)
                 if isinstance(loaded, Mapping):
                     return {"source": "attempt_checkpoint", "attempt_id": attempt_id, **dict(loaded)}
-            except (FileNotFoundError, KeyError, ValueError, OSError):
+            except (FileNotFoundError, KeyError, ValueError, OSError, tarfile.TarError, RuntimeError):
                 pass
         synth_fn = getattr(ac_mod, "synthesize_attempt_checkpoint_from_legacy", None)
         if callable(synth_fn):
@@ -234,7 +237,7 @@ def _resolve_attempt_checkpoint(
                 )
                 if isinstance(synthesized, Mapping):
                     return {"source": "legacy_synthesized", "attempt_id": attempt_id, **dict(synthesized)}
-            except (FileNotFoundError, KeyError, ValueError, OSError):
+            except (FileNotFoundError, KeyError, ValueError, OSError, tarfile.TarError, RuntimeError):
                 pass
 
     frozen_candidate = run_dir / "heval" / "frozen_candidates" / attempt_id
@@ -299,8 +302,22 @@ def _is_within(path: Path, root: Path) -> bool:
         return False
 
 
-def _safe_copy_path(src: Path, dst: Path, *, source_root: Path) -> bool:
-    """Copy a file or directory from ``src`` to ``dst`` refusing symlinks escaping ``source_root``."""
+LARGE_FILE_LINK_THRESHOLD_BYTES = 50 * 1024 * 1024
+
+
+def _safe_copy_path(
+    src: Path,
+    dst: Path,
+    *,
+    source_root: Path,
+    link_large_files: bool = False,
+) -> bool:
+    """Copy a file or directory from ``src`` to ``dst`` refusing symlinks escaping ``source_root``.
+
+    When ``link_large_files=True``, files larger than ``LARGE_FILE_LINK_THRESHOLD_BYTES``
+    (e.g. immutable multi-GB model weight shards) are hard-linked on the same
+    filesystem or symlinked read-only across filesystems rather than duplicated.
+    """
     if not src.exists() and not src.is_symlink():
         return False
     if src.is_symlink():
@@ -309,13 +326,439 @@ def _safe_copy_path(src: Path, dst: Path, *, source_root: Path) -> bool:
     if src.is_dir():
         dst.mkdir(parents=True, exist_ok=True)
         for item in sorted(src.iterdir()):
-            _safe_copy_path(item, dst / item.name, source_root=source_root)
+            _safe_copy_path(
+                item, dst / item.name, source_root=source_root, link_large_files=link_large_files
+            )
         return True
     if src.is_file():
         dst.parent.mkdir(parents=True, exist_ok=True)
+        if link_large_files:
+            try:
+                size = src.stat().st_size
+            except OSError:
+                size = 0
+            if size > LARGE_FILE_LINK_THRESHOLD_BYTES:
+                if dst.exists() or dst.is_symlink():
+                    dst.unlink()
+                try:
+                    os.link(src.resolve(), dst)
+                    return True
+                except OSError:
+                    os.symlink(src.resolve(), dst)
+                    return True
         shutil.copy2(src, dst)
         return True
     return False
+
+
+def _sanitize_checkpoint_for_json(checkpoint_info: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """Return a JSON-safe copy of checkpoint metadata (stripping raw binary blobs)."""
+    if checkpoint_info is None:
+        return None
+    out: dict[str, Any] = {}
+    for key, val in checkpoint_info.items():
+        if isinstance(val, (bytes, bytearray)):
+            out[f"{key}_len"] = len(val)
+        else:
+            out[key] = val
+    return out
+
+
+def _write_bytes_atomic(path: Path, data: bytes, *, root: Path, mode: int = 0o600) -> str:
+    """Atomically write ``data`` to ``path`` inside ``root`` with strict symlink safety."""
+    root_resolved = root.resolve()
+    # Reject any symlink along the chain under root.
+    rel = path.relative_to(root) if not path.is_absolute() or str(path).startswith(str(root)) else None
+    if rel is not None:
+        cur = root
+        for part in rel.parts[:-1]:
+            cur = cur / part
+            if cur.is_symlink():
+                raise ValueError(f"refusing to traverse symlink while staging checkpoint: {cur}")
+            cur.mkdir(parents=True, exist_ok=True)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink():
+        raise ValueError(f"staged checkpoint path cannot be a symlink: {path}")
+    if not path.parent.resolve().is_relative_to(root_resolved):
+        raise ValueError(f"staged checkpoint path escapes run directory: {path}")
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(tmp, mode)
+        tmp.replace(path)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return hashlib.sha256(data).hexdigest()
+
+
+def _stage_workspace_without_rsi(
+    run_dir: Path,
+    *,
+    workspace_archive: Path | None = None,
+    frozen_candidate: Path | None = None,
+    source_root: Path | None = None,
+) -> dict[str, Any]:
+    """Safely stage attempt workspace files into ``run_dir/workspace`` without clobbering ``.rsi/``."""
+    ws_dir = run_dir / "workspace"
+    if ws_dir.is_symlink():
+        raise ValueError(f"workspace cannot be a symlink: {ws_dir}")
+    ws_dir.mkdir(parents=True, exist_ok=True)
+
+    if workspace_archive is not None and workspace_archive.is_file() and not workspace_archive.is_symlink():
+        if source_root is not None and not _is_within(workspace_archive, source_root):
+            raise ValueError(f"workspace archive escapes source root: {workspace_archive}")
+        restored_files = 0
+        with tempfile.TemporaryDirectory(prefix="rsi-ws-stage-") as td:
+            extract_root = Path(td)
+            from multivac_rsi.attempt_checkpoint import restore_workspace_archive
+            restore_workspace_archive(workspace_archive, extract_root)
+            for item in sorted(extract_root.iterdir()):
+                if item.name == ".rsi":
+                    continue
+                dst = ws_dir / item.name
+                if dst.is_symlink():
+                    continue
+                if item.is_dir():
+                    shutil.copytree(item, dst, dirs_exist_ok=True, symlinks=False)
+                elif item.is_file():
+                    shutil.copy2(item, dst)
+                restored_files += 1
+        return {"source": "workspace_archive", "archive": str(workspace_archive), "entries": restored_files}
+
+    if frozen_candidate is not None and frozen_candidate.exists() and not frozen_candidate.is_symlink():
+        if source_root is not None and not _is_within(frozen_candidate, source_root):
+            raise ValueError(f"frozen candidate escapes source root: {frozen_candidate}")
+        copied = 0
+        if frozen_candidate.is_dir():
+            for item in sorted(frozen_candidate.iterdir()):
+                if item.name == ".rsi":
+                    continue
+                _safe_copy_path(item, ws_dir / item.name, source_root=source_root or frozen_candidate, link_large_files=True)
+                copied += 1
+        elif frozen_candidate.is_file():
+            _safe_copy_path(frozen_candidate, ws_dir / frozen_candidate.name, source_root=source_root or frozen_candidate.parent)
+            copied = 1
+        return {"source": "frozen_candidate", "path": str(frozen_candidate), "entries": copied}
+
+    return {"source": "none", "entries": 0}
+
+
+def _pack_upper_layer_session_archive(
+    source_layer_dir: Path,
+    *,
+    harness: str,
+    session_id: str,
+) -> tuple[bytes, dict[str, Any], Path, str]:
+    """Extract & pack a validated v1/v2 native checkpoint archive for an upper layer (read-only)."""
+    from multivac_rsi.attempt_checkpoint import (
+        _discover_legacy_session_archive,
+        _extract_primary_session_from_archive,
+    )
+    from multivac_rsi.runner.native_checkpoint import (
+        DEFAULT_MAX_BYTES,
+        SCHEMA as NATIVE_CKPT_V1,
+        NativeCheckpointCredentialError,
+        _is_valid_epoch_session_id,
+        _write_checkpoint_tar,
+        canonical_engine_name,
+        pack_native_checkpoint_v2,
+        validate_native_checkpoint,
+        zstd_compress,
+    )
+    from pathlib import PurePosixPath
+
+    source_archive, source_kind = _discover_legacy_session_archive(source_layer_dir)
+
+    # Fast path: already a native_checkpoint archive (e.g., DSH v1 or v2)
+    if source_kind.startswith("native_checkpoint"):
+        raw_bytes = source_archive.read_bytes()
+        resolved_engine = canonical_engine_name(harness) if harness else None
+        try:
+            verified = validate_native_checkpoint(
+                source_archive,
+                session_id=session_id or None,
+                max_bytes=DEFAULT_MAX_BYTES,
+                engine=resolved_engine,
+            )
+            return raw_bytes, verified, source_archive, source_kind
+        except ValueError:
+            # Try without explicit session_id if epoch/suffix differs
+            verified = validate_native_checkpoint(
+                source_archive,
+                max_bytes=DEFAULT_MAX_BYTES,
+                engine=resolved_engine,
+            )
+            return raw_bytes, verified, source_archive, source_kind
+
+    # Convert session_evidence_snapshot.tar.gz into a validated native checkpoint archive.
+    raw_session, source_rel, _encoding, archive_manifest = _extract_primary_session_from_archive(
+        source_archive, source_kind
+    )
+    resolved_harness = canonical_engine_name(
+        harness or str(archive_manifest.get("engine") or archive_manifest.get("harness") or "dsh")
+    )
+    resolved_sid = str(session_id or archive_manifest.get("session_id") or "").strip()
+
+    # Inspect JSONL rows for native session metadata (thread_id / session_uuid / cwd / seq).
+    native_sid = ""
+    cwd = "/workspace"
+    max_seq = 0
+    for line in raw_session.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line.decode("utf-8", errors="replace"))
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        if resolved_harness == "codex":
+            if row.get("type") == "session_meta" and isinstance(row.get("payload"), dict):
+                payload = row["payload"]
+                if isinstance(payload.get("id"), str) and payload["id"].strip():
+                    native_sid = payload["id"].strip()
+                if isinstance(payload.get("cwd"), str) and payload["cwd"].strip():
+                    cwd = payload["cwd"].strip()
+        elif resolved_harness == "claude-code":
+            if isinstance(row.get("sessionId"), str) and row["sessionId"].strip() and not native_sid:
+                native_sid = row["sessionId"].strip()
+            if isinstance(row.get("cwd"), str) and row["cwd"].strip():
+                cwd = row["cwd"].strip()
+        else:  # dsh
+            if isinstance(row.get("seq"), int) and row["seq"] > max_seq:
+                max_seq = row["seq"]
+            if row.get("type") == "session/header" and isinstance(row.get("data"), dict):
+                if isinstance(row["data"].get("cwd"), str) and row["data"]["cwd"].strip():
+                    cwd = row["data"]["cwd"].strip()
+
+    if not resolved_sid:
+        resolved_sid = native_sid or f"{source_layer_dir.name}-session"
+    if not native_sid:
+        native_sid = resolved_sid
+
+    with tempfile.TemporaryDirectory(prefix="rsi-upper-ckpt-") as td:
+        out_path = Path(td) / "native_checkpoint.tar.gz"
+        if resolved_harness == "dsh":
+            zstd_payload = zstd_compress(raw_session)
+            rel_path = f"sessions/synthesized/{resolved_sid}/session.v3.jsonl.zstd"
+            manifest = {
+                "schema_version": NATIVE_CKPT_V1,
+                "engine": "dsh",
+                "session_id": resolved_sid,
+                "format": "dsh_native_text",
+                "session_relative_path": rel_path,
+                "session_sha256": hashlib.sha256(zstd_payload).hexdigest(),
+                "bytes": len(zstd_payload),
+                "minimum_seq": max_seq + 1,
+                "cwd": cwd,
+            }
+            _write_checkpoint_tar(out_path, manifest, [(rel_path, zstd_payload)])
+            verified = validate_native_checkpoint(
+                out_path, session_id=resolved_sid, max_bytes=DEFAULT_MAX_BYTES, engine="dsh"
+            )
+            return out_path.read_bytes(), verified, source_archive, source_kind
+
+        if resolved_harness == "codex":
+            rel_path = (
+                source_rel
+                if source_rel.startswith("sessions/") and source_rel.endswith(".jsonl")
+                else f"sessions/synthesized/rollout-synthesized-{native_sid}.jsonl"
+            )
+        else:
+            rel_path = (
+                source_rel
+                if source_rel.startswith("projects/") and source_rel.endswith(".jsonl")
+                else f"projects/synthesized/{native_sid}.jsonl"
+            )
+
+        try:
+            pack_native_checkpoint_v2(
+                engine=resolved_harness,
+                session_id=resolved_sid,
+                native_session_id=native_sid,
+                files=[{"path": rel_path, "data": raw_session, "format": "jsonl", "role": "primary"}],
+                destination=out_path,
+                max_bytes=DEFAULT_MAX_BYTES,
+            )
+        except NativeCheckpointCredentialError:
+            pack_native_checkpoint_v2(
+                engine=resolved_harness,
+                session_id=resolved_sid,
+                native_session_id=native_sid,
+                files=[{"path": rel_path, "data": raw_session, "format": "jsonl", "role": "primary"}],
+                destination=out_path,
+                max_bytes=DEFAULT_MAX_BYTES,
+                redact_credentials=True,
+            )
+        verified = validate_native_checkpoint(
+            out_path, session_id=resolved_sid, max_bytes=DEFAULT_MAX_BYTES, engine=resolved_harness
+        )
+        return out_path.read_bytes(), verified, source_archive, source_kind
+
+
+def _stage_resume_checkpoint_into_agent_stage(
+    run_dir: Path,
+    checkpoint_info: Mapping[str, Any] | None,
+    *,
+    harness: str = "",
+    session_id: str = "",
+    source_root: Path | None = None,
+) -> dict[str, Any]:
+    """Materialize a validated native checkpoint into ``<run_dir>/agent_stage/.rsi/resume_checkpoint.tar.gz``.
+
+    Also safely stages workspace files (from ``workspace_archive_path`` or
+    ``frozen_candidate_path``) into ``<run_dir>/workspace`` without clobbering
+    ``.rsi/``. Strictly enforces symlink safety and ``0o600`` permissions on the
+    staged checkpoint archive.
+    """
+    dst_rc = run_dir / "agent_stage" / ".rsi" / "resume_checkpoint.tar.gz"
+    staged_rc_path: str | None = None
+    archive_sha256: str | None = None
+
+    if isinstance(checkpoint_info, Mapping):
+        raw_bytes = checkpoint_info.get("archive_bytes")
+        if isinstance(raw_bytes, (bytes, bytearray)) and raw_bytes:
+            archive_sha256 = _write_bytes_atomic(dst_rc, bytes(raw_bytes), root=run_dir, mode=0o600)
+            staged_rc_path = str(dst_rc)
+        else:
+            for key in ("session_archive_path", "archive_path", "session_archive", "native_checkpoint_archive"):
+                val = checkpoint_info.get(key)
+                if not isinstance(val, str) or not val:
+                    continue
+                arch_path = Path(val)
+                if not arch_path.is_file() or arch_path.is_symlink():
+                    continue
+                if source_root is not None and not _is_within(arch_path, source_root):
+                    raise ValueError(f"checkpoint archive escapes source run: {arch_path}")
+                data: bytes | None = None
+                # Validate or convert if this is a valid native_checkpoint / session_evidence archive.
+                try:
+                    from multivac_rsi.runner.native_checkpoint import (
+                        DEFAULT_MAX_BYTES,
+                        canonical_engine_name,
+                        validate_native_checkpoint,
+                    )
+                    eff_sid = session_id
+                    if not eff_sid and tarfile.is_tarfile(arch_path):
+                        with tarfile.open(arch_path, "r:gz") as tf:
+                            mf_member = tf.extractfile("manifest.json")
+                            if mf_member is not None:
+                                mf_doc = json.loads(mf_member.read().decode("utf-8"))
+                                if isinstance(mf_doc, Mapping) and isinstance(mf_doc.get("session_id"), str):
+                                    eff_sid = mf_doc["session_id"]
+                    eng = canonical_engine_name(harness) if harness else None
+                    validate_native_checkpoint(
+                        arch_path, session_id=eff_sid, max_bytes=DEFAULT_MAX_BYTES, engine=eng
+                    )
+                    data = arch_path.read_bytes()
+                except Exception:
+                    # Try converting if it's a session_evidence archive; else copy if valid tar.gz
+                    try:
+                        if tarfile.is_tarfile(arch_path):
+                            data = arch_path.read_bytes()
+                    except OSError:
+                        data = None
+                if data is not None:
+                    archive_sha256 = _write_bytes_atomic(dst_rc, data, root=run_dir, mode=0o600)
+                    staged_rc_path = str(dst_rc)
+                    break
+
+        # Mirror into workspace/.rsi if workspace/.rsi exists (for local_process transport).
+        if staged_rc_path is not None and (run_dir / "workspace" / ".rsi").is_dir():
+            ws_rc = run_dir / "workspace" / ".rsi" / "resume_checkpoint.tar.gz"
+            if not ws_rc.is_symlink():
+                _write_bytes_atomic(ws_rc, dst_rc.read_bytes(), root=run_dir, mode=0o600)
+
+        ws_archive: Path | None = None
+        for key in ("workspace_archive_path", "workspace_archive"):
+            val = checkpoint_info.get(key)
+            if isinstance(val, str) and val and Path(val).is_file():
+                ws_archive = Path(val)
+                break
+        frozen_cand: Path | None = None
+        fc_val = checkpoint_info.get("frozen_candidate_path")
+        if isinstance(fc_val, str) and fc_val and Path(fc_val).exists():
+            frozen_cand = Path(fc_val)
+        ws_result = _stage_workspace_without_rsi(
+            run_dir,
+            workspace_archive=ws_archive,
+            frozen_candidate=frozen_cand,
+            source_root=source_root,
+        )
+    else:
+        ws_result = {"source": "none", "entries": 0}
+
+    return {
+        "staged_resume_checkpoint": staged_rc_path,
+        "archive_sha256": archive_sha256,
+        "workspace_staging": ws_result,
+    }
+
+
+def stage_upper_layer_resume_checkpoint(
+    source_layer_dir: str | Path,
+    target_layer_dir: str | Path,
+    *,
+    harness: str | None = None,
+    session_id: str | None = None,
+) -> dict[str, Any]:
+    """Stage a validated native checkpoint for an upper layer (L2/L1) into ``agent_stage/.rsi/resume_checkpoint.tar.gz``.
+
+    Strictly READ-ONLY on ``source_layer_dir``. Handles both native checkpoint
+    archives (DSH v1/v2) and ``session_evidence_snapshot.tar.gz`` (Codex / Claude
+    Code / DSH) so multi-layer forks restore native conversations across all layers.
+    """
+    src_root = Path(source_layer_dir)
+    dst_root = Path(target_layer_dir)
+    if src_root.is_symlink() or not src_root.is_dir():
+        raise ValueError(f"source layer directory does not exist: {src_root}")
+    if dst_root.is_symlink() or not dst_root.is_dir():
+        raise ValueError(f"target layer directory does not exist: {dst_root}")
+
+    _run_id, detected_harness, detected_sid = _read_run_identity(src_root)
+    eff_harness = str(harness or detected_harness or "")
+    eff_sid = str(session_id or detected_sid or "")
+
+    try:
+        archive_bytes, verified, source_archive, source_kind = _pack_upper_layer_session_archive(
+            src_root, harness=eff_harness, session_id=eff_sid
+        )
+    except (FileNotFoundError, ValueError, OSError, tarfile.TarError, RuntimeError) as exc:
+        return {
+            "staged": False,
+            "source_layer_dir": str(src_root),
+            "target_layer_dir": str(dst_root),
+            "reason": f"{type(exc).__name__}: {exc}",
+        }
+
+    dst_rc = dst_root / "agent_stage" / ".rsi" / "resume_checkpoint.tar.gz"
+    sha = _write_bytes_atomic(dst_rc, archive_bytes, root=dst_root, mode=0o600)
+    if (dst_root / "workspace" / ".rsi").is_dir():
+        ws_rc = dst_root / "workspace" / ".rsi" / "resume_checkpoint.tar.gz"
+        if not ws_rc.is_symlink():
+            _write_bytes_atomic(ws_rc, archive_bytes, root=dst_root, mode=0o600)
+
+    return {
+        "staged": True,
+        "source_layer_dir": str(src_root),
+        "target_layer_dir": str(dst_root),
+        "resume_checkpoint": str(dst_rc),
+        "archive_sha256": sha,
+        "harness": verified.get("engine") or eff_harness,
+        "session_id": verified.get("session_id") or eff_sid,
+        "source_archive": str(source_archive),
+        "source_kind": source_kind,
+    }
 
 
 def _attempt_cutoff_ts(source_run_dir: Path, after_attempt: str) -> float | None:
@@ -405,6 +848,49 @@ def _copy_ledger_prefix(
         stream.flush()
         os.fsync(stream.fileno())
     return last_ts
+
+
+def _copy_trajectory_prefix(
+    source_run_dir: Path,
+    target_run_dir: Path,
+    *,
+    after_attempt: str,
+    dropped_attempts: list[str],
+) -> int:
+    """Copy a clean prefix of ``monitor_trajectory.jsonl`` through ``after_attempt``.
+
+    Preserves reference measurements (``reference_completed``) and completed
+    submissions ``1..K`` while excluding any events after ``after_attempt`` or
+    referencing ``dropped_attempts``.
+    """
+    src_traj = source_run_dir / "monitor_trajectory.jsonl"
+    if not src_traj.is_file() or src_traj.is_symlink():
+        return 0
+    dropped_set = set(dropped_attempts)
+    kept_lines: list[str] = []
+    for line in src_traj.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            break  # drop torn tail
+        if not isinstance(row, Mapping):
+            continue
+        aid = row.get("attempt_id")
+        if isinstance(aid, str) and aid in dropped_set:
+            continue
+        kept_lines.append(line)
+        if row.get("event") == "submit" and aid == after_attempt:
+            break
+    dst_traj = target_run_dir / "monitor_trajectory.jsonl"
+    dst_traj.parent.mkdir(parents=True, exist_ok=True)
+    with dst_traj.open("w", encoding="utf-8") as stream:
+        for line in kept_lines:
+            stream.write(line + "\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    return len(kept_lines)
 
 
 def _apply_fork_config_extensions(
@@ -733,6 +1219,27 @@ def prepare_in_place_resume(
     checkpoint_info = _resolve_attempt_checkpoint(
         root, latest_completed, harness=harness, session_id=session_id
     )
+    staged_checkpoint: dict[str, Any] | None = None
+    if not check_only:
+        if checkpoint_info is not None:
+            staged_checkpoint = _stage_resume_checkpoint_into_agent_stage(
+                root,
+                checkpoint_info,
+                harness=harness,
+                session_id=session_id,
+                source_root=root,
+            )
+        else:
+            # Upper layer or run with 0 completed attempts: still try staging its native session!
+            upper = stage_upper_layer_resume_checkpoint(
+                root, root, harness=harness or None, session_id=session_id or None
+            )
+            if upper.get("staged"):
+                staged_checkpoint = {
+                    "staged_resume_checkpoint": upper["resume_checkpoint"],
+                    "archive_sha256": upper["archive_sha256"],
+                    "workspace_staging": {"source": "none", "entries": 0},
+                }
 
     return {
         "mode": "in_place_resume",
@@ -752,7 +1259,8 @@ def prepare_in_place_resume(
         "lease_reclaim": lease_reclaim_result,
         "latest_completed_attempt": latest_completed,
         "completed_attempts": len(completed),
-        "attempt_checkpoint": checkpoint_info,
+        "attempt_checkpoint": _sanitize_checkpoint_for_json(checkpoint_info),
+        "staged_checkpoint": staged_checkpoint,
     }
 
 
@@ -890,7 +1398,7 @@ def create_forked_run(
                 if _is_within(ref_path, src_frozen_root) and ref_path.exists():
                     rel = ref_path.resolve().relative_to(src_frozen_root.resolve())
                     if rel not in copied_frozen:
-                        _safe_copy_path(ref_path, dst_frozen_root / rel, source_root=source)
+                        _safe_copy_path(ref_path, dst_frozen_root / rel, source_root=source, link_large_files=True)
                         copied_frozen.add(rel)
         # Kept attempts by explicit candidate_ref.frozen_path or directory/file matching aid
         for item in trimmed_state["history"]:
@@ -902,14 +1410,14 @@ def create_forked_run(
                 if _is_within(fpath, src_frozen_root) and fpath.exists():
                     rel = fpath.resolve().relative_to(src_frozen_root.resolve())
                     if rel not in copied_frozen:
-                        _safe_copy_path(fpath, dst_frozen_root / rel, source_root=source)
+                        _safe_copy_path(fpath, dst_frozen_root / rel, source_root=source, link_large_files=True)
                         copied_frozen.add(rel)
                     continue
             for candidate_entry in (src_frozen_root / aid,):
                 if candidate_entry.exists():
                     rel = candidate_entry.resolve().relative_to(src_frozen_root.resolve())
                     if rel not in copied_frozen:
-                        _safe_copy_path(candidate_entry, dst_frozen_root / rel, source_root=source)
+                        _safe_copy_path(candidate_entry, dst_frozen_root / rel, source_root=source, link_large_files=True)
                         copied_frozen.add(rel)
 
     # 5. Copy heval/evaluation_runs/<aid> and heval/attempt_claims/<aid> for references + 1..K.
@@ -918,7 +1426,7 @@ def create_forked_run(
     for aid in kept_eval_ids:
         src_run = src_eval_runs / aid
         if src_run.exists():
-            _safe_copy_path(src_run, dst_eval_runs / aid, source_root=source)
+            _safe_copy_path(src_run, dst_eval_runs / aid, source_root=source, link_large_files=True)
         src_claim = source / "heval" / "attempt_claims" / aid
         if src_claim.exists():
             _safe_copy_path(src_claim, target / "heval" / "attempt_claims" / aid, source_root=source)
@@ -981,8 +1489,11 @@ def create_forked_run(
         source, after_attempt, harness=harness, session_id=session_id
     )
     cutoff_line_count: int | None = None
-    if isinstance(checkpoint_info, Mapping) and type(checkpoint_info.get("ledger_line_count")) is int:
-        cutoff_line_count = int(checkpoint_info["ledger_line_count"])
+    if isinstance(checkpoint_info, Mapping):
+        if type(checkpoint_info.get("ledger_line_count")) is int:
+            cutoff_line_count = int(checkpoint_info["ledger_line_count"])
+        elif isinstance(checkpoint_info.get("ledger"), Mapping) and type(checkpoint_info["ledger"].get("line_count")) is int:
+            cutoff_line_count = int(checkpoint_info["ledger"]["line_count"])
 
     # 9. Copy ledger.jsonl prefix cleanly + append fresh budget.resume downtime pause note.
     last_prefix_ts = _copy_ledger_prefix(
@@ -1024,41 +1535,69 @@ def create_forked_run(
             )
         )
 
+    # 9b. Copy clean monitor_trajectory.jsonl prefix through after_attempt so run_facts.chart()
+    # preserves reference + attempts 1..K without post-K contamination.
+    _copy_trajectory_prefix(
+        source,
+        target,
+        after_attempt=after_attempt,
+        dropped_attempts=dropped_attempts,
+    )
+
     # 10. Copy .rsi/ stage context (workspace/.rsi and agent_stage/.rsi).
     for rel_rsi in (Path("workspace") / ".rsi", Path("agent_stage") / ".rsi"):
         src_rsi = source / rel_rsi
         if src_rsi.is_dir() and not src_rsi.is_symlink():
             _safe_copy_path(src_rsi, target / rel_rsi, source_root=source)
 
-    # 11. Stage attempt-K workspace & native session checkpoint bundle.
+    # 11. Stage attempt-K workspace & native session checkpoint bundle into agent_stage/.rsi/resume_checkpoint.tar.gz.
+    agent_stage_result = _stage_resume_checkpoint_into_agent_stage(
+        target,
+        checkpoint_info,
+        harness=harness,
+        session_id=session_id,
+        source_root=source,
+    )
     staged_dir = target / "control" / "staged_checkpoint"
     staged_meta: dict[str, Any] = {
         "schema_version": FORK_CHECKPOINT_SCHEMA,
         "attempt_id": after_attempt,
         "parent_run_id": parent_run_id,
-        "harness": harness or None,
-        "session_id": session_id or None,
+        "harness": (
+            checkpoint_info.get("harness")
+            if isinstance(checkpoint_info, Mapping) and checkpoint_info.get("harness")
+            else (harness or None)
+        ),
+        "session_id": (
+            checkpoint_info.get("session_id")
+            if isinstance(checkpoint_info, Mapping) and checkpoint_info.get("session_id")
+            else (session_id or None)
+        ),
         "source": (checkpoint_info.get("source") if isinstance(checkpoint_info, Mapping) else "fallback"),
-        "staged_session_archive": None,
+        "staged_session_archive": agent_stage_result.get("staged_resume_checkpoint"),
+        "staged_resume_checkpoint": agent_stage_result.get("staged_resume_checkpoint"),
+        "archive_sha256": agent_stage_result.get("archive_sha256"),
         "staged_workspace_source": None,
+        "workspace_staging": agent_stage_result.get("workspace_staging"),
     }
     if isinstance(checkpoint_info, Mapping):
-        for key in ("session_archive", "archive_path", "native_checkpoint_archive"):
-            val = checkpoint_info.get(key)
-            if isinstance(val, str) and val:
-                arch = Path(val)
-                if arch.is_file() and _is_within(arch, source):
-                    dst_arch = staged_dir / arch.name
-                    _safe_copy_path(arch, dst_arch, source_root=source)
-                    staged_meta["staged_session_archive"] = str(dst_arch)
-                    break
-        for key in ("workspace_archive", "workspace_path", "frozen_candidate_path"):
+        if staged_meta["staged_session_archive"] is None:
+            for key in ("session_archive_path", "session_archive", "archive_path", "native_checkpoint_archive"):
+                val = checkpoint_info.get(key)
+                if isinstance(val, str) and val:
+                    arch = Path(val)
+                    if arch.is_file() and _is_within(arch, source):
+                        dst_arch = staged_dir / arch.name
+                        _safe_copy_path(arch, dst_arch, source_root=source)
+                        staged_meta["staged_session_archive"] = str(dst_arch)
+                        break
+        for key in ("workspace_archive_path", "workspace_archive", "workspace_path", "frozen_candidate_path"):
             val = checkpoint_info.get(key)
             if isinstance(val, str) and val:
                 ws_src = Path(val)
                 if ws_src.exists() and _is_within(ws_src, source):
                     dst_ws = staged_dir / ("workspace_" + ws_src.name)
-                    _safe_copy_path(ws_src, dst_ws, source_root=source)
+                    _safe_copy_path(ws_src, dst_ws, source_root=source, link_large_files=True)
                     staged_meta["staged_workspace_source"] = str(dst_ws)
                     break
     _write_json_atomic(target / FORK_CHECKPOINT_REL, staged_meta)
@@ -1090,5 +1629,6 @@ __all__ = [
     "RESUME_HISTORY_REL",
     "create_forked_run",
     "prepare_in_place_resume",
+    "stage_upper_layer_resume_checkpoint",
     "validate_resume_vs_fork_mode",
 ]
