@@ -311,7 +311,7 @@ def retain_local_native_trace(workdir: Path, *, destination: Path, engine: str, 
 
 
 def retain_worker_native_checkpoint(compute,lease,*,workdir,destination,engine,session_id,spec,secrets=(),resolver=None):
-    from multivac_rsi.runner.native_checkpoint import ARCHIVE_REL as CHECKPOINT_ARCHIVE, RECEIPT_REL as CHECKPOINT_RECEIPT, validate_native_checkpoint
+    from multivac_rsi.runner.native_checkpoint import ARCHIVE_REL as CHECKPOINT_ARCHIVE, RECEIPT_REL as CHECKPOINT_RECEIPT, canonical_engine_name, validate_native_checkpoint
     if spec.native_checkpoint=='disabled':return {'retained':False,'mode':'disabled'}
     destination=Path(destination);destination.mkdir(parents=True,exist_ok=True,mode=0o700);os.chmod(destination,0o700)
     session_fact={}
@@ -325,11 +325,11 @@ def retain_worker_native_checkpoint(compute,lease,*,workdir,destination,engine,s
         return result
     try:
         receipt,receipt_path=_worker_receipt(compute,lease,str(PurePosixPath(workdir)/CHECKPOINT_RECEIPT),resolver,session_fact)
-        if not exports_native_checkpoint(engine) or receipt.get('ok') is not True or receipt.get('engine')!=engine or receipt.get('session_id')!=session_id:
+        if not exports_native_checkpoint(engine) or receipt.get('ok') is not True or canonical_engine_name(receipt.get('engine'))!=canonical_engine_name(engine) or receipt.get('session_id')!=session_id:
             raise TraceEvidenceError('worker did not export selected native checkpoint')
         ref=compute.get(lease,str(PurePosixPath(workdir)/CHECKPOINT_ARCHIVE))
         source=_resolve(compute,ref,resolver)
-        verified=validate_native_checkpoint(source,session_id=session_id,max_bytes=spec.max_bytes,secrets=secrets)
+        verified=validate_native_checkpoint(source,session_id=session_id,max_bytes=spec.max_bytes,secrets=secrets,engine=engine)
         if any(receipt.get(key)!=value for key,value in verified.items()):
             raise TraceEvidenceError('checkpoint receipt differs from retained bytes')
         target=destination/'native_checkpoint.tar.gz'
@@ -398,7 +398,7 @@ def _pull_checkpoint_snapshot(compute, lease, *, workdir, destination, engine, s
                 and existing.get("archive_sha256") == receipt_sha):
             return existing
         with _ephemeral_pull(compute, lease, str(PurePosixPath(workdir) / CP_ARCHIVE), resolver) as path:
-            verified = validate_native_checkpoint(path, session_id=session_id, max_bytes=spec.max_bytes, secrets=secrets)
+            verified = validate_native_checkpoint(path, session_id=session_id, max_bytes=spec.max_bytes, secrets=secrets, engine=engine)
             if any(receipt.get(key) != value for key, value in verified.items()):
                 return None
             try:
@@ -433,7 +433,7 @@ def _keep_checkpoint_snapshot(destination: Path, path: Path, verified: dict) -> 
 
 
 def accept_native_checkpoint_snapshot(destination: Path, *, session_id: str, spec: AgentEvidenceSpec,
-                                      secrets=()) -> dict | None:
+                                      secrets=(), engine: str | None = None) -> dict | None:
     """Make the newest pulled checkpoint snapshot the retained checkpoint, or None.
 
     Called only when the end-of-session checkpoint was not retained. The
@@ -450,7 +450,7 @@ def accept_native_checkpoint_snapshot(destination: Path, *, session_id: str, spe
     if not archive.is_file() or archive.is_symlink() or target.exists() or target.is_symlink():
         return None
     try:
-        verified = validate_native_checkpoint(archive, session_id=session_id, max_bytes=spec.max_bytes, secrets=secrets)
+        verified = validate_native_checkpoint(archive, session_id=session_id, max_bytes=spec.max_bytes, secrets=secrets, engine=engine)
         previous = json.loads(receipt_path.read_text(encoding="utf-8")) if receipt_path.is_file() else {}
     except Exception as error:
         _note_pull(destination, "native_checkpoint", "snapshot_unusable", error)

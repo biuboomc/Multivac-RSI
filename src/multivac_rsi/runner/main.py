@@ -517,6 +517,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="create a harness/<engine>/ tree for every registered engine and exit")
     p.add_argument("--export-native-trace", action="store_true",
                    help="export the running session's native trace beside it and exit (controller stop)")
+    p.add_argument("--resume-checkpoint", default=os.environ.get("RSI_RESUME_CHECKPOINT"),
+                   help="path to a validated native checkpoint tar.gz archive to restore before start")
     args = p.parse_args(argv)
     if args.harness:
         # The engine this process resolved to, back where everything that is
@@ -644,6 +646,31 @@ def _run_harness(args, workdir, *, evidence=None, sensitive=()):
     except Exception as error:
         return startup_exit("configuration_error", _redacted(str(error), sensitive), caps.name,
                             error_type=type(error).__name__)
+    if start_cfg.get("resume_checkpoint"):
+        try:
+            from multivac_rsi.runner.native_checkpoint import restore_native_checkpoint
+            from multivac_rsi.runner.workspace import HarnessSurface
+            restore_env = dict(os.environ)
+            if caps.name == "dsh" and "RSI_HARNESS_PROFILE" not in restore_env:
+                restore_env["RSI_HARNESS_PROFILE"] = str(
+                    HarnessSurface(Path(workdir), "dsh", mount_root=start_cfg.get("mount_root")).paths.profile
+                )
+            restored = restore_native_checkpoint(
+                Path(str(start_cfg["resume_checkpoint"])),
+                harness=harness,
+                workdir=Path(workdir),
+                session_id=session_id,
+                env=restore_env,
+                max_bytes=evidence.max_bytes,
+                secrets=sensitive,
+                overwrite=True,
+            )
+            if "native_session_restore" not in start_cfg and isinstance(restored.get("binding"), dict):
+                start_cfg["native_session_restore"] = dict(restored["binding"])
+            start_cfg["_restored_from_checkpoint"] = True
+        except Exception as error:
+            return startup_exit("checkpoint_restore_error", _redacted(str(error), sensitive), caps.name,
+                                error_type=type(error).__name__)
     try:
         harness.start(workdir=workdir, config=start_cfg)
     except Exception as error:
@@ -713,6 +740,24 @@ def _start_config(args, *, workdir: Path | None = None) -> dict:
                 if not isinstance(staged_doc["fresh_session_recovery"], dict):
                     raise ValueError("staged .rsi/start.json fresh_session_recovery must be an object")
                 start_cfg["fresh_session_recovery"] = staged_doc["fresh_session_recovery"]
+            if (
+                staged_doc.get("resume_checkpoint") is not None
+                and "resume_checkpoint" not in start_cfg
+                and not start_cfg.get("fresh_session")
+            ):
+                start_cfg["resume_checkpoint"] = str(staged_doc["resume_checkpoint"])
+    cli_resume_ckpt = getattr(args, "resume_checkpoint", None) or os.environ.get("RSI_RESUME_CHECKPOINT")
+    if cli_resume_ckpt and "resume_checkpoint" not in start_cfg and not start_cfg.get("fresh_session"):
+        start_cfg["resume_checkpoint"] = str(cli_resume_ckpt)
+    elif (
+        workdir is not None
+        and "resume_checkpoint" not in start_cfg
+        and "native_session_restore" not in start_cfg
+        and not start_cfg.get("fresh_session")
+    ):
+        staged_ckpt = Path(workdir) / ".rsi" / "resume_checkpoint.tar.gz"
+        if staged_ckpt.is_file() and not staged_ckpt.is_symlink():
+            start_cfg["resume_checkpoint"] = str(staged_ckpt)
     return start_cfg
 
 
@@ -771,6 +816,11 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
             if not isinstance(prompt, str) or not prompt.strip():
                 if layer_role == "layer" and layer_opening_sent:
                     prompt = ""
+                elif start_cfg.get("_restored_from_checkpoint"):
+                    prompt = (
+                        "Session restored from attempt checkpoint. Inspect your workspace and "
+                        "current evaluation status, then continue research from this point."
+                    )
                 else:
                     raise ValueError('native continuation requires its original recorded input')
         else:

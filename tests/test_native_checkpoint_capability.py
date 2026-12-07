@@ -19,8 +19,8 @@ from multivac_rsi.harness_engine import (BUILTIN_ENGINES, exports_native_checkpo
 from multivac_rsi.runner.trace_evidence import AgentEvidenceSpec
 from multivac_rsi.trace_retention import pull_native_checkpoint_snapshot, retain_worker_native_checkpoint
 
-#: What the platform did before this was a declaration: DSH alone.
-BEFORE = {name: name == "dsh" for name in BUILTIN_ENGINES}
+#: Phase 1 engines declaring native checkpoint export: DSH, Codex, Claude Code.
+BEFORE = {name: name in {"dsh", "codex", "claude-code"} for name in BUILTIN_ENGINES}
 
 
 def test_the_five_shipped_engines_answer_as_the_name_check_did():
@@ -100,14 +100,14 @@ def test_an_outside_engine_that_declares_checkpoints_is_retained_like_dsh(tmp_pa
 def test_the_runner_refuses_a_required_checkpoint_by_the_declaration(tmp_path):
     from multivac_rsi.runner.native_checkpoint import export_native_checkpoint
     from multivac_rsi.runner.trace_evidence import TraceEvidenceError
-    codex = harness_engine_class("codex")()
+    pi = harness_engine_class("pi")()
     with pytest.raises(TraceEvidenceError, match="unsupported by this harness"):
-        export_native_checkpoint(codex, session_id="s", destination=tmp_path / "x.tar.gz", max_bytes=1)
+        export_native_checkpoint(pi, session_id="s", destination=tmp_path / "x.tar.gz", max_bytes=1)
 
 
 # -- an engine that declares no native checkpoint: not applicable, never a failure --
 
-@pytest.mark.parametrize("engine", ["pi", "opencode", "claude-code"])
+@pytest.mark.parametrize("engine", ["pi", "opencode"])
 def test_optional_retention_on_an_engine_without_checkpoints_is_not_applicable(tmp_path, engine):
     """Layered runs with a pi or opencode lower engine recorded native_checkpoint_retained: FAIL."""
     from multivac_rsi.agent_driver import AgentDriverSpec
@@ -165,13 +165,14 @@ def required_config(tmp_path, harness):
     return path
 
 
-@pytest.mark.parametrize("harness", ["pi", "opencode", "claude-code"])
+@pytest.mark.parametrize("harness", ["pi", "opencode"])
 def test_preflight_refuses_a_required_checkpoint_the_engine_cannot_export(tmp_path, harness):
     from multivac_rsi.harness_engine import native_checkpoint_refusal
     from multivac_rsi.run_config import RunConfig
     assert native_checkpoint_refusal(harness, {"native_checkpoint": "optional"}) is None
-    assert native_checkpoint_refusal("dsh", {"native_checkpoint": "required"}) is None
-    assert "codex" in native_checkpoint_refusal("codex", {"native_checkpoint": "required"})
+    for supported in ("dsh", "codex", "claude-code"):
+        assert native_checkpoint_refusal(supported, {"native_checkpoint": "required"}) is None
+    assert "pi" in native_checkpoint_refusal("pi", {"native_checkpoint": "required"})
     with pytest.raises(ValueError, match="declares no native checkpoint export"):
         RunConfig.load(required_config(tmp_path, harness)).check()
 

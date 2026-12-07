@@ -157,6 +157,7 @@ def agent_cpu_argv(
     max_turns: int | None = None,
     python: str = "python3",
     session_id: str | None = None,
+    resume_checkpoint: str | None = None,
 ) -> list[str]:
     # One harness process. The agent continues inside that process.
     argv = [
@@ -172,6 +173,8 @@ def agent_cpu_argv(
     ]
     if session_id is not None:
         argv.extend(["--session-id", session_id])
+    if resume_checkpoint:
+        argv.extend(["--resume-checkpoint", str(resume_checkpoint)])
     return argv
 
 
@@ -1399,6 +1402,11 @@ def _apply_session_replacement_patch(
             runtime["native_resume_input"] = str(patch["native_resume_input"])
         else:
             runtime.pop("native_resume_input", None)
+    if "resume_checkpoint" in patch:
+        if patch["resume_checkpoint"] is not None:
+            runtime["resume_checkpoint"] = str(patch["resume_checkpoint"])
+        else:
+            runtime.pop("resume_checkpoint", None)
     fresh_session = bool(patch.get("fresh_session", False))
     if fresh_session:
         runtime["fresh_session"] = True
@@ -1430,6 +1438,8 @@ def _apply_session_replacement_patch(
                 "opening_sent": bool(runtime.get("opening_sent", False)),
                 "native_session_restore": runtime.get("native_session_restore"),
             }
+            if runtime.get("resume_checkpoint") is not None:
+                payload["resume_checkpoint"] = str(runtime["resume_checkpoint"])
             if runtime.get("fresh_session"):
                 payload["fresh_session"] = True
                 if runtime.get("fresh_session_recovery") is not None:
@@ -1792,6 +1802,7 @@ def _run_agent_cpu_worker(
     unresponsive_timeout_s: Any = None,
     is_worker_live: Any = None,
     fast_fail_probe: Any = None,
+    resume_checkpoint: str | Path | None = None,
 ) -> ExecResult:
     """One Host lease, one container process. The process decides the next turn.
 
@@ -1885,6 +1896,32 @@ def _run_agent_cpu_worker(
                 inherited = on_ready(compute, lid)
             stage.name = "staging"
             try:
+                worker_resume_ckpt: str | None = None
+                if resume_checkpoint is not None:
+                    rc_src = Path(resume_checkpoint)
+                    if rc_src.is_symlink() or not rc_src.is_file():
+                        raise ValueError("resume_checkpoint must be an existing regular file")
+                    worker_resume_ckpt = f"{work}/.rsi/resume_checkpoint.tar.gz"
+                    if stage_dir is not None:
+                        staged_rsi = Path(stage_dir) / ".rsi"
+                        staged_rsi.mkdir(parents=True, exist_ok=True)
+                        staged_rc = staged_rsi / "resume_checkpoint.tar.gz"
+                        if staged_rc.is_symlink():
+                            raise ValueError("staged resume_checkpoint cannot be a symlink")
+                        if rc_src.resolve() != staged_rc.resolve():
+                            import shutil
+                            shutil.copy2(rc_src, staged_rc)
+                            os.chmod(staged_rc, 0o600)
+                    elif callable(getattr(compute, "put", None)):
+                        compute.put(lid, str(rc_src), worker_resume_ckpt)
+                    else:
+                        worker_resume_ckpt = str(rc_src)
+                    merged["RSI_RESUME_CHECKPOINT"] = worker_resume_ckpt
+                elif stage_dir is not None:
+                    staged_rc = Path(stage_dir) / ".rsi" / "resume_checkpoint.tar.gz"
+                    if staged_rc.is_file() and not staged_rc.is_symlink():
+                        worker_resume_ckpt = f"{work}/.rsi/resume_checkpoint.tar.gz"
+                        merged["RSI_RESUME_CHECKPOINT"] = worker_resume_ckpt
                 if stage_dir is not None:
                     stage_agent_files(
                         compute, lid, stage_dir/'.rsi' if stage_metadata_only else stage_dir,
@@ -1955,6 +1992,7 @@ def _run_agent_cpu_worker(
                     max_turns=max_turns,
                     python=python,
                     session_id=session_id,
+                    resume_checkpoint=worker_resume_ckpt,
                 )
                 # The configured bound always; the platform default only where the
                 # backend can apply it (exec_inactivity_s), on either path.
@@ -2040,13 +2078,13 @@ def _run_agent_cpu_worker(
                         # Optional mode does not raise; it still prefers the
                         # newest whole-turn snapshot to having none.
                         accept_native_checkpoint_snapshot(evid / "native_checkpoint", session_id=session_id,
-                            spec=native_evidence, secrets=credential_values(merged))
+                            spec=native_evidence, secrets=credential_values(merged), engine=harness)
                 except TraceEvidenceError:
                     # As for the trace: a checkpoint pulled at a turn boundary
                     # while the session ran is a valid checkpoint of a prefix of
                     # it, so a lost end costs the tail rather than all of it.
                     if accept_native_checkpoint_snapshot(evid / "native_checkpoint", session_id=session_id,
-                            spec=native_evidence, secrets=credential_values(merged)) is None:
+                            spec=native_evidence, secrets=credential_values(merged), engine=harness) is None:
                         marker = _evidence_marker(result, stop="checkpoint_capture_error", harness=harness,
                             error="required native checkpoint was not retained", session_id=session_id)
                         result = ExecResult(result.exit_code or 1, result.stdout + "\n" + marker + "\n",

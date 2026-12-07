@@ -598,6 +598,76 @@ class DshHarness(CliHarnessGlue):
                         sources.append(TraceSource(profile, path.relative_to(profile).as_posix(), label, format="zstd_jsonl"))
         return tuple(sources)
 
+    def checkpoint_sources(self, session_id: str) -> tuple:
+        from pathlib import PurePosixPath
+        active_sid = self.active_session_id(session_id)
+        return tuple(
+            source for source in self.trace_sources(session_id)
+            if source.kind == "native_jsonl"
+            and source.format == "zstd_jsonl"
+            and PurePosixPath(source.relative_path).parent.name == active_sid
+        )
+
+    def restore_checkpoint(
+        self,
+        archive_path: Path,
+        workdir: Path,
+        session_id: str,
+        *,
+        max_bytes: int = 64 * 1024 * 1024,
+        secrets=(),
+        env: Mapping[str, str] | None = None,
+        overwrite: bool = False,
+    ) -> dict:
+        import hashlib
+        from pathlib import PurePosixPath
+        import tarfile
+        from multivac_rsi.runner.native_checkpoint import (
+            TraceEvidenceError,
+            _write_restored_file,
+            validate_native_checkpoint,
+        )
+        from multivac_rsi.runner.workspace import HarnessSurface
+
+        archive_path = Path(archive_path)
+        workdir = Path(workdir)
+        verified = validate_native_checkpoint(
+            archive_path,
+            session_id=session_id,
+            max_bytes=max_bytes,
+            secrets=secrets,
+            engine="dsh",
+        )
+        if self._surface is not None:
+            profile = self._surface.paths.profile
+        elif env and env.get("RSI_HARNESS_PROFILE"):
+            profile = Path(str(env["RSI_HARNESS_PROFILE"]))
+        else:
+            profile = HarnessSurface(workdir, "dsh").paths.profile
+        relative = PurePosixPath(verified["session_relative_path"])
+        with tarfile.open(archive_path, "r:gz") as archive:
+            raw = archive.extractfile(relative.as_posix()).read()
+        if hashlib.sha256(raw).hexdigest() != verified["session_sha256"]:
+            raise TraceEvidenceError("checkpoint changed after validation")
+        dest = _write_restored_file(profile, relative, raw, overwrite=overwrite)
+        binding = {
+            "session_id": verified["session_id"],
+            "session_relative_path": verified["session_relative_path"],
+            "session_sha256": verified["session_sha256"],
+            "minimum_seq": verified["minimum_seq"],
+        }
+        self._native_restore = dict(binding)
+        return {
+            "ok": True,
+            "engine": "dsh",
+            "schema_version": verified["schema_version"],
+            "session_id": verified["session_id"],
+            "native_session_id": verified["session_id"],
+            "restored_paths": [str(dest)],
+            "binding": binding,
+            "archive_sha256": verified["archive_sha256"],
+        }
+
     def live_trace_sources(self, session_id: str) -> tuple:
         """What runner.live_stream reads while a turn runs: the events file, which runner.dsh_live_events
         writes as each event arrives. Not the runtime's own ``session.v3.jsonl.zstd``: a compressed stream
@@ -1075,6 +1145,7 @@ class CodexHarness(CliHarnessGlue):
     driver_defaults = {"provider": "newapi"}
     prompt_delivery = "stdin"
     native_trace_export = True
+    native_checkpoint_export = True
     #: How this engine's archived session trace is read as activity
     #: (:mod:`multivac_rsi.activity.native`). A reference, so the runner imports no reader.
     native_activity = "multivac_rsi.activity.native:codex"
@@ -1095,6 +1166,16 @@ class CodexHarness(CliHarnessGlue):
         return _CODEX_DISABLED_FEATURES
 
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
+        raw_restore = config.get("native_session_restore") if config else None
+        if raw_restore is not None:
+            if not isinstance(raw_restore, Mapping):
+                raise ValueError("native session restoration must be a checkpoint binding")
+            self._native_restore = dict(raw_restore)
+            pinned = raw_restore.get("thread_id") or raw_restore.get("native_session_id")
+            self._restored_thread_id = str(pinned).strip() if isinstance(pinned, str) and pinned.strip() else None
+        else:
+            self._native_restore = None
+            self._restored_thread_id = None
         super().start(workdir=workdir, config=config)
         assert self._surface is not None
         seed_platform_skills(self._surface)
@@ -1238,6 +1319,83 @@ class CodexHarness(CliHarnessGlue):
             sources.append(TraceSource(self._codex_home(), path.relative_to(self._codex_home()).as_posix(), label))
         return tuple(sources)
 
+    def checkpoint_sources(self, session_id: str) -> tuple:
+        from multivac_rsi.runner.trace_evidence import TraceSource
+        ignored = set(getattr(self, "_ignored_rollouts", ()) or ())
+        candidates = [p for p in self._rollouts() if p.resolve() not in ignored]
+        if not candidates:
+            return ()
+        candidates.sort(key=lambda p: (p.stat().st_mtime_ns, p.name), reverse=True)
+        root = self._codex_home()
+        primary = candidates[0]
+        return (
+            TraceSource(root, primary.relative_to(root).as_posix(), f"native/{primary.name}", format="jsonl"),
+        )
+
+    def restore_checkpoint(
+        self,
+        archive_path: Path,
+        workdir: Path,
+        session_id: str,
+        *,
+        max_bytes: int = 64 * 1024 * 1024,
+        secrets=(),
+        env: Mapping[str, str] | None = None,
+        overwrite: bool = False,
+    ) -> dict:
+        import hashlib
+        from pathlib import PurePosixPath
+        import tarfile
+        from multivac_rsi.runner.native_checkpoint import (
+            TraceEvidenceError,
+            _write_restored_file,
+            validate_native_checkpoint,
+        )
+
+        archive_path = Path(archive_path)
+        workdir = Path(workdir)
+        verified = validate_native_checkpoint(
+            archive_path,
+            session_id=session_id,
+            max_bytes=max_bytes,
+            secrets=secrets,
+            engine="codex",
+        )
+        codex_home = Path(str(env["CODEX_HOME"])) if (env and env.get("CODEX_HOME")) else (workdir / ".codex")
+        restored_paths: list[str] = []
+        with tarfile.open(archive_path, "r:gz") as archive:
+            for item in verified["files"]:
+                rel = PurePosixPath(item["path"])
+                raw = archive.extractfile(rel.as_posix()).read()
+                if hashlib.sha256(raw).hexdigest() != item["sha256"]:
+                    raise TraceEvidenceError("checkpoint changed after validation")
+                dest = _write_restored_file(codex_home, rel, raw, overwrite=overwrite)
+                restored_paths.append(str(dest))
+        meta = verified.get("metadata") if isinstance(verified.get("metadata"), dict) else {}
+        thread_id = str(meta.get("thread_id") or verified.get("native_session_id") or session_id)
+        binding = {
+            "engine": "codex",
+            "session_id": verified["session_id"],
+            "native_session_id": thread_id,
+            "thread_id": thread_id,
+            "session_relative_path": verified["session_relative_path"],
+            "session_sha256": verified["session_sha256"],
+        }
+        self._native_restore = dict(binding)
+        self._restored_thread_id = thread_id
+        self._fresh_session = False
+        return {
+            "ok": True,
+            "engine": "codex",
+            "schema_version": verified["schema_version"],
+            "session_id": verified["session_id"],
+            "native_session_id": thread_id,
+            "thread_id": thread_id,
+            "restored_paths": restored_paths,
+            "binding": binding,
+            "archive_sha256": verified["archive_sha256"],
+        }
+
     def _install_profile(self) -> None:
         """Render the harness profile as Codex's global ``AGENTS.md`` and user skills, every turn."""
         if self._surface is not None:
@@ -1322,7 +1480,12 @@ class CodexHarness(CliHarnessGlue):
 
     def _engine_env(self) -> dict[str, str]:
         env = super()._engine_env()
-        if self._codex_base_url() and self._workdir is not None:
+        if self._workdir is not None and (
+            self._codex_base_url()
+            or getattr(self, "_native_restore", None)
+            or getattr(self, "_restored_thread_id", None)
+            or self._rollouts()
+        ):
             env["CODEX_HOME"] = str(self._codex_home())
         return env
 
@@ -1355,15 +1518,20 @@ class CodexHarness(CliHarnessGlue):
         # A restarted runner continues the session its CODEX_HOME already holds unless
         # fresh-session recovery explicitly requests a new rollout (and refuses to resume
         # an old rollout if turn 0 failed before creating a new one).
+        pinned_thread = getattr(self, "_restored_thread_id", None)
         if getattr(self, "_fresh_session", False):
             resuming = False
+            pinned_thread = None
+        elif pinned_thread:
+            resuming = resume_mode and bool(self._rollouts())
         elif ignored_rollouts:
             resuming = resume_mode and any(p.resolve() not in ignored_rollouts for p in self._rollouts())
         else:
             resuming = resume_mode and (turn_i > 0 or bool(self._rollouts()))
         if resuming:
             # `exec resume` takes no --sandbox; the mode is a config value there.
-            argv = [binary, "-a", "never", "exec", "resume", "--last", "--skip-git-repo-check",
+            resume_target = str(pinned_thread) if pinned_thread else "--last"
+            argv = [binary, "-a", "never", "exec", "resume", resume_target, "--skip-git-repo-check",
                     "-c", f"sandbox_mode={_toml_string(sandbox)}"]
         else:
             argv = [binary, "-a", "never", "exec"]
@@ -2215,6 +2383,7 @@ class ClaudeCodeHarness(CliHarnessGlue):
                      "ANTHROPIC_DEFAULT_OPUS_MODEL", "CLAUDE_CODE_SUBAGENT_MODEL")
     prompt_delivery = "stdin"
     native_trace_export = True
+    native_checkpoint_export = True
     #: How this engine's archived session trace is read as activity
     #: (:mod:`multivac_rsi.activity.native`). A reference, so the runner imports no reader.
     native_activity = "multivac_rsi.activity.native:claude_code"
@@ -2227,6 +2396,16 @@ class ClaudeCodeHarness(CliHarnessGlue):
     _SESSION_EPOCHS_FILE = "multivac_session_epochs.json"
 
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
+        raw_restore = config.get("native_session_restore") if config else None
+        if raw_restore is not None:
+            if not isinstance(raw_restore, Mapping):
+                raise ValueError("native session restoration must be a checkpoint binding")
+            self._native_restore = dict(raw_restore)
+            pinned = raw_restore.get("session_uuid") or raw_restore.get("native_session_id")
+            self._pinned_session_uuid = str(pinned).strip() if isinstance(pinned, str) and pinned.strip() else None
+        else:
+            self._native_restore = None
+            self._pinned_session_uuid = None
         super().start(workdir=workdir, config=config)
         assert self._surface is not None
         self._session_epochs: dict[str, int] = {}
@@ -2317,11 +2496,16 @@ class ClaudeCodeHarness(CliHarnessGlue):
         return epoch
 
     def _session_uuid(self, session_id: str | None, *, epoch: int | None = None) -> str:
+        if epoch is None:
+            pinned = getattr(self, "_pinned_session_uuid", None)
+            if isinstance(pinned, str) and pinned.strip():
+                return pinned.strip()
         target_epoch = self._current_epoch(session_id) if epoch is None else epoch
         return self._session_uuid_for_epoch(session_id, target_epoch)
 
     def reset_session_for_refusal(self, session_id: str | None = None) -> int:
         """Advance and persist the session epoch so the next turn starts a fresh native session."""
+        self._pinned_session_uuid = None
         key = session_id or "default"
         new_epoch = self._current_epoch(session_id) + 1
         epochs = self._read_session_epochs()
@@ -2380,6 +2564,102 @@ class ClaudeCodeHarness(CliHarnessGlue):
                 label = _dedup_trace_label(label, used_labels)
                 sources.append(TraceSource(root, path.relative_to(root).as_posix(), label))
         return tuple(sources)
+
+    @staticmethod
+    def _encode_project_dir(workdir: Path) -> str:
+        resolved = str(Path(workdir).resolve())
+        return re.sub(r"[^A-Za-z0-9-]", "-", resolved)
+
+    def checkpoint_sources(self, session_id: str) -> tuple:
+        from multivac_rsi.runner.trace_evidence import TraceSource
+        if self._workdir is None:
+            return ()
+        root = self._config_dir()
+        active_uuid = self._session_uuid(session_id)
+        transcripts = self._transcripts(active_uuid)
+        if not transcripts:
+            return ()
+        sources = []
+        used_labels: set[str] = set()
+        for idx, path in enumerate(transcripts):
+            label = "native/session.jsonl" if idx == 0 else f"native/session-p{idx}.jsonl"
+            label = _dedup_trace_label(label, used_labels)
+            sources.append(TraceSource(root, path.relative_to(root).as_posix(), label, format="jsonl"))
+        return tuple(sources)
+
+    def restore_checkpoint(
+        self,
+        archive_path: Path,
+        workdir: Path,
+        session_id: str,
+        *,
+        max_bytes: int = 64 * 1024 * 1024,
+        secrets=(),
+        env: Mapping[str, str] | None = None,
+        overwrite: bool = False,
+    ) -> dict:
+        import hashlib
+        from pathlib import PurePosixPath
+        import tarfile
+        from multivac_rsi.runner.native_checkpoint import (
+            TraceEvidenceError,
+            _write_restored_file,
+            validate_native_checkpoint,
+        )
+
+        archive_path = Path(archive_path)
+        workdir = Path(workdir)
+        verified = validate_native_checkpoint(
+            archive_path,
+            session_id=session_id,
+            max_bytes=max_bytes,
+            secrets=secrets,
+            engine="claude-code",
+        )
+        config_dir = (
+            Path(str(env["CLAUDE_CONFIG_DIR"]))
+            if (env and env.get("CLAUDE_CONFIG_DIR"))
+            else (workdir / ".home" / ".claude")
+        )
+        meta = verified.get("metadata") if isinstance(verified.get("metadata"), dict) else {}
+        target_uuid = str(
+            meta.get("session_uuid")
+            or verified.get("native_session_id")
+            or self._session_uuid_for_epoch(session_id, 0)
+        )
+        project_slug = self._encode_project_dir(workdir)
+        primary_rel = PurePosixPath("projects") / project_slug / f"{target_uuid}.jsonl"
+        restored_paths: list[str] = []
+        with tarfile.open(archive_path, "r:gz") as archive:
+            for item in verified["files"]:
+                member_rel = PurePosixPath(item["path"])
+                raw = archive.extractfile(member_rel.as_posix()).read()
+                if hashlib.sha256(raw).hexdigest() != item["sha256"]:
+                    raise TraceEvidenceError("checkpoint changed after validation")
+                dest_rel = primary_rel if item.get("role") == "primary" else member_rel
+                dest = _write_restored_file(config_dir, dest_rel, raw, overwrite=overwrite)
+                restored_paths.append(str(dest))
+        binding = {
+            "engine": "claude-code",
+            "session_id": verified["session_id"],
+            "native_session_id": target_uuid,
+            "session_uuid": target_uuid,
+            "session_relative_path": primary_rel.as_posix(),
+            "session_sha256": verified["session_sha256"],
+        }
+        self._native_restore = dict(binding)
+        self._pinned_session_uuid = target_uuid
+        return {
+            "ok": True,
+            "engine": "claude-code",
+            "schema_version": verified["schema_version"],
+            "session_id": verified["session_id"],
+            "native_session_id": target_uuid,
+            "session_uuid": target_uuid,
+            "restored_paths": restored_paths,
+            "binding": binding,
+            "archive_sha256": verified["archive_sha256"],
+        }
 
     def _engine_env(self) -> dict[str, str]:
         env = super()._engine_env()
