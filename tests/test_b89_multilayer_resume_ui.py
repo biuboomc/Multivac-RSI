@@ -910,8 +910,6 @@ class TestRunsUILineageAndXSS(unittest.TestCase):
             found = {m.upper() for m in hex_re.findall(blob) if len(m) in (4, 7, 9)}
             self.assertLessEqual(found, eight, f"unauthorized hex colour in {label}: {sorted(found - eight)}")
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class TestB90bUpperLayerForkAuthorityAndFreshChildResume(unittest.TestCase):
@@ -1007,8 +1005,22 @@ class TestB90bUpperLayerForkAuthorityAndFreshChildResume(unittest.TestCase):
             self.assertEqual(plan_l0["latest_completed_attempt"], "att-001")
             from multivac_rsi.run_fork import rebind_control_host
             rebound = rebind_control_host(
-                {"agent": {"worker": {"gate": {"advertise_host": "10.0.0.1"}}, "env": {"HTTP_PROXY": "http://10.0.0.1:17890"}}},
+                {
+                    "agent": {
+                        "worker": {"gate": {"advertise_host": "10.0.0.1"}},
+                        "env": {
+                            "HTTP_PROXY": "http://10.0.0.1:17890",
+                            "NO_PROXY": "127.0.0.1,10.0.0.1,10.0.0.10",
+                            "OTHER_ENDPOINT": "http://10.0.0.10:8080",
+                        },
+                    }
+                },
                 target_control_host="10.0.0.2",
             )
             self.assertEqual(rebound["agent"]["worker"]["gate"]["advertise_host"], "10.0.0.2")
             self.assertEqual(rebound["agent"]["env"]["HTTP_PROXY"], "http://10.0.0.2:17890")
+            self.assertEqual(rebound["agent"]["env"]["NO_PROXY"], "127.0.0.1,10.0.0.2,10.0.0.10")
+            self.assertEqual(rebound["agent"]["env"]["OTHER_ENDPOINT"], "http://10.0.0.10:8080")
+
+if __name__ == "__main__":
+    unittest.main()

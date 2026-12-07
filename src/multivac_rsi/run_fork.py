@@ -23,6 +23,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import tarfile
 import tempfile
@@ -312,13 +313,14 @@ def rebind_control_host(cfg: Any, *, target_control_host: str | None = None) -> 
     old_hosts = [h for h in _extract_cfg_advertise_hosts(cfg) if h != new_host]
     if not old_hosts:
         return cfg
+    pattern = re.compile(
+        r"(?<![A-Za-z0-9._-])(?:"
+        + "|".join(re.escape(h) for h in sorted(old_hosts, key=len, reverse=True))
+        + r")(?![A-Za-z0-9._-])"
+    )
     def replace_str(obj: Any) -> Any:
         if isinstance(obj, str):
-            out = obj
-            for oh in old_hosts:
-                if oh in out:
-                    out = out.replace(oh, new_host)
-            return out
+            return pattern.sub(lambda _m: new_host, obj)
         if isinstance(obj, list):
             return [replace_str(item) for item in obj]
         if isinstance(obj, dict):
@@ -1120,6 +1122,7 @@ def prepare_in_place_resume(
     is_fresh_fork = (
         (root / FORK_LINEAGE_REL).is_file()
         and not (root / FORK_LINEAGE_REL).is_symlink()
+        and not _owner_path(root).is_symlink()
         and not _owner_path(root).exists()
         and verdict.get("reason") == "no_owner"
     )
