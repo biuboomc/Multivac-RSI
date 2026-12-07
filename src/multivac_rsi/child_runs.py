@@ -505,6 +505,8 @@ def fork_layer_chain(
                 )
             else:
                 auth_doc_out = src_auth_doc
+            from multivac_rsi.run_fork import refresh_forked_authority
+            auth_doc_out = refresh_forked_authority(dst_layer, auth_doc_out)
             _write_json_atomic(dst_layer / "control" / "authority.json", auth_doc_out)
         _copy_file_safe(source_root, src_layer / "control" / "observation.json", dst_layer / "control" / "observation.json")
         _copy_tree_safe(source_root, src_layer / "control" / "task", dst_layer / "control" / "task")
@@ -536,6 +538,10 @@ def fork_layer_chain(
                 _copy_file_safe(source_root, meta_src, dst_child_wrapper / meta_name)
             else:
                 rewritten = _rewrite_path_strings(parsed, replacements)
+                if meta_name in ("source.json", "overlay.json"):
+                    from multivac_rsi.run_fork import rebind_control_host, _extract_cfg_advertise_hosts
+                    parent_hosts = _extract_cfg_advertise_hosts(src_cfg) if isinstance(src_cfg, dict) else ()
+                    rewritten = rebind_control_host(rewritten, extra_old_hosts=parent_hosts)
                 if meta_name == "child.json" and isinstance(rewritten, dict):
                     rewritten["state"] = "interrupted"
                     rewritten.pop("ended_at", None)

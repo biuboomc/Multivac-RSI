@@ -1327,5 +1327,116 @@ class TestRunConfigCLI(unittest.TestCase):
 
 
 
+
+
+class TestBatch90cForkAuthorityRefresh(unittest.TestCase):
+    def test_refresh_forked_authority_updates_only_evaluator_fingerprint(self) -> None:
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from multivac_rsi.run_authority import RunAuthority, bind_run_authority
+        from multivac_rsi.run_fork import refresh_forked_authority
+
+        with tempfile.TemporaryDirectory() as td:
+            run_dir = Path(td)
+            (run_dir / "control").mkdir(parents=True)
+            (run_dir / "control" / "run_config.json").write_text("{}", encoding="utf-8")
+
+            old_cfg = {
+                "task_spec": {"run_id": "run-1", "task_id": "task-1", "budget": {"wall_s": 100}},
+                "run_intent": {
+                    "run_id": "run-1",
+                    "task_id": "task-1",
+                    "evaluation": {
+                        "evaluator_runtime": {"fingerprint": "layer@sha256:old", "timeout_s": 60}
+                    },
+                },
+            }
+            old_auth = RunAuthority(old_cfg).document()
+
+            fake_prepared = SimpleNamespace(
+                host=SimpleNamespace(
+                    run_intent=SimpleNamespace(
+                        to_dict=lambda: {
+                            "evaluation": {
+                                "evaluator_runtime": {"fingerprint": "layer@sha256:new", "timeout_s": 60}
+                            }
+                        }
+                    )
+                )
+            )
+            fake_cfg = SimpleNamespace(
+                check=lambda: SimpleNamespace(),
+                task_setup=None,
+                task_setup_options={},
+                child_control=None,
+                package=None,
+                observation_preflight=lambda _pkg: (None, None),
+            )
+            with patch("multivac_rsi.run_config.RunConfig.load", return_value=fake_cfg), \
+                 patch("multivac_rsi.task_setup.DefaultTaskSetup.prepare_package", return_value=fake_prepared):
+                refreshed = refresh_forked_authority(run_dir, old_auth)
+
+            self.assertEqual(
+                refreshed["configuration"]["run_intent"]["evaluation"]["evaluator_runtime"]["fingerprint"],
+                "layer@sha256:new",
+            )
+            self.assertEqual(refreshed["configuration"]["task_spec"], old_cfg["task_spec"])
+            self.assertNotEqual(refreshed["sha256"], old_auth["sha256"])
+
+            (run_dir / "control" / "authority.json").write_text(
+                json.dumps(refreshed, indent=2) + "\n", encoding="utf-8"
+            )
+            expected = RunAuthority(refreshed["configuration"])
+            bind_run_authority(run_dir, expected, resume=True)
+
+    def test_fork_layer_chain_rebinds_wrapper_source_and_overlay_control_host(self) -> None:
+        from unittest.mock import patch
+        from multivac_rsi.child_runs import fork_layer_chain
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "src-run"
+            dst = root / "dst-run"
+            child_wrapper = src / "children" / "l001-abc123"
+            child_run = child_wrapper / "run"
+            for d in (src, child_run):
+                (d / "control").mkdir(parents=True)
+                (d / "workspace" / ".rsi").mkdir(parents=True)
+                (d / "control" / "run_config.json").write_text(
+                    json.dumps({"run_dir": str(d), "agent": {"worker": {"gate": {"advertise_host": "10.0.0.1"}}}}),
+                    encoding="utf-8",
+                )
+            (child_run / "heval").mkdir(parents=True, exist_ok=True)
+            (child_run / "heval" / "broker_state.json").write_text(
+                json.dumps({"attempts": {"att-1": {"attempt_id": "att-1", "status": "completed"}}}),
+                encoding="utf-8",
+            )
+            (child_wrapper / "child.json").write_text(
+                json.dumps({"child_id": "l001-abc123", "state": "running", "run_dir": str(child_run)}),
+                encoding="utf-8",
+            )
+            (child_wrapper / "source.json").write_text(
+                json.dumps({"agent": {"worker": {"gate": {"advertise_host": "10.0.0.1"}}}}),
+                encoding="utf-8",
+            )
+            (child_wrapper / "overlay.json").write_text(
+                json.dumps({"agent": {"driver_transport": {"advertise_host": "10.0.0.1"}}}),
+                encoding="utf-8",
+            )
+
+            def fake_leaf(leaf_src, *, after_attempt, target_run_dir, now_wall):
+                (Path(target_run_dir) / "control").mkdir(parents=True, exist_ok=True)
+                return {"ok": True}
+
+            with patch("multivac_rsi.run_fork._local_site_control_host", return_value="192.0.2.77"):
+                fork_layer_chain(src, target_root=dst, after_attempt="att-1", fork_leaf_fn=fake_leaf)
+
+            dst_wrapper = dst / "children" / "l001-abc123"
+            src_rebound = json.loads((dst_wrapper / "source.json").read_text(encoding="utf-8"))
+            ov_rebound = json.loads((dst_wrapper / "overlay.json").read_text(encoding="utf-8"))
+            self.assertEqual(src_rebound["agent"]["worker"]["gate"]["advertise_host"], "192.0.2.77")
+            self.assertEqual(ov_rebound["agent"]["driver_transport"]["advertise_host"], "192.0.2.77")
+
+
 if __name__ == "__main__":
     unittest.main()

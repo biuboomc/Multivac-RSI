@@ -303,14 +303,83 @@ def _extract_cfg_advertise_hosts(cfg: Mapping[str, Any]) -> list[str]:
     return hosts
 
 
-def rebind_control_host(cfg: Any, *, target_control_host: str | None = None) -> Any:
+
+def refresh_forked_authority(run_dir: Path, auth_doc: dict[str, Any]) -> dict[str, Any]:
+    """Refresh only ``evaluator_runtime.fingerprint`` in a forked ``control/authority.json``.
+
+    When a run is forked onto a different control host (so ``rebind_control_host``
+    updates ``advertise_host`` inside nested layer configs) or onto a newer platform
+    revision (whose evaluator plugin source digest changed), the prepared
+    ``run_intent.evaluation.evaluator_runtime.fingerprint`` changes while every
+    other startup-authority field remains identical. Updating only that fingerprint
+    and recomputing the ``RunAuthority`` digest keeps ``Host.create(..., resume=True)``
+    strictly fail-closed against any unintended mutation of ``task_spec``, budget,
+    ownership, or isolation settings.
+    """
+    if not isinstance(auth_doc, dict) or not isinstance(auth_doc.get("configuration"), dict):
+        return auth_doc
+    rc_path = Path(run_dir) / "control" / "run_config.json"
+    if not rc_path.is_file() or rc_path.is_symlink():
+        return auth_doc
+    try:
+        from multivac_rsi.config_snapshot import thaw_json
+        from multivac_rsi.run_authority import RunAuthority
+        from multivac_rsi.run_config import RunConfig
+        from multivac_rsi.task_setup import DefaultTaskSetup, validate_setup
+
+        cfg = RunConfig.load(rc_path)
+        pkg = cfg.check()
+        setup = DefaultTaskSetup()
+        if cfg.task_setup:
+            launch_factories = cfg._launch_factories()
+            setup = validate_setup(launch_factories["task_setup"](**thaw_json(cfg.task_setup_options)))
+            if cfg.child_control:
+                setup.budget_carved_by_parent = True
+        obs_plan, _ = cfg.observation_preflight(pkg)
+        bind_obs = getattr(setup, "bind_observation", None)
+        if callable(bind_obs):
+            bind_obs(obs_plan)
+        bind_pkg = getattr(setup, "bind_package_root", None)
+        if callable(bind_pkg):
+            bind_pkg(cfg.package)
+        prepared = setup.prepare_package(pkg)
+        new_eval = prepared.host.run_intent.to_dict().get("evaluation") or {}
+        new_fp = (new_eval.get("evaluator_runtime") or {}).get("fingerprint")
+    except Exception:
+        # Synthetic unit-test fixtures without full package/plugin bindings retain the copied authority.
+        return auth_doc
+
+    if not isinstance(new_fp, str) or not new_fp.strip():
+        return auth_doc
+
+    cfg_copy = copy.deepcopy(auth_doc["configuration"])
+    ri = cfg_copy.get("run_intent")
+    if not isinstance(ri, dict):
+        return auth_doc
+    ev = ri.get("evaluation")
+    if not isinstance(ev, dict):
+        return auth_doc
+    rt = ev.get("evaluator_runtime")
+    if not isinstance(rt, dict):
+        return auth_doc
+    if rt.get("fingerprint") == new_fp:
+        return auth_doc
+    rt["fingerprint"] = new_fp
+    return RunAuthority(cfg_copy).document()
+
+
+def rebind_control_host(cfg: Any, *, target_control_host: str | None = None, extra_old_hosts: Iterable[str] = ()) -> Any:
     """Rebind stale advertise_host / proxy IP strings in a forked run_config to the current host."""
     if not isinstance(cfg, Mapping):
         return cfg
     new_host = target_control_host if target_control_host is not None else _local_site_control_host()
     if not new_host:
         return cfg
-    old_hosts = [h for h in _extract_cfg_advertise_hosts(cfg) if h != new_host]
+    collected = set(_extract_cfg_advertise_hosts(cfg))
+    for h in extra_old_hosts:
+        if isinstance(h, str) and h.strip():
+            collected.add(h.strip())
+    old_hosts = sorted(h for h in collected if h and h != new_host)
     if not old_hosts:
         return cfg
     pattern = re.compile(
@@ -1530,6 +1599,7 @@ def create_forked_run(
                                 int(extra["iteration_stop"]["max_attempts"]) + ext_attempts
                             )
             auth_doc = RunAuthority(cfg_copy).document()
+        auth_doc = refresh_forked_authority(target, auth_doc)
         _write_json_atomic(target / "control" / "authority.json", auth_doc)
 
     # 7b. Copy retained private task protocol (control/task) and control/objects when present
