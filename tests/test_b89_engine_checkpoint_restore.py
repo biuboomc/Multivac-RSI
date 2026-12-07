@@ -251,14 +251,18 @@ def _dir_snapshot(root: Path) -> dict[str, tuple[int, str]]:
 
 class TestB89EngineCheckpointRestore(unittest.TestCase):
     def test_engine_capabilities_declare_native_checkpoint_export(self):
+        from multivac_rsi.runner.engines import OpenCodeHarness, PiHarness
         self.assertTrue(exports_native_checkpoint("dsh"))
         self.assertTrue(exports_native_checkpoint("codex"))
         self.assertTrue(exports_native_checkpoint("claude-code"))
-        self.assertFalse(exports_native_checkpoint("pi"))
-        self.assertFalse(exports_native_checkpoint("opencode"))
+        self.assertTrue(exports_native_checkpoint("pi"))
+        self.assertTrue(exports_native_checkpoint("opencode"))
+        self.assertFalse(exports_native_checkpoint("no-such-engine"))
         self.assertTrue(DshHarness().capabilities().native_checkpoint_export)
         self.assertTrue(CodexHarness().capabilities().native_checkpoint_export)
         self.assertTrue(ClaudeCodeHarness().capabilities().native_checkpoint_export)
+        self.assertTrue(PiHarness().capabilities().native_checkpoint_export)
+        self.assertTrue(OpenCodeHarness().capabilities().native_checkpoint_export)
 
     def test_dsh_v1_backward_compat_and_v2_roundtrip(self):
         with tempfile.TemporaryDirectory() as td:

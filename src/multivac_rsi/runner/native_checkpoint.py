@@ -16,7 +16,9 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import sqlite3
 import tarfile
+import tempfile
 from typing import Mapping, Sequence
 
 from multivac_rsi import legacy_identifiers
@@ -49,17 +51,25 @@ _ENGINE_ALIASES = {
     "claude-code": "claude-code",
     "codex": "codex",
     "dsh": "dsh",
+    "opencode": "opencode",
+    "opencode-ai": "opencode",
+    "pi": "pi",
 }
 
 _V2_DEFAULT_FORMATS = {
     "dsh": "dsh_native_text",
     "codex": "codex_rollout_jsonl",
     "claude-code": "claude_session_jsonl",
+    "pi": "pi_session_jsonl",
+    "opencode": "opencode_session_store",
 }
 
 _CODEX_ROLLOUT_UUID_RE = re.compile(
     r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$"
 )
+_PI_SESSION_UUID_RE = _CODEX_ROLLOUT_UUID_RE
+_OPENCODE_SID_RE = re.compile(r"(ses_[A-Za-z0-9_-]+)")
+_SQLITE_MAGIC = b"SQLite format 3\x00"
 
 
 class NativeCheckpointCredentialError(TraceEvidenceError):
@@ -103,8 +113,20 @@ def zstd_compress(data: bytes, level: int = 3) -> bytes:
     return buf.raw[:written]
 
 
-def _scan_credentials(text: str, rows: Sequence[object], *, secrets=()) -> None:
-    values = (text, *_text_values(list(rows)))
+def _safe_read_tar_member(archive: tarfile.TarFile, member: tarfile.TarInfo, limit_bytes: int) -> bytes:
+    """Extract a single tar member enforcing a strict decompressed byte bound."""
+    if limit_bytes < 0 or member.size > limit_bytes:
+        raise TraceEvidenceError("checkpoint member exceeds limit")
+    stream = archive.extractfile(member)
+    if stream is None:
+        raise TraceEvidenceError("invalid checkpoint archive members")
+    data = stream.read(limit_bytes + 1)
+    if len(data) > limit_bytes:
+        raise TraceEvidenceError("checkpoint member exceeds limit")
+    return data
+
+
+def _scan_text_values(values: Sequence[str], *, secrets=()) -> None:
     known_values = tuple(secret for secret in secrets if secret)
     known_value_matched = any(secret in value for secret in known_values for value in values)
     families = tuple(
@@ -121,6 +143,11 @@ def _scan_credentials(text: str, rows: Sequence[object], *, secrets=()) -> None:
             known_value_matched=known_value_matched,
             pattern_families=families,
         )
+
+
+def _scan_credentials(text: str, rows: Sequence[object], *, secrets=()) -> None:
+    values = (text, *_text_values(list(rows)))
+    _scan_text_values(values, secrets=secrets)
 
 
 def _parse_jsonl_rows(decoded: bytes) -> tuple[str, list[dict]]:
@@ -284,6 +311,252 @@ def _validate_claude_session(
     return state
 
 
+def _validate_json_payload(raw: bytes, *, max_bytes: int, secrets=()) -> dict:
+    if len(raw) > max_bytes:
+        raise TraceEvidenceError("checkpoint exceeds compressed byte limit")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise TraceEvidenceError("invalid native checkpoint json encoding") from None
+
+    def constant(value):
+        raise ValueError("nonfinite native record")
+
+    try:
+        obj = json.loads(text, parse_constant=constant)
+    except ValueError:
+        raise TraceEvidenceError("invalid native checkpoint json payload") from None
+    if not isinstance(obj, (dict, list)):
+        raise TraceEvidenceError("invalid native checkpoint json payload")
+    _scan_credentials(text, [obj], secrets=secrets)
+    state: dict[str, object] = (
+        {"json_keys": len(obj)} if isinstance(obj, dict) else {"json_items": len(obj)}
+    )
+    if isinstance(obj, dict):
+        oc_sid = obj.get("opencode_session_id")
+        if isinstance(oc_sid, str) and oc_sid.startswith("ses_"):
+            state["opencode_session_id"] = oc_sid
+    return state
+
+
+def _validate_pi_session(
+    raw: bytes,
+    *,
+    session_id: str,
+    max_bytes: int,
+    secrets=(),
+    file_format: str = "jsonl",
+    relative_path: str = "",
+    role: str = "primary",
+) -> dict:
+    if file_format == "json":
+        return _validate_json_payload(raw, max_bytes=max_bytes, secrets=secrets)
+    if len(raw) > max_bytes:
+        raise TraceEvidenceError("checkpoint exceeds compressed byte limit")
+    decoded = _decode(raw, file_format, max_bytes)
+    text, rows = _parse_jsonl_rows(decoded)
+    _scan_credentials(text, rows, secrets=secrets)
+    session_uuid = None
+    cwd = None
+    parent_by_id: dict[str, str | None] = {}
+    last_entry_id = None
+    for row in rows:
+        rtype = row.get("type")
+        if rtype == "session":
+            rid = row.get("id")
+            if isinstance(rid, str) and rid.strip():
+                session_uuid = rid.strip()
+            rcwd = row.get("cwd")
+            if isinstance(rcwd, str) and rcwd.strip():
+                cwd = rcwd
+            continue
+        entry_id = row.get("id")
+        parent_id = row.get("parentId")
+        if isinstance(entry_id, str) and entry_id:
+            if parent_id == entry_id:
+                raise TraceEvidenceError("pi checkpoint contains self-referential parentId")
+            parent_by_id[entry_id] = parent_id if isinstance(parent_id, str) and parent_id else None
+            last_entry_id = entry_id
+    for node in parent_by_id:
+        visited: set[str] = set()
+        cursor: str | None = node
+        while cursor is not None and cursor in parent_by_id:
+            if cursor in visited:
+                raise TraceEvidenceError("pi checkpoint contains cyclic parentId chain")
+            visited.add(cursor)
+            cursor = parent_by_id.get(cursor)
+    if not session_uuid and relative_path:
+        match = _PI_SESSION_UUID_RE.search(relative_path)
+        if match:
+            session_uuid = match.group(1)
+        else:
+            stem = PurePosixPath(relative_path).stem
+            if stem:
+                session_uuid = stem
+    state: dict[str, object] = {"records_count": len(rows)}
+    if session_uuid:
+        state["session_uuid"] = session_uuid
+    if cwd is not None:
+        state["cwd"] = cwd
+    if last_entry_id is not None:
+        state["last_entry_id"] = last_entry_id
+    return state
+
+
+def _validate_sqlite_payload(raw: bytes, *, max_bytes: int, secrets=()) -> dict:
+    """Validate a SQLite database payload read-only and scan all text/blob columns for credentials."""
+    if len(raw) > max_bytes:
+        raise TraceEvidenceError("checkpoint exceeds compressed byte limit")
+    if len(raw) < len(_SQLITE_MAGIC) or raw[: len(_SQLITE_MAGIC)] != _SQLITE_MAGIC:
+        raise TraceEvidenceError("invalid sqlite checkpoint database")
+    scan_budget = max(max_bytes * 4, 8 * 1024 * 1024)
+    scanned_bytes = 0
+    total_rows = 0
+    opencode_sid: str | None = None
+    cwd: str | None = None
+    with tempfile.TemporaryDirectory(prefix="rsi-sqlite-val-") as tmpdir:
+        db_path = Path(tmpdir) / "snapshot.db"
+        with db_path.open("wb") as out:
+            os.chmod(db_path, 0o600)
+            out.write(raw)
+        try:
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        except sqlite3.Error:
+            raise TraceEvidenceError("cannot open sqlite checkpoint database") from None
+        try:
+            try:
+                qc = conn.execute("PRAGMA quick_check").fetchall()
+            except sqlite3.Error:
+                raise TraceEvidenceError("corrupt sqlite checkpoint database") from None
+            if not qc or qc[0][0] != "ok":
+                raise TraceEvidenceError("corrupt sqlite checkpoint database")
+            table_rows = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+            ).fetchall()
+            table_names = [str(r[0]) for r in table_rows if r and isinstance(r[0], str)]
+            for tname in table_names:
+                quoted = '"' + tname.replace('"', '""') + '"'
+                col_rows = conn.execute(f"PRAGMA table_info({quoted})").fetchall()
+                col_names = [str(c[1]) for c in col_rows]
+                is_session_table = tname.lower() == "session"
+                id_col = col_names.index("id") if is_session_table and "id" in col_names else -1
+                dir_col = col_names.index("directory") if is_session_table and "directory" in col_names else -1
+                order_clause = " ORDER BY rowid ASC" if is_session_table else ""
+                try:
+                    cursor = conn.execute(f"SELECT * FROM {quoted}{order_clause}")
+                except sqlite3.Error:
+                    cursor = conn.execute(f"SELECT * FROM {quoted}")
+                while True:
+                    batch = cursor.fetchmany(256)
+                    if not batch:
+                        break
+                    text_batch: list[str] = []
+                    for row in batch:
+                        total_rows += 1
+                        if is_session_table and id_col >= 0 and opencode_sid is None:
+                            cand_id = row[id_col]
+                            if isinstance(cand_id, str) and cand_id.startswith("ses_"):
+                                opencode_sid = cand_id
+                                if dir_col >= 0 and isinstance(row[dir_col], str) and row[dir_col].strip():
+                                    cwd = row[dir_col]
+                        for val in row:
+                            if isinstance(val, str):
+                                scanned_bytes += len(val.encode("utf-8", errors="ignore"))
+                                text_batch.append(val)
+                            elif isinstance(val, (bytes, bytearray, memoryview)):
+                                bval = bytes(val)
+                                scanned_bytes += len(bval)
+                                text_batch.append(bval.decode("utf-8", errors="ignore"))
+                    if scanned_bytes > scan_budget:
+                        raise TraceEvidenceError("sqlite checkpoint text exceeds scan limit")
+                    if text_batch:
+                        _scan_text_values(text_batch, secrets=secrets)
+        except sqlite3.Error:
+            raise TraceEvidenceError("corrupt sqlite checkpoint database") from None
+        finally:
+            conn.close()
+    state: dict[str, object] = {
+        "sqlite_tables": len(table_names),
+        "sqlite_rows": total_rows,
+    }
+    if opencode_sid:
+        state["opencode_session_id"] = opencode_sid
+    if cwd is not None:
+        state["cwd"] = cwd
+    return state
+
+
+def _validate_opencode_jsonl(
+    raw: bytes,
+    *,
+    session_id: str,
+    max_bytes: int,
+    secrets=(),
+    file_format: str = "jsonl",
+    relative_path: str = "",
+) -> dict:
+    if len(raw) > max_bytes:
+        raise TraceEvidenceError("checkpoint exceeds compressed byte limit")
+    decoded = _decode(raw, file_format, max_bytes)
+    text, rows = _parse_jsonl_rows(decoded)
+    _scan_credentials(text, rows, secrets=secrets)
+    opencode_sid = None
+    cwd = None
+    for row in rows:
+        rtype = row.get("type")
+        info = row.get("info") if isinstance(row.get("info"), dict) else {}
+        if rtype == "session":
+            cand = info.get("id")
+            if isinstance(cand, str) and cand.strip():
+                opencode_sid = cand.strip()
+            rcwd = info.get("directory") or info.get("cwd")
+            if isinstance(rcwd, str) and rcwd.strip():
+                cwd = rcwd
+        elif rtype == "message" and opencode_sid is None:
+            cand = info.get("sessionID")
+            if isinstance(cand, str) and cand.strip():
+                opencode_sid = cand.strip()
+    if not opencode_sid and relative_path:
+        match = _OPENCODE_SID_RE.search(relative_path)
+        if match:
+            opencode_sid = match.group(1)
+    state: dict[str, object] = {"records_count": len(rows)}
+    if opencode_sid:
+        state["opencode_session_id"] = opencode_sid
+    if cwd is not None:
+        state["cwd"] = cwd
+    return state
+
+
+def _validate_opencode_file(
+    raw: bytes,
+    *,
+    session_id: str,
+    max_bytes: int,
+    secrets=(),
+    file_format: str = "jsonl",
+    relative_path: str = "",
+    role: str = "primary",
+) -> dict:
+    if file_format == "sqlite":
+        return _validate_sqlite_payload(raw, max_bytes=max_bytes, secrets=secrets)
+    if file_format == "json":
+        return _validate_json_payload(raw, max_bytes=max_bytes, secrets=secrets)
+    if file_format in {"jsonl", "zstd_jsonl"}:
+        return _validate_opencode_jsonl(
+            raw,
+            session_id=session_id,
+            max_bytes=max_bytes,
+            secrets=secrets,
+            file_format=file_format,
+            relative_path=relative_path,
+        )
+    if len(raw) > max_bytes:
+        raise TraceEvidenceError("checkpoint exceeds compressed byte limit")
+    _scan_text_values((raw.decode("utf-8", errors="ignore"),), secrets=secrets)
+    return {"bytes": len(raw)}
+
+
 def _validate_generic_jsonl_session(
     raw: bytes,
     *,
@@ -293,6 +566,8 @@ def _validate_generic_jsonl_session(
     file_format: str = "jsonl",
     relative_path: str = "",
 ) -> dict:
+    if file_format == "json":
+        return _validate_json_payload(raw, max_bytes=max_bytes, secrets=secrets)
     if len(raw) > max_bytes:
         raise TraceEvidenceError("checkpoint exceeds compressed byte limit")
     decoded = _decode(raw, file_format, max_bytes)
@@ -333,6 +608,26 @@ def _validate_engine_file(
             file_format=file_format,
             relative_path=relative_path,
         )
+    if canonical == "pi":
+        return _validate_pi_session(
+            raw,
+            session_id=session_id,
+            max_bytes=max_bytes,
+            secrets=secrets,
+            file_format=file_format,
+            relative_path=relative_path,
+            role=role,
+        )
+    if canonical == "opencode":
+        return _validate_opencode_file(
+            raw,
+            session_id=session_id,
+            max_bytes=max_bytes,
+            secrets=secrets,
+            file_format=file_format,
+            relative_path=relative_path,
+            role=role,
+        )
     return _validate_generic_jsonl_session(
         raw,
         session_id=session_id,
@@ -344,6 +639,13 @@ def _validate_engine_file(
 
 
 def _redact_jsonl_payload(raw: bytes, *, file_format: str, max_bytes: int, secrets=()) -> bytes:
+    if file_format == "json":
+        text = raw.decode("utf-8")
+        obj = json.loads(text)
+        redacted_obj = _redact(obj, secrets)
+        return (json.dumps(redacted_obj, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+    if file_format not in {"jsonl", "zstd_jsonl"}:
+        return raw
     decoded = _decode(raw, file_format, max_bytes)
     _, rows = _parse_jsonl_rows(decoded)
     redacted_rows = [_redact(row, secrets) for row in rows]
@@ -413,7 +715,16 @@ def pack_native_checkpoint_v2(
             raise TraceEvidenceError("invalid checkpoint archive members")
         seen_paths.add(rel_str)
         raw = bytes(item["data"])  # type: ignore[arg-type]
-        file_format = str(item.get("format") or ("zstd_jsonl" if rel_str.endswith(".zstd") else "jsonl"))
+        if item.get("format"):
+            file_format = str(item["format"])
+        elif rel_str.endswith(".zstd"):
+            file_format = "zstd_jsonl"
+        elif rel_str.endswith((".db", ".sqlite", ".sqlite3")):
+            file_format = "sqlite"
+        elif rel_str.endswith(".json"):
+            file_format = "json"
+        else:
+            file_format = "jsonl"
         role = str(item.get("role") or ("primary" if idx == 0 else "auxiliary"))
         if redact_credentials:
             raw = _redact_jsonl_payload(raw, file_format=file_format, max_bytes=max_bytes, secrets=secrets)
@@ -449,6 +760,10 @@ def pack_native_checkpoint_v2(
         native_session_id
         or primary_state.get("thread_id")
         or primary_state.get("session_uuid")
+        or primary_state.get("opencode_session_id")
+        or (metadata.get("native_session_id") if metadata else None)
+        or (metadata.get("opencode_session_id") if metadata else None)
+        or (metadata.get("session_uuid") if metadata else None)
         or session_id
     )
     combined_meta = dict(primary_state)
@@ -566,6 +881,11 @@ def export_native_checkpoint(
                 "role": "primary" if idx == 0 else "auxiliary",
             }
         )
+    meta_fn = getattr(harness, "checkpoint_metadata", None)
+    extra_meta = dict(meta_fn(session_id)) if callable(meta_fn) else None
+    ckpt_format = None
+    if extra_meta and extra_meta.get("format"):
+        ckpt_format = str(extra_meta.pop("format"))
     return pack_native_checkpoint_v2(
         engine=engine,
         session_id=active_sid,
@@ -573,6 +893,8 @@ def export_native_checkpoint(
         destination=Path(destination),
         max_bytes=max_bytes,
         secrets=secrets,
+        checkpoint_format=ckpt_format,
+        metadata=extra_meta,
         redact_credentials=redact_credentials,
     )
 
@@ -596,9 +918,7 @@ def _validate_v1(archive: tarfile.TarFile, members, manifest: dict, path: Path, 
     ):
         raise TraceEvidenceError("checkpoint path identity differs")
     entry = archive.getmember(relative.as_posix())
-    if entry.size > max_bytes:
-        raise TraceEvidenceError("checkpoint member exceeds limit")
-    raw = archive.extractfile(entry).read()
+    raw = _safe_read_tar_member(archive, entry, max_bytes)
     if manifest.get("bytes") != len(raw) or manifest.get("session_sha256") != hashlib.sha256(raw).hexdigest():
         raise TraceEvidenceError("checkpoint content digest differs")
     state = _session(raw, session_id=manifest_sid, max_bytes=max_bytes, secrets=secrets)
@@ -630,10 +950,9 @@ def _validate_v2(archive: tarfile.TarFile, members, manifest: dict, path: Path, 
     for item in files:
         rel = _relative(item.get("path"))
         member = archive.getmember(rel.as_posix())
-        total += member.size
-        if member.size > max_bytes or total > max_bytes:
-            raise TraceEvidenceError("checkpoint member exceeds limit")
-        raw = archive.extractfile(member).read()
+        remaining = max_bytes - total
+        raw = _safe_read_tar_member(archive, member, remaining)
+        total += len(raw)
         if item.get("bytes") != len(raw) or item.get("sha256") != hashlib.sha256(raw).hexdigest():
             raise TraceEvidenceError("checkpoint content digest differs")
         role = str(item.get("role") or "primary")

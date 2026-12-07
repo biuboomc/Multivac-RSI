@@ -915,13 +915,13 @@ class TestB89EndToEndIntegration(unittest.TestCase):
     def test_attempt_checkpoint_fail_closed_engine_registry_and_restore_bomb_cap(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            # 1. Unknown/Phase-2 engine raises ValueError (NEVER silently falls back to dsh!)
+            # 1. Unknown engine raises ValueError (NEVER silently falls back to dsh!)
             with self.assertRaises(ValueError) as ctx:
                 attempt_checkpoint.pack_synthesized_session_archive(
-                    engine="pi",
-                    session_id="pi-sess-1",
+                    engine="unknown-engine",
+                    session_id="unknown-sess-1",
                     raw_session=b"{}\n",
-                    destination=root / "pi.tar.gz",
+                    destination=root / "unknown.tar.gz",
                 )
             self.assertIn("unsupported checkpoint engine", str(ctx.exception))
 

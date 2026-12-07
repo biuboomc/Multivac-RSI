@@ -933,6 +933,307 @@ def _truncate_claude(rows: list[dict[str, Any]], after_attempt: str) -> tuple[li
     return kept, meta
 
 
+def _pi_tool_call_ids(row: Mapping[str, Any]) -> list[str]:
+    if row.get("type") != "message":
+        return []
+    msg = row.get("message") if isinstance(row.get("message"), dict) else {}
+    if msg.get("role") != "assistant":
+        return []
+    content = msg.get("content")
+    if not isinstance(content, list):
+        return []
+    return [
+        str(block["id"])
+        for block in content
+        if isinstance(block, dict)
+        and block.get("type") == "toolCall"
+        and isinstance(block.get("id"), str)
+        and block["id"]
+    ]
+
+
+def _pi_tool_result_id(row: Mapping[str, Any]) -> str | None:
+    if row.get("type") != "message":
+        return None
+    msg = row.get("message") if isinstance(row.get("message"), dict) else {}
+    if msg.get("role") != "toolResult":
+        return None
+    cid = msg.get("toolCallId")
+    return str(cid) if isinstance(cid, str) and cid else None
+
+
+def _is_pi_tool_result(row: Mapping[str, Any]) -> bool:
+    if row.get("type") != "message":
+        return False
+    msg = row.get("message") if isinstance(row.get("message"), dict) else {}
+    return msg.get("role") == "toolResult"
+
+
+def _is_pi_user_turn(row: Mapping[str, Any]) -> bool:
+    if row.get("type") != "message":
+        return False
+    msg = row.get("message") if isinstance(row.get("message"), dict) else {}
+    return msg.get("role") == "user"
+
+
+def _truncate_pi(rows: list[dict[str, Any]], after_attempt: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    match_idx = _find_attempt_result_index(
+        rows,
+        after_attempt,
+        is_result_fn=_is_pi_tool_result,
+        is_new_turn_fn=_is_pi_user_turn,
+    )
+    open_calls: set[str] = set()
+    done_calls: set[str] = set()
+    for row in rows[: match_idx + 1]:
+        open_calls.update(_pi_tool_call_ids(row))
+        rid = _pi_tool_result_id(row)
+        if rid:
+            done_calls.add(rid)
+
+    cut_idx = match_idx
+    while cut_idx + 1 < len(rows):
+        nxt_rid = _pi_tool_result_id(rows[cut_idx + 1])
+        if nxt_rid and nxt_rid in open_calls and nxt_rid not in done_calls:
+            done_calls.add(nxt_rid)
+            cut_idx += 1
+            continue
+        break
+
+    probe = cut_idx + 1
+    pure_assistant_end = None
+    while probe < len(rows):
+        row = rows[probe]
+        if row.get("type") == "message":
+            msg = row.get("message") if isinstance(row.get("message"), dict) else {}
+            role = msg.get("role")
+            if role == "assistant":
+                if _pi_tool_call_ids(row):
+                    pure_assistant_end = None
+                    break
+                pure_assistant_end = probe
+                probe += 1
+                continue
+            if role in {"user", "toolResult"}:
+                break
+        probe += 1
+    if pure_assistant_end is not None:
+        cut_idx = pure_assistant_end
+
+    orig_parent: dict[str, str | None] = {}
+    for row in rows:
+        if row.get("type") == "session":
+            continue
+        eid = row.get("id")
+        if isinstance(eid, str) and eid:
+            pid = row.get("parentId")
+            orig_parent[eid] = pid if isinstance(pid, str) and pid else None
+
+    kept_raw = [copy.deepcopy(r) for r in rows[: cut_idx + 1]]
+    completed_ids = {_pi_tool_result_id(r) for r in kept_raw} - {None}
+
+    dropped_dangling: list[str] = []
+    kept_pass1: list[dict[str, Any]] = []
+    kept_call_ids: set[str] = set()
+    for row in kept_raw:
+        if row.get("type") == "message":
+            msg = row.get("message")
+            if isinstance(msg, dict) and msg.get("role") == "assistant" and isinstance(msg.get("content"), list):
+                new_content = []
+                for block in msg["content"]:
+                    if isinstance(block, dict) and block.get("type") == "toolCall":
+                        cid = str(block.get("id") or "")
+                        if cid and cid not in completed_ids:
+                            dropped_dangling.append(cid)
+                            continue
+                        if cid:
+                            kept_call_ids.add(cid)
+                    new_content.append(block)
+                if not new_content:
+                    continue
+                msg["content"] = new_content
+        kept_pass1.append(row)
+
+    kept: list[dict[str, Any]] = []
+    for row in kept_pass1:
+        rid = _pi_tool_result_id(row)
+        if rid and rid not in kept_call_ids:
+            continue
+        kept.append(row)
+
+    surviving_ids: set[str] = set()
+    last_entry_id: str | None = None
+    session_uuid: str | None = None
+    cwd: str | None = None
+    for row in kept:
+        if row.get("type") == "session":
+            if isinstance(row.get("id"), str) and row["id"].strip():
+                session_uuid = row["id"].strip()
+            if isinstance(row.get("cwd"), str) and row["cwd"].strip():
+                cwd = row["cwd"]
+            continue
+        if "parentId" in row and row["parentId"] is not None:
+            parent = row["parentId"]
+            if not isinstance(parent, str) or parent not in surviving_ids:
+                cursor = orig_parent.get(parent) if isinstance(parent, str) else None
+                visited: set[str] = set()
+                repaired = None
+                while cursor is not None and cursor not in visited:
+                    if cursor in surviving_ids:
+                        repaired = cursor
+                        break
+                    visited.add(cursor)
+                    cursor = orig_parent.get(cursor)
+                row["parentId"] = repaired if repaired is not None else last_entry_id
+        eid = row.get("id")
+        if isinstance(eid, str) and eid:
+            surviving_ids.add(eid)
+            last_entry_id = eid
+
+    meta = {
+        "cut_line_index": cut_idx,
+        "dropped_dangling_calls": dropped_dangling,
+        "last_entry_id": last_entry_id,
+        "session_uuid": session_uuid,
+        "native_session_id": session_uuid,
+        "cwd": cwd,
+    }
+    return kept, meta
+
+
+def _is_opencode_tool_result(row: Mapping[str, Any]) -> bool:
+    if row.get("type") != "message":
+        return False
+    parts = row.get("parts")
+    if not isinstance(parts, list):
+        return False
+    for part in parts:
+        if not isinstance(part, dict) or part.get("type") != "tool":
+            continue
+        state = part.get("state") if isinstance(part.get("state"), dict) else {}
+        if state.get("status") in {"completed", "error"} or "output" in state:
+            return True
+    return False
+
+
+def _is_opencode_user_turn(row: Mapping[str, Any]) -> bool:
+    if row.get("type") != "message":
+        return False
+    info = row.get("info") if isinstance(row.get("info"), dict) else {}
+    return info.get("role") == "user"
+
+
+def _truncate_opencode(rows: list[dict[str, Any]], after_attempt: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    match_idx = _find_attempt_result_index(
+        rows,
+        after_attempt,
+        is_result_fn=_is_opencode_tool_result,
+        is_new_turn_fn=_is_opencode_user_turn,
+    )
+    cut_idx = match_idx
+
+    probe = cut_idx + 1
+    pure_assistant_end = None
+    while probe < len(rows):
+        row = rows[probe]
+        if row.get("type") == "message":
+            info = row.get("info") if isinstance(row.get("info"), dict) else {}
+            role = info.get("role")
+            if role == "assistant":
+                parts = row.get("parts") if isinstance(row.get("parts"), list) else []
+                has_tool = any(isinstance(p, dict) and p.get("type") == "tool" for p in parts)
+                if has_tool:
+                    pure_assistant_end = None
+                    break
+                pure_assistant_end = probe
+                probe += 1
+                continue
+            if role == "user":
+                break
+        probe += 1
+    if pure_assistant_end is not None:
+        cut_idx = pure_assistant_end
+
+    # Track attempt IDs seen before match_idx so intra-message multi-tool rows can trim post-K tool parts cleanly.
+    seen_before: set[str] = set()
+    for row in rows[:match_idx]:
+        seen_before.update(_extract_attempt_ids(_row_text(row)))
+
+    kept_raw = [copy.deepcopy(r) for r in rows[: cut_idx + 1]]
+    dropped_dangling: list[str] = []
+    kept: list[dict[str, Any]] = []
+
+    for idx, row in enumerate(kept_raw):
+        if row.get("type") == "message" and isinstance(row.get("parts"), list):
+            parts = row["parts"]
+            if idx == match_idx:
+                last_k_part = None
+                for p_idx, part in enumerate(parts):
+                    if _mentions_attempt(_row_text(part), after_attempt):
+                        last_k_part = p_idx
+                if last_k_part is not None:
+                    trimmed_parts = list(parts[: last_k_part + 1])
+                    for part in parts[last_k_part + 1 :]:
+                        if isinstance(part, dict) and part.get("type") == "tool":
+                            ptext = _row_text(part)
+                            found_ids = _extract_attempt_ids(ptext)
+                            newer = {aid for aid in found_ids if aid != after_attempt and aid not in seen_before}
+                            if newer:
+                                break
+                        trimmed_parts.append(part)
+                    parts = trimmed_parts
+
+            cleaned_parts = []
+            had_parts = bool(parts)
+            for part in parts:
+                if isinstance(part, dict) and part.get("type") == "tool":
+                    state = part.get("state") if isinstance(part.get("state"), dict) else {}
+                    status = state.get("status")
+                    if status not in {"completed", "error"}:
+                        cid = str(part.get("callID") or part.get("id") or "tool")
+                        dropped_dangling.append(cid)
+                        continue
+                cleaned_parts.append(part)
+            info = row.get("info") if isinstance(row.get("info"), dict) else {}
+            if had_parts and not cleaned_parts and info.get("role") == "assistant":
+                continue
+            row["parts"] = cleaned_parts
+        kept.append(row)
+
+    opencode_sid: str | None = None
+    cwd: str | None = None
+    for row in kept:
+        info = row.get("info") if isinstance(row.get("info"), dict) else {}
+        if row.get("type") == "session":
+            if isinstance(info.get("id"), str) and info["id"].strip():
+                opencode_sid = info["id"].strip()
+            rcwd = info.get("directory") or info.get("cwd")
+            if isinstance(rcwd, str) and rcwd.strip():
+                cwd = rcwd
+        elif row.get("type") == "message" and opencode_sid is None:
+            if isinstance(info.get("sessionID"), str) and info["sessionID"].strip():
+                opencode_sid = info["sessionID"].strip()
+
+    meta = {
+        "cut_line_index": cut_idx,
+        "dropped_dangling_calls": dropped_dangling,
+        "opencode_session_id": opencode_sid,
+        "native_session_id": opencode_sid,
+        "cwd": cwd,
+    }
+    return kept, meta
+
+
+#: Fail-closed attempt-boundary truncation registry (all 5 shipped engines).
+_TRUNCATE_HANDLERS = {
+    "dsh": _truncate_dsh,
+    "codex": _truncate_codex,
+    "claude-code": _truncate_claude,
+    "pi": _truncate_pi,
+    "opencode": _truncate_opencode,
+}
+
+
 def truncate_session_after_attempt(
     harness: str,
     raw_bytes: bytes,
@@ -940,10 +1241,11 @@ def truncate_session_after_attempt(
     after_attempt: str,
     encoding: str = "jsonl",
 ) -> tuple[bytes, dict[str, Any]]:
-    """Deterministically truncate a DSH / Codex / Claude Code session at attempt K."""
+    """Deterministically truncate a native session transcript at attempt K."""
     after_attempt = _validate_attempt_id(after_attempt)
     engine = canonical_engine_name(harness)
-    if engine not in {"dsh", "codex", "claude-code"}:
+    handler = _TRUNCATE_HANDLERS.get(engine)
+    if handler is None:
         raise ValueError(f"unsupported harness for attempt-boundary truncation: {harness!r}")
     if encoding not in {"jsonl", "zstd_jsonl"}:
         raise ValueError(f"unsupported session encoding: {encoding!r}")
@@ -957,12 +1259,7 @@ def truncate_session_after_attempt(
     if not rows or any(not isinstance(row, dict) for row in rows):
         raise ValueError("session contains no valid JSON object records")
 
-    if engine == "dsh":
-        kept, engine_meta = _truncate_dsh(rows, after_attempt)
-    elif engine == "codex":
-        kept, engine_meta = _truncate_codex(rows, after_attempt)
-    else:
-        kept, engine_meta = _truncate_claude(rows, after_attempt)
+    kept, engine_meta = handler(rows, after_attempt)
 
     encoded_jsonl = ("\n".join(json.dumps(row, ensure_ascii=False) for row in kept) + "\n").encode("utf-8")
     out_bytes = zstd_compress(encoded_jsonl) if encoding == "zstd_jsonl" else encoded_jsonl
@@ -1031,21 +1328,25 @@ def _extract_primary_session_from_archive(archive_path: Path, source_kind: str) 
             raise ValueError("legacy session archive has invalid manifest")
         if source_kind.startswith("native_checkpoint"):
             rel = str(manifest.get("session_relative_path") or "")
-            if not rel:
-                files = manifest.get("files") or []
-                if files and isinstance(files[0], dict):
-                    rel = str(files[0].get("path") or "")
+            files = manifest.get("files")
+            if not rel and isinstance(files, list) and files and isinstance(files[0], dict):
+                rel = str(files[0].get("path") or "")
             if not rel:
                 raise ValueError("legacy checkpoint manifest lacks session_relative_path")
-            _relative(rel)
-            raw = tar.extractfile(rel).read()
             encoding = "zstd_jsonl" if rel.endswith(".zstd") else "jsonl"
-            files = manifest.get("files")
             if isinstance(files, list):
                 for item in files:
                     if isinstance(item, dict) and item.get("path") == rel and item.get("format"):
                         encoding = str(item["format"])
                         break
+                if encoding not in {"jsonl", "zstd_jsonl"}:
+                    for item in files:
+                        if isinstance(item, dict) and item.get("format") in {"jsonl", "zstd_jsonl"} and item.get("path"):
+                            rel = str(item["path"])
+                            encoding = str(item["format"])
+                            break
+            _relative(rel)
+            raw = tar.extractfile(rel).read()
             return raw, rel, encoding, manifest
         files = manifest.get("files")
         if not isinstance(files, list) or not files:
@@ -1189,6 +1490,7 @@ def _pack_v2_synthesized(
     max_bytes: int,
     secrets,
     allow_auto_redact: bool,
+    checkpoint_format: str | None = None,
 ) -> tuple[str, bool]:
     from multivac_rsi.runner.native_checkpoint import NativeCheckpointCredentialError
 
@@ -1202,6 +1504,7 @@ def _pack_v2_synthesized(
             destination=destination,
             max_bytes=max_bytes,
             secrets=secrets,
+            checkpoint_format=checkpoint_format,
         )
     except NativeCheckpointCredentialError:
         if not allow_auto_redact:
@@ -1214,6 +1517,7 @@ def _pack_v2_synthesized(
             destination=destination,
             max_bytes=max_bytes,
             secrets=secrets,
+            checkpoint_format=checkpoint_format,
             redact_credentials=True,
         )
         redacted = True
@@ -1284,18 +1588,141 @@ def _pack_claude_synthesized(
     )
 
 
-#: Single fail-closed engine dispatch registry for Phase 1 (DSH, Codex, Claude Code).
-#: Phase 2 engines (e.g. Pi, OpenCode) register directly here with zero fallback to DSH.
+def _extract_pi_session_meta(raw_session: bytes, _encoding: str, fallback_sid: str) -> dict[str, Any]:
+    session_uuid = fallback_sid
+    cwd = "/workspace"
+    last_entry_id = None
+    for line in raw_session.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line.decode("utf-8", errors="replace"))
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        if row.get("type") == "session":
+            if isinstance(row.get("id"), str) and row["id"].strip():
+                session_uuid = row["id"].strip()
+            if isinstance(row.get("cwd"), str) and row["cwd"].strip():
+                cwd = row["cwd"].strip()
+        elif isinstance(row.get("id"), str) and row["id"].strip():
+            last_entry_id = row["id"].strip()
+    return {
+        "session_uuid": session_uuid,
+        "native_session_id": session_uuid,
+        "cwd": cwd,
+        "last_entry_id": last_entry_id,
+    }
+
+
+def _extract_opencode_session_meta(raw_session: bytes, _encoding: str, fallback_sid: str) -> dict[str, Any]:
+    opencode_sid = fallback_sid
+    cwd = "/workspace"
+    for line in raw_session.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line.decode("utf-8", errors="replace"))
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        info = row.get("info") if isinstance(row.get("info"), dict) else {}
+        if row.get("type") == "session":
+            if isinstance(info.get("id"), str) and info["id"].strip():
+                opencode_sid = info["id"].strip()
+            rcwd = info.get("directory") or info.get("cwd")
+            if isinstance(rcwd, str) and rcwd.strip():
+                cwd = rcwd.strip()
+            break
+        if row.get("type") == "message" and isinstance(info.get("sessionID"), str) and info["sessionID"].strip():
+            opencode_sid = info["sessionID"].strip()
+    return {
+        "opencode_session_id": opencode_sid,
+        "native_session_id": opencode_sid,
+        "cwd": cwd,
+    }
+
+
+def _pack_pi_synthesized(
+    *,
+    session_id: str,
+    raw_session: bytes,
+    destination: Path,
+    source_rel: str,
+    source_kind: str,
+    source_encoding: str,
+    session_meta: Mapping[str, Any],
+    max_bytes: int,
+    secrets,
+    allow_auto_redact: bool,
+) -> tuple[str, bool]:
+    session_uuid = str(session_meta.get("session_uuid") or session_meta.get("native_session_id") or session_id)
+    src_name = PurePosixPath(source_rel).name if source_rel else ""
+    rel_path = src_name if (src_name.endswith(".jsonl") and session_uuid in src_name) else f"{session_uuid}.jsonl"
+    return _pack_v2_synthesized(
+        engine="pi",
+        session_id=session_id,
+        native_session_id=session_uuid,
+        rel_path=rel_path,
+        raw_session=raw_session,
+        destination=destination,
+        max_bytes=max_bytes,
+        secrets=secrets,
+        allow_auto_redact=allow_auto_redact,
+        checkpoint_format="pi_session_jsonl",
+    )
+
+
+def _pack_opencode_synthesized(
+    *,
+    session_id: str,
+    raw_session: bytes,
+    destination: Path,
+    source_rel: str,
+    source_kind: str,
+    source_encoding: str,
+    session_meta: Mapping[str, Any],
+    max_bytes: int,
+    secrets,
+    allow_auto_redact: bool,
+) -> tuple[str, bool]:
+    opencode_sid = str(session_meta.get("opencode_session_id") or session_meta.get("native_session_id") or session_id)
+    safe_name = re.sub(r"[^A-Za-z0-9_-]", "_", opencode_sid) or "session"
+    rel_path = f"opencode_trace/{safe_name}.jsonl"
+    return _pack_v2_synthesized(
+        engine="opencode",
+        session_id=session_id,
+        native_session_id=opencode_sid,
+        rel_path=rel_path,
+        raw_session=raw_session,
+        destination=destination,
+        max_bytes=max_bytes,
+        secrets=secrets,
+        allow_auto_redact=allow_auto_redact,
+        checkpoint_format="opencode_export_jsonl",
+    )
+
+
+#: Single fail-closed engine dispatch registry for all 5 shipped engines
+#: (DSH, Codex, Claude Code, Pi, OpenCode) with zero fallback to DSH.
 _META_EXTRACTORS = {
     "dsh": _extract_dsh_session_meta,
     "codex": _extract_codex_session_meta,
     "claude-code": _extract_claude_session_meta,
+    "pi": _extract_pi_session_meta,
+    "opencode": _extract_opencode_session_meta,
 }
 
 _PACK_HANDLERS = {
     "dsh": _pack_dsh_synthesized,
     "codex": _pack_codex_synthesized,
     "claude-code": _pack_claude_synthesized,
+    "pi": _pack_pi_synthesized,
+    "opencode": _pack_opencode_synthesized,
 }
 
 
@@ -1408,6 +1835,18 @@ def synthesize_attempt_checkpoint_from_legacy(
     raw_session, source_rel, source_encoding, archive_manifest = _extract_primary_session_from_archive(
         source_archive, source_kind
     )
+    if source_encoding not in {"jsonl", "zstd_jsonl"}:
+        for fallback_rel, fallback_kind in (
+            ("agent_process/native_trace/session_evidence.tar.gz", "native_trace"),
+            ("agent_process/native_trace/session_evidence_snapshot.tar.gz", "native_trace_snapshot"),
+        ):
+            fb_path = run_root / fallback_rel
+            if fb_path.is_file() and not fb_path.is_symlink():
+                source_archive, source_kind = fb_path, fallback_kind
+                raw_session, source_rel, source_encoding, archive_manifest = _extract_primary_session_from_archive(
+                    source_archive, source_kind
+                )
+                break
 
     run_cfg = _read_json_if_regular(run_root / "control" / "run_config.json") or {}
     report = _read_json_if_regular(run_root / "agent_process" / "report.json") or {}

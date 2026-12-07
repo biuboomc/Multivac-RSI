@@ -1712,9 +1712,14 @@ class OpenCodeHarness(CliHarnessGlue):
     # Sessions live in OpenCode's local database; ``opencode export`` writes
     # each as JSON, which trace_sources turns into JSONL under the workdir.
     native_trace_export = True
+    native_checkpoint_export = True
     #: How this engine's archived session trace is read as activity
     #: (:mod:`multivac_rsi.activity.native`). A reference, so the runner imports no reader.
     native_activity = "multivac_rsi.activity.native:opencode"
+
+    _SESSION_PIN_FILE = "opencode_session_pin.json"
+    _SQLITE_SUFFIXES = (".db", ".sqlite", ".sqlite3")
+    _SQLITE_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
 
     def start(self, *, workdir: Path, config: Mapping[str, object]) -> None:
         super().start(workdir=workdir, config=config)
@@ -1731,9 +1736,21 @@ class OpenCodeHarness(CliHarnessGlue):
         os.environ.setdefault("XDG_CONFIG_HOME", str(xdg / "config"))
         os.environ.setdefault("XDG_DATA_HOME", str(xdg / "data"))
         os.environ.setdefault("XDG_STATE_HOME", str(xdg / "state"))
-        # Same-session multi-turn: track completed turns for ``--continue``.
+        # Same-session multi-turn: preserve restored/pinned OpenCode session ID across start().
         self._opencode_turn_count = 0
-        self._opencode_session = None
+        restored_pin = None
+        binding = config.get("native_session_restore") if isinstance(config, Mapping) else None
+        if isinstance(binding, Mapping):
+            cand = binding.get("opencode_session_id") or binding.get("native_session_id")
+            if isinstance(cand, str) and cand.startswith("ses_"):
+                restored_pin = cand
+        if not restored_pin:
+            existing = getattr(self, "_opencode_session", None)
+            if isinstance(existing, str) and existing.startswith("ses_"):
+                restored_pin = existing
+        if not restored_pin:
+            restored_pin = self._read_session_pin(Path(workdir))
+        self._opencode_session = restored_pin
         self._install_profile()
 
     def _config_dir(self) -> Path:
@@ -1798,29 +1815,569 @@ class OpenCodeHarness(CliHarnessGlue):
             mine.append(row)
         return sorted(mine, key=lambda row: (row.get("created") or 0, str(row["id"])))
 
+    def _opencode_data_dir(
+        self,
+        workdir: Path | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> Path:
+        wd = Path(workdir) if workdir is not None else (Path(self._workdir) if self._workdir is not None else Path("."))
+        local_dir = wd / ".xdg" / "data" / "opencode"
+        if env and env.get("XDG_DATA_HOME"):
+            env_xdg_path = Path(str(env["XDG_DATA_HOME"]))
+            # Only honor env XDG_DATA_HOME for restore if it stays strictly inside workdir;
+            # never let a stale host XDG_DATA_HOME escape workdir during checkpoint restore.
+            if workdir is not None:
+                try:
+                    if env_xdg_path.resolve(strict=False).is_relative_to(wd.resolve(strict=False)):
+                        return env_xdg_path / "opencode"
+                except OSError:
+                    pass
+                return local_dir
+            return env_xdg_path / "opencode"
+        if workdir is not None or local_dir.exists():
+            return local_dir
+        env_xdg = os.environ.get("XDG_DATA_HOME")
+        if env_xdg:
+            env_dir = Path(env_xdg) / "opencode"
+            if env_dir.exists():
+                return env_dir
+        return local_dir
+
+    def _session_pin_path(self, workdir: Path | None = None) -> Path:
+        wd = Path(workdir) if workdir is not None else Path(self._workdir or ".")
+        if wd.is_symlink():
+            raise ValueError("opencode workdir must not be a symlink")
+        rsi_dir = wd / ".rsi"
+        if rsi_dir.is_symlink():
+            raise ValueError("opencode .rsi directory must not be a symlink")
+        pin_path = rsi_dir / self._SESSION_PIN_FILE
+        if pin_path.is_symlink():
+            raise ValueError("opencode session pin file must not be a symlink")
+        return pin_path
+
+    def _read_session_pin(self, workdir: Path | None = None) -> str | None:
+        if workdir is None and self._workdir is None:
+            return None
+        try:
+            pin_path = self._session_pin_path(workdir)
+        except ValueError:
+            return None
+        if not pin_path.is_file():
+            return None
+        try:
+            data = json.loads(pin_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if isinstance(data, dict):
+            sid = data.get("opencode_session_id")
+            if isinstance(sid, str) and sid.startswith("ses_"):
+                return sid
+        return None
+
+    def _write_session_pin(
+        self,
+        opencode_sid: str,
+        *,
+        session_id: str | None = None,
+        workdir: Path | None = None,
+    ) -> Path:
+        pin_path = self._session_pin_path(workdir)
+        pin_path.parent.mkdir(parents=True, exist_ok=True)
+        staging = pin_path.with_name(f".{pin_path.name}.tmp.{os.getpid()}")
+        if staging.is_symlink():
+            raise ValueError("opencode session pin staging path must not be a symlink")
+        payload = {"opencode_session_id": opencode_sid}
+        if session_id:
+            payload["session_id"] = session_id
+        with staging.open("w", encoding="utf-8") as output:
+            os.chmod(staging, 0o600)
+            json.dump(payload, output, sort_keys=True)
+            output.write("\n")
+        os.replace(staging, pin_path)
+        os.chmod(pin_path, 0o600)
+        return pin_path
+
     def prepare_fresh_session(self, session_id: str | None = None) -> None:
         """Mark turn 0 to start a fresh OpenCode session while keeping prior exports."""
         self._fresh_session = True
         self._opencode_session = None
+        if self._workdir is not None:
+            try:
+                pin_path = self._session_pin_path(self._workdir)
+                if pin_path.is_file():
+                    pin_path.unlink()
+            except (OSError, ValueError):
+                pass
 
     def _pinned_session(self, binary: str | None = None) -> str | None:
         """The OpenCode session this Agent session continues, once one exists.
 
         The oldest session in the workdir: the first turn creates it, and a
         subagent session created later is never mistaken for it. A restarted
-        runner finds the same one in the same OpenCode data directory.
+        runner finds the same one in the same OpenCode data directory or pin file.
         """
         pinned = getattr(self, "_opencode_session", None)
+        if not pinned and self._workdir is not None:
+            pinned = self._read_session_pin(self._workdir)
+            if pinned:
+                self._opencode_session = pinned
         if not pinned:
             ignored = set(getattr(self, "_ignored_sessions", ()) or ())
             sessions = [row for row in self._sessions(binary) if str(row["id"]) not in ignored]
             pinned = str(sessions[0]["id"]) if sessions else None
             self._opencode_session = pinned
+            if pinned and self._workdir is not None:
+                try:
+                    self._write_session_pin(pinned, workdir=self._workdir)
+                except (OSError, ValueError):
+                    pass
         return pinned
 
     def _trace_dir(self) -> Path:
         assert self._workdir is not None
         return Path(self._workdir) / ".rsi" / "opencode-trace"
+
+    @classmethod
+    def _is_sqlite_file(cls, path: Path) -> bool:
+        if path.name.endswith(cls._SQLITE_SUFFIXES):
+            return True
+        try:
+            with path.open("rb") as inp:
+                return inp.read(16) == b"SQLite format 3\x00"
+        except OSError:
+            return False
+
+    @staticmethod
+    def _backup_sqlite(src: Path, dst: Path) -> None:
+        """Take a consistent WAL-safe SQLite snapshot via stdlib sqlite3.Connection.backup()."""
+        import sqlite3
+
+        if src.is_symlink() or not src.is_file():
+            raise ValueError("sqlite checkpoint source must be a regular file")
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst.is_symlink():
+            raise ValueError("sqlite backup destination must not be a symlink")
+        if dst.exists():
+            dst.unlink()
+        try:
+            src_conn = sqlite3.connect(str(src), timeout=10.0)
+        except sqlite3.Error:
+            src_conn = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
+        try:
+            dst_conn = sqlite3.connect(str(dst))
+            try:
+                src_conn.backup(dst_conn)
+            finally:
+                dst_conn.close()
+        finally:
+            src_conn.close()
+        os.chmod(dst, 0o600)
+
+    @classmethod
+    def _read_session_id_from_sqlite(cls, db_path: Path) -> str | None:
+        import sqlite3
+
+        if db_path.is_symlink() or not db_path.is_file():
+            return None
+        try:
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        except sqlite3.Error:
+            return None
+        try:
+            tables = {
+                str(r[0]).lower(): str(r[0])
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                ).fetchall()
+                if r and isinstance(r[0], str)
+            }
+            sess_table = tables.get("session")
+            if not sess_table:
+                return None
+            quoted = '"' + sess_table.replace('"', '""') + '"'
+            cols = [str(c[1]) for c in conn.execute(f"PRAGMA table_info({quoted})").fetchall()]
+            if "id" not in cols:
+                return None
+            row = conn.execute(f"SELECT id FROM {quoted} ORDER BY rowid ASC LIMIT 1").fetchone()
+            if row and isinstance(row[0], str) and row[0].startswith("ses_"):
+                return row[0]
+        except sqlite3.Error:
+            return None
+        finally:
+            conn.close()
+        return None
+
+    def _detect_opencode_session_id(self, data_dir: Path | None = None) -> str | None:
+        pinned = getattr(self, "_opencode_session", None)
+        if isinstance(pinned, str) and pinned.startswith("ses_"):
+            return pinned
+        if self._workdir is not None:
+            file_pin = self._read_session_pin(self._workdir)
+            if file_pin:
+                return file_pin
+        if self._binary and self._workdir is not None:
+            sessions = self._sessions(self._binary)
+            if sessions:
+                return str(sessions[0]["id"])
+        target_dir = data_dir if data_dir is not None else (self._opencode_data_dir() if self._workdir is not None else None)
+        if target_dir is not None and target_dir.is_dir() and not target_dir.is_symlink():
+            for child in sorted(target_dir.rglob("*")):
+                if child.is_symlink() or not child.is_file():
+                    continue
+                if child.name.endswith(self._SQLITE_SIDECAR_SUFFIXES):
+                    continue
+                if self._is_sqlite_file(child):
+                    found = self._read_session_id_from_sqlite(child)
+                    if found:
+                        return found
+        if self._workdir is not None:
+            tdir = self._trace_dir()
+            if tdir.is_dir() and not tdir.is_symlink():
+                for p in sorted(tdir.glob("*.jsonl")):
+                    if p.is_symlink() or not p.is_file():
+                        continue
+                    try:
+                        first = p.read_text(encoding="utf-8", errors="replace").splitlines()[0]
+                        row = json.loads(first)
+                        if isinstance(row, dict) and row.get("type") == "session":
+                            info = row.get("info") if isinstance(row.get("info"), dict) else {}
+                            if isinstance(info.get("id"), str) and info["id"].startswith("ses_"):
+                                return info["id"]
+                    except (OSError, IndexError, ValueError):
+                        continue
+        return None
+
+    def checkpoint_sources(self, session_id: str) -> tuple:
+        import shutil
+        from multivac_rsi.runner.trace_evidence import TraceEvidenceError, TraceSource
+
+        if self._workdir is None:
+            return ()
+        workdir = Path(self._workdir)
+        rsi_dir = workdir / ".rsi"
+        if workdir.is_symlink() or rsi_dir.is_symlink():
+            raise TraceEvidenceError("opencode checkpoint directory cannot be a symlink")
+        staging_root = rsi_dir / "opencode-checkpoint-staging"
+        if staging_root.is_symlink():
+            raise TraceEvidenceError("opencode checkpoint staging cannot be a symlink")
+        if staging_root.exists():
+            shutil.rmtree(staging_root)
+        staging_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+        data_dir = self._opencode_data_dir()
+        if data_dir.is_symlink():
+            raise TraceEvidenceError("opencode data directory cannot be a symlink")
+
+        sqlite_sources: list[TraceSource] = []
+        other_store_sources: list[TraceSource] = []
+        trace_sources_list: list[TraceSource] = []
+        used_labels: set[str] = set()
+
+        if data_dir.is_dir():
+            for dirpath, dirnames, filenames in os.walk(data_dir, topdown=True, followlinks=False):
+                cur = Path(dirpath)
+                # Reject symlinks inside opencode data store
+                for dname in list(dirnames):
+                    if (cur / dname).is_symlink():
+                        raise TraceEvidenceError("opencode data store cannot contain symlinks")
+                dirnames.sort()
+                for fname in sorted(filenames):
+                    fpath = cur / fname
+                    if fpath.is_symlink():
+                        raise TraceEvidenceError("opencode data store cannot contain symlinks")
+                    if not fpath.is_file():
+                        continue
+                    if fname.endswith(self._SQLITE_SIDECAR_SUFFIXES):
+                        continue
+                    rel_in_data = fpath.relative_to(data_dir).as_posix()
+                    rel_in_archive = f"xdg_data/opencode/{rel_in_data}"
+                    dst = staging_root / rel_in_archive
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    label = _dedup_trace_label(f"opencode/{rel_in_data}", used_labels)
+                    if self._is_sqlite_file(fpath):
+                        self._backup_sqlite(fpath, dst)
+                        sqlite_sources.append(
+                            TraceSource(staging_root, rel_in_archive, label, format="sqlite", kind="native_sqlite")
+                        )
+                    else:
+                        shutil.copyfile(fpath, dst)
+                        os.chmod(dst, 0o600)
+                        fmt = "json" if fname.endswith(".json") else ("jsonl" if fname.endswith(".jsonl") else "binary")
+                        other_store_sources.append(
+                            TraceSource(staging_root, rel_in_archive, label, format=fmt, kind="native_store")
+                        )
+
+        tdir = self._trace_dir()
+        if tdir.is_symlink():
+            raise TraceEvidenceError("opencode trace directory cannot be a symlink")
+        if tdir.is_dir():
+            for p in sorted(tdir.glob("*.jsonl")):
+                if p.is_symlink():
+                    raise TraceEvidenceError("opencode trace file cannot be a symlink")
+                if not p.is_file():
+                    continue
+                rel_in_archive = f"opencode_trace/{p.name}"
+                dst = staging_root / rel_in_archive
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(p, dst)
+                os.chmod(dst, 0o600)
+                label = _dedup_trace_label(f"native/opencode-{p.name}", used_labels)
+                trace_sources_list.append(
+                    TraceSource(staging_root, rel_in_archive, label, format="jsonl", kind="native_jsonl")
+                )
+
+        if not sqlite_sources and not other_store_sources and not trace_sources_list:
+            return ()
+
+        ordered = [*sqlite_sources, *other_store_sources, *trace_sources_list]
+        opencode_sid = self._detect_opencode_session_id(data_dir)
+        meta_payload: dict[str, object] = {"session_id": session_id, "cwd": str(workdir)}
+        if opencode_sid:
+            meta_payload["opencode_session_id"] = opencode_sid
+        meta_rel = "meta/opencode_session.json"
+        meta_dst = staging_root / meta_rel
+        meta_dst.parent.mkdir(parents=True, exist_ok=True)
+        with meta_dst.open("w", encoding="utf-8") as out:
+            os.chmod(meta_dst, 0o600)
+            json.dump(meta_payload, out, sort_keys=True)
+            out.write("\n")
+        ordered.append(
+            TraceSource(staging_root, meta_rel, "meta/opencode_session.json", format="json", kind="metadata")
+        )
+        return tuple(ordered)
+
+    def checkpoint_metadata(self, session_id: str) -> dict:
+        if self._workdir is None:
+            return {}
+        data_dir = self._opencode_data_dir()
+        has_store = data_dir.is_dir() and any(
+            p.is_file() and not p.is_symlink() and not p.name.endswith(self._SQLITE_SIDECAR_SUFFIXES)
+            for p in data_dir.rglob("*")
+        )
+        opencode_sid = self._detect_opencode_session_id(data_dir)
+        meta: dict[str, object] = {
+            "cwd": str(self._workdir),
+            "format": "opencode_session_store" if has_store else "opencode_export_jsonl",
+        }
+        if opencode_sid:
+            meta["opencode_session_id"] = opencode_sid
+            meta["native_session_id"] = opencode_sid
+        return meta
+
+    def restore_checkpoint(
+        self,
+        archive_path: Path,
+        workdir: Path,
+        session_id: str,
+        *,
+        max_bytes: int = 64 * 1024 * 1024,
+        secrets=(),
+        env: Mapping[str, str] | None = None,
+        overwrite: bool = False,
+    ) -> dict:
+        import hashlib
+        from pathlib import PurePosixPath
+        import shutil
+        import subprocess
+        import tarfile
+        from multivac_rsi.runner.native_checkpoint import (
+            TraceEvidenceError,
+            _safe_read_tar_member,
+            _write_restored_file,
+            validate_native_checkpoint,
+        )
+
+        archive_path = Path(archive_path)
+        workdir = Path(workdir)
+        if workdir.is_symlink():
+            raise TraceEvidenceError("opencode workdir cannot be a symlink")
+        verified = validate_native_checkpoint(
+            archive_path,
+            session_id=session_id,
+            max_bytes=max_bytes,
+            secrets=secrets,
+            engine="opencode",
+        )
+        opencode_data_dir = self._opencode_data_dir(workdir=workdir, env=env)
+        xdg_data_dir = opencode_data_dir.parent
+        rsi_dir = workdir / ".rsi"
+        trace_dir = rsi_dir / "opencode-trace"
+        for check_dir in (xdg_data_dir.parent, xdg_data_dir, opencode_data_dir, rsi_dir, trace_dir):
+            if check_dir.is_symlink():
+                raise TraceEvidenceError("opencode restore directory cannot be a symlink")
+
+        restored_paths: list[str] = []
+        restored_store_files: list[Path] = []
+        restored_trace_files: list[Path] = []
+        meta_sid: str | None = None
+        total_read = 0
+
+        with tarfile.open(archive_path, "r:gz") as archive:
+            for item in verified["files"]:
+                member_rel = PurePosixPath(item["path"])
+                member = archive.getmember(member_rel.as_posix())
+                raw = _safe_read_tar_member(archive, member, max_bytes - total_read)
+                total_read += len(raw)
+                if hashlib.sha256(raw).hexdigest() != item["sha256"]:
+                    raise TraceEvidenceError("checkpoint changed after validation")
+
+                if member_rel.as_posix() == "meta/opencode_session.json":
+                    try:
+                        parsed_meta = json.loads(raw.decode("utf-8"))
+                        if isinstance(parsed_meta, dict):
+                            cand = parsed_meta.get("opencode_session_id")
+                            if isinstance(cand, str) and cand.startswith("ses_"):
+                                meta_sid = cand
+                    except (UnicodeDecodeError, ValueError):
+                        pass
+                    continue
+
+                if member_rel.parts[:2] == ("xdg_data", "opencode") and len(member_rel.parts) >= 3:
+                    sub_rel = PurePosixPath(*member_rel.parts[2:])
+                    is_sqlite = item.get("format") == "sqlite" or sub_rel.name.endswith(self._SQLITE_SUFFIXES)
+                    if is_sqlite and overwrite:
+                        target_db = opencode_data_dir / sub_rel
+                        for suf in self._SQLITE_SIDECAR_SUFFIXES:
+                            sidecar = target_db.with_name(target_db.name + suf)
+                            if sidecar.is_symlink():
+                                raise TraceEvidenceError("opencode sqlite sidecar cannot be a symlink")
+                            if sidecar.is_file():
+                                sidecar.unlink()
+                    dest = _write_restored_file(opencode_data_dir, sub_rel, raw, overwrite=overwrite)
+                    restored_store_files.append(dest)
+                    restored_paths.append(str(dest))
+                elif member_rel.parts[0] == "opencode_trace" or member_rel.name.endswith(".jsonl"):
+                    dest = _write_restored_file(trace_dir, PurePosixPath(member_rel.name), raw, overwrite=overwrite)
+                    restored_trace_files.append(dest)
+                    restored_paths.append(str(dest))
+                else:
+                    dest = _write_restored_file(opencode_data_dir, member_rel, raw, overwrite=overwrite)
+                    restored_store_files.append(dest)
+                    restored_paths.append(str(dest))
+
+        vmeta = verified.get("metadata") if isinstance(verified.get("metadata"), dict) else {}
+        opencode_sid: str | None = None
+        for cand in (
+            meta_sid,
+            vmeta.get("opencode_session_id"),
+            verified.get("native_session_id"),
+        ):
+            if isinstance(cand, str) and cand.startswith("ses_"):
+                opencode_sid = cand
+                break
+        if opencode_sid is None:
+            for db_candidate in restored_store_files:
+                if self._is_sqlite_file(db_candidate):
+                    found = self._read_session_id_from_sqlite(db_candidate)
+                    if found:
+                        opencode_sid = found
+                        break
+        if opencode_sid is None and restored_trace_files:
+            try:
+                first_line = restored_trace_files[0].read_text(encoding="utf-8", errors="replace").splitlines()[0]
+                row = json.loads(first_line)
+                if isinstance(row, dict) and row.get("type") == "session":
+                    info = row.get("info") if isinstance(row.get("info"), dict) else {}
+                    if isinstance(info.get("id"), str) and info["id"].startswith("ses_"):
+                        opencode_sid = info["id"]
+            except (OSError, IndexError, ValueError):
+                pass
+
+        imported_via_cli = False
+        restore_mode = "sqlite_store" if restored_store_files else "exported_jsonl"
+        if not restored_store_files and restored_trace_files:
+            # Legacy exported JSONL checkpoint: reconstruct OpenCode export JSON and
+            # attempt best-effort ``opencode import`` when the CLI is available.
+            primary_trace = restored_trace_files[0]
+            session_info: dict = {}
+            messages: list[dict] = []
+            for line in primary_trace.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                if row.get("type") == "session" and isinstance(row.get("info"), dict):
+                    session_info = dict(row["info"])
+                elif row.get("type") == "message":
+                    msg_doc = {k: v for k, v in row.items() if k != "type"}
+                    messages.append(msg_doc)
+            export_doc = {"info": session_info, "messages": messages}
+            safe_name = re.sub(r"[^A-Za-z0-9_-]", "_", opencode_sid or session_id) or "session"
+            export_json_bytes = (json.dumps(export_doc, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            export_json_path = _write_restored_file(
+                trace_dir, PurePosixPath(f"{safe_name}.export.json"), export_json_bytes, overwrite=True
+            )
+            restored_paths.append(str(export_json_path))
+            binary = self._binary or shutil.which("opencode") or shutil.which("opencode-ai")
+            if binary:
+                try:
+                    import_env = {**os.environ, **(dict(env) if env else {})}
+                    import_env["XDG_DATA_HOME"] = str(xdg_data_dir)
+                    xdg_data_dir.mkdir(parents=True, exist_ok=True)
+                    proc = subprocess.run(
+                        [binary, "import", str(export_json_path)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        stdin=subprocess.DEVNULL,
+                        cwd=str(workdir),
+                        env=import_env,
+                        timeout=30,
+                    )
+                    imported_via_cli = proc.returncode == 0
+                except (OSError, subprocess.SubprocessError, ValueError):
+                    imported_via_cli = False
+            meta_bytes = (
+                json.dumps(
+                    {
+                        "engine": "opencode",
+                        "session_id": verified["session_id"],
+                        "opencode_session_id": opencode_sid,
+                        "restore_mode": restore_mode,
+                        "imported_via_cli": imported_via_cli,
+                        "export_json": str(export_json_path),
+                    },
+                    sort_keys=True,
+                )
+                + "\n"
+            ).encode("utf-8")
+            meta_path = _write_restored_file(
+                rsi_dir, PurePosixPath("opencode_restore_meta.json"), meta_bytes, overwrite=True
+            )
+            restored_paths.append(str(meta_path))
+
+        if opencode_sid:
+            self._opencode_session = opencode_sid
+            self._fresh_session = False
+            self._write_session_pin(opencode_sid, session_id=verified["session_id"], workdir=workdir)
+
+        binding = {
+            "engine": "opencode",
+            "session_id": verified["session_id"],
+            "native_session_id": opencode_sid or verified["session_id"],
+            "opencode_session_id": opencode_sid,
+            "session_relative_path": verified["session_relative_path"],
+            "session_sha256": verified["session_sha256"],
+            "restore_mode": restore_mode,
+        }
+        self._native_restore = dict(binding)
+        return {
+            "ok": True,
+            "engine": "opencode",
+            "schema_version": verified["schema_version"],
+            "session_id": verified["session_id"],
+            "native_session_id": opencode_sid or verified["session_id"],
+            "opencode_session_id": opencode_sid,
+            "restore_mode": restore_mode,
+            "imported_via_cli": imported_via_cli,
+            "restored_paths": restored_paths,
+            "binding": binding,
+            "archive_sha256": verified["archive_sha256"],
+        }
 
     def _export_session(self, binary: str, session: str) -> None:
         """Rewrite one session's export as JSONL: a ``session`` row, then a ``message`` row each.
@@ -1884,6 +2441,8 @@ class OpenCodeHarness(CliHarnessGlue):
         # provider for, ``limit.output`` merges to 0 and ``0 || ceiling`` is
         # the ceiling exactly; for one it does know, the smaller of the two
         # wins, which is still never above what the run configured.
+        if self._workdir is not None and (Path(self._workdir) / ".xdg" / "data" / "opencode").is_dir():
+            env["XDG_DATA_HOME"] = str(Path(self._workdir) / ".xdg" / "data")
         env["OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX"] = str(
             resolve_max_tokens(model=self.driver_setting("model") or None,
                                harness=self.engine_id))
@@ -2044,6 +2603,7 @@ class PiHarness(CliHarnessGlue):
     harness_profile = True
     # Pi appends each session to a JSONL file in --session-dir as it goes.
     native_trace_export = True
+    native_checkpoint_export = True
     #: How this engine's archived session trace is read as activity
     #: (:mod:`multivac_rsi.activity.native`). A reference, so the runner imports no reader.
     native_activity = "multivac_rsi.activity.native:pi"
@@ -2059,6 +2619,11 @@ class PiHarness(CliHarnessGlue):
         home = Path(workdir) / ".home"
         home.mkdir(parents=True, exist_ok=True)
         os.environ.setdefault("HOME", str(home))
+        binding = config.get("native_session_restore") if isinstance(config, Mapping) else None
+        if isinstance(binding, Mapping):
+            cand = binding.get("session_uuid") or binding.get("native_session_id")
+            if isinstance(cand, str) and cand.strip():
+                self._pinned_session_uuid = cand.strip()
         self._install_profile()
 
     def _agent_dir(self) -> Path:
@@ -2099,11 +2664,67 @@ class PiHarness(CliHarnessGlue):
             _render_profile(self._surface.paths.profile, self._agent_dir(), "AGENTS.md")
 
     _SESSION_EPOCHS_FILE = "multivac_session_epochs.json"
+    _LEGACY_SESSION_EPOCHS_FILE = "session_epochs.json"
+    _SESSION_PIN_FILE = "multivac_session_pin.json"
 
-    def _session_dir(self) -> Path:
+    def _session_dir(self, workdir: Path | None = None) -> Path:
         """Where Pi keeps this Agent's sessions: one directory per Agent workdir."""
-        assert self._workdir is not None
-        return Path(self._workdir) / ".rsi" / "pi-sessions"
+        wd = Path(workdir) if workdir is not None else Path(self._workdir)
+        return wd / ".rsi" / "pi-sessions"
+
+    def _pin_path(self, workdir: Path | None = None) -> Path:
+        folder = self._session_dir(workdir)
+        if folder.parent.is_symlink() or folder.is_symlink():
+            raise ValueError("pi session directory must not be a symlink")
+        path = folder / self._SESSION_PIN_FILE
+        if path.is_symlink():
+            raise ValueError("pi session pin file must not be a symlink")
+        return path
+
+    def _read_session_pin(self, session_id: str | None = None, *, workdir: Path | None = None) -> str | None:
+        if workdir is None and self._workdir is None:
+            return None
+        try:
+            pin_path = self._pin_path(workdir)
+        except ValueError:
+            return None
+        if not pin_path.is_file():
+            return None
+        try:
+            data = json.loads(pin_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if isinstance(data, dict):
+            pinned_sid = data.get("session_id")
+            if session_id and pinned_sid and pinned_sid != session_id:
+                return None
+            uid = data.get("session_uuid")
+            if isinstance(uid, str) and uid.strip():
+                return uid.strip()
+        return None
+
+    def _write_session_pin(
+        self,
+        session_uuid: str,
+        *,
+        session_id: str | None = None,
+        workdir: Path | None = None,
+    ) -> Path:
+        pin_path = self._pin_path(workdir)
+        pin_path.parent.mkdir(parents=True, exist_ok=True)
+        staging = pin_path.with_name(f".{pin_path.name}.tmp.{os.getpid()}")
+        if staging.is_symlink():
+            raise ValueError("pi session pin staging path must not be a symlink")
+        payload = {"session_uuid": session_uuid}
+        if session_id:
+            payload["session_id"] = session_id
+        with staging.open("w", encoding="utf-8") as output:
+            os.chmod(staging, 0o600)
+            json.dump(payload, output, sort_keys=True)
+            output.write("\n")
+        os.replace(staging, pin_path)
+        os.chmod(pin_path, 0o600)
+        return pin_path
 
     def _epochs_path(self) -> Path:
         folder = self._session_dir()
@@ -2155,6 +2776,14 @@ class PiHarness(CliHarnessGlue):
 
     def prepare_fresh_session(self, session_id: str | None = None) -> None:
         """Advance and persist the Pi session epoch so turn 0 starts a fresh native session."""
+        self._pinned_session_uuid = None
+        if self._workdir is not None:
+            try:
+                pin_path = self._pin_path(self._workdir)
+                if pin_path.is_file():
+                    pin_path.unlink()
+            except (OSError, ValueError):
+                pass
         key = session_id or "default"
         new_epoch = self._current_epoch(session_id) + 1
         epochs = self._read_session_epochs()
@@ -2180,6 +2809,170 @@ class PiHarness(CliHarnessGlue):
             for path in sorted(folder.glob("*.jsonl"))
         )
 
+    def checkpoint_sources(self, session_id: str) -> tuple:
+        """Pi native checkpoint sources: active epoch JSONL first, plus other session JSONLs & epoch state."""
+        from multivac_rsi.runner.trace_evidence import TraceEvidenceError, TraceSource
+
+        if self._workdir is None:
+            return ()
+        folder = self._session_dir()
+        if Path(self._workdir).is_symlink() or folder.parent.is_symlink() or folder.is_symlink():
+            raise TraceEvidenceError("pi session directory cannot be a symlink")
+        if not folder.is_dir():
+            return ()
+        all_jsonl: list[Path] = []
+        for path in sorted(folder.glob("*.jsonl")):
+            if path.is_symlink():
+                raise TraceEvidenceError("pi session file cannot be a symlink")
+            if path.is_file():
+                all_jsonl.append(path)
+        if not all_jsonl:
+            return ()
+
+        active_uuid = self._session_uuid(session_id)
+        active_matches = [p for p in all_jsonl if active_uuid in p.name]
+        if active_matches:
+            active_matches.sort(key=lambda p: (p.stat().st_mtime_ns, p.name), reverse=True)
+            primary = active_matches[0]
+        else:
+            all_sorted = sorted(all_jsonl, key=lambda p: (p.stat().st_mtime_ns, p.name), reverse=True)
+            primary = all_sorted[0]
+
+        ordered_paths = [primary] + [p for p in all_jsonl if p != primary]
+        sources: list[TraceSource] = []
+        used_labels: set[str] = set()
+        for path in ordered_paths:
+            label = _dedup_trace_label(f"native/pi-{path.name}", used_labels)
+            sources.append(TraceSource(folder, path.name, label, format="jsonl", kind="native_jsonl"))
+
+        for epochs_name in (self._SESSION_EPOCHS_FILE, self._LEGACY_SESSION_EPOCHS_FILE):
+            ep_path = folder / epochs_name
+            if ep_path.is_symlink():
+                raise TraceEvidenceError("pi session epochs file cannot be a symlink")
+            if ep_path.is_file():
+                sources.append(
+                    TraceSource(folder, ep_path.name, f"meta/{ep_path.name}", format="json", kind="metadata")
+                )
+        return tuple(sources)
+
+    def checkpoint_metadata(self, session_id: str) -> dict:
+        if self._workdir is None:
+            return {}
+        active_uuid = self._session_uuid(session_id)
+        epoch = self._current_epoch(session_id)
+        return {
+            "session_uuid": active_uuid,
+            "native_session_id": active_uuid,
+            "epoch": epoch,
+            "cwd": str(self._workdir),
+        }
+
+    def restore_checkpoint(
+        self,
+        archive_path: Path,
+        workdir: Path,
+        session_id: str,
+        *,
+        max_bytes: int = 64 * 1024 * 1024,
+        secrets=(),
+        env: Mapping[str, str] | None = None,
+        overwrite: bool = False,
+    ) -> dict:
+        import hashlib
+        from pathlib import PurePosixPath
+        import tarfile
+        from multivac_rsi.runner.native_checkpoint import (
+            TraceEvidenceError,
+            _safe_read_tar_member,
+            _write_restored_file,
+            validate_native_checkpoint,
+        )
+
+        archive_path = Path(archive_path)
+        workdir = Path(workdir)
+        if workdir.is_symlink():
+            raise TraceEvidenceError("pi workdir cannot be a symlink")
+        verified = validate_native_checkpoint(
+            archive_path,
+            session_id=session_id,
+            max_bytes=max_bytes,
+            secrets=secrets,
+            engine="pi",
+        )
+        rsi_dir = workdir / ".rsi"
+        pi_dir = self._session_dir(workdir)
+        if rsi_dir.is_symlink() or pi_dir.is_symlink():
+            raise TraceEvidenceError("pi session directory cannot be a symlink")
+
+        meta = verified.get("metadata") if isinstance(verified.get("metadata"), dict) else {}
+        target_uuid = str(
+            meta.get("session_uuid")
+            or verified.get("native_session_id")
+            or self._session_uuid_for_epoch(session_id, 0)
+        )
+        restored_paths: list[str] = []
+        primary_restored_name: str | None = None
+        total_read = 0
+
+        with tarfile.open(archive_path, "r:gz") as archive:
+            for item in verified["files"]:
+                member_rel = PurePosixPath(item["path"])
+                member = archive.getmember(member_rel.as_posix())
+                raw = _safe_read_tar_member(archive, member, max_bytes - total_read)
+                total_read += len(raw)
+                if hashlib.sha256(raw).hexdigest() != item["sha256"]:
+                    raise TraceEvidenceError("checkpoint changed after validation")
+                fname = member_rel.name
+                if item.get("role") == "primary":
+                    if not fname.endswith(f"{target_uuid}.jsonl"):
+                        fname = f"{target_uuid}.jsonl"
+                    primary_restored_name = fname
+                dest = _write_restored_file(pi_dir, PurePosixPath(fname), raw, overwrite=overwrite)
+                restored_paths.append(str(dest))
+
+        # Pin active epoch / UUID so ``pi -p --session-dir ... --session-id <uuid>``
+        # natively resumes this exact session even across worker restart.
+        restored_epoch = meta.get("epoch")
+        if (
+            type(restored_epoch) is int
+            and restored_epoch >= 0
+            and self._session_uuid_for_epoch(session_id, restored_epoch) == target_uuid
+        ):
+            key = session_id or "default"
+            epochs_path = pi_dir / self._SESSION_EPOCHS_FILE
+            epochs = _read_session_epochs_file(epochs_path, label="pi") if epochs_path.is_file() else {}
+            epochs[key] = max(epochs.get(key, 0), restored_epoch)
+            _write_session_epochs_file(epochs_path, epochs, label="pi")
+            memory_epochs = getattr(self, "_session_epochs", None)
+            if not isinstance(memory_epochs, dict):
+                memory_epochs = {}
+                self._session_epochs = memory_epochs
+            memory_epochs[key] = epochs[key]
+
+        self._pinned_session_uuid = target_uuid
+        self._write_session_pin(target_uuid, session_id=session_id, workdir=workdir)
+
+        binding = {
+            "engine": "pi",
+            "session_id": verified["session_id"],
+            "native_session_id": target_uuid,
+            "session_uuid": target_uuid,
+            "session_relative_path": primary_restored_name or verified["session_relative_path"],
+            "session_sha256": verified["session_sha256"],
+        }
+        self._native_restore = dict(binding)
+        return {
+            "ok": True,
+            "engine": "pi",
+            "schema_version": verified["schema_version"],
+            "session_id": verified["session_id"],
+            "native_session_id": target_uuid,
+            "session_uuid": target_uuid,
+            "restored_paths": restored_paths,
+            "binding": binding,
+            "archive_sha256": verified["archive_sha256"],
+        }
+
     def live_trace_sources(self, session_id: str) -> tuple:
         """What runner.live_stream reads while a turn runs: Pi's session files, which it appends to as it goes
         by the comment on its session directory above -- not yet observed in the middle of a turn."""
@@ -2187,6 +2980,15 @@ class PiHarness(CliHarnessGlue):
 
     def _session_uuid(self, session_id: str | None, turn: int | None = None, *, epoch: int | None = None) -> str:
         """Pi's session id for an Agent session; per turn when continuation is off."""
+        if epoch is None and turn is None:
+            pinned = getattr(self, "_pinned_session_uuid", None)
+            if isinstance(pinned, str) and pinned.strip():
+                return pinned.strip()
+            if self._workdir is not None:
+                file_pin = self._read_session_pin(session_id)
+                if file_pin:
+                    self._pinned_session_uuid = file_pin
+                    return file_pin
         target_epoch = self._current_epoch(session_id) if epoch is None else epoch
         return self._session_uuid_for_epoch(session_id, target_epoch, turn=turn)
 
