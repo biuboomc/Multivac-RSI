@@ -1903,7 +1903,7 @@ class TestBatch90cForkAuthorityRefresh(unittest.TestCase):
                 json.dumps({"evaluator_fingerprint": "solver-checker@sha256:newfp"}), encoding="utf-8"
             )
             broker_state = {
-                "schema_version": "multivac_rsi.eval_broker_state.v2",
+                "schema": "multivac_rsi.eval_broker_state.v2", "schema_version": "multivac_rsi.eval_broker_state.v2",
                 "references": {
                     "baseline-solver": {"path": "x", "candidate_sha256": "a" * 64, "attempt_id": "ref-old"},
                     "other-ref": {"path": "y", "candidate_sha256": "b" * 64, "attempt_id": "ref-cur"},
@@ -1934,6 +1934,62 @@ class TestBatch90cForkAuthorityRefresh(unittest.TestCase):
             self.assertIn("ref-cur", updated["reference_evaluations"])
             self.assertIn("ref-old", updated["retired_reference_attempts"])
             self.assertNotIn("baseline-solver", updated["reference_failures"])
+
+
+    def test_fork_run_preserves_full_agent_stage_public_assets_like_dev(self):
+        from multivac_rsi.run_fork import create_forked_run
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src_run"
+            dst = root / "dst_run"
+            (src / "control").mkdir(parents=True)
+            (src / "heval" / "frozen_candidates" / "att-1").mkdir(parents=True)
+            (src / "agent_stage" / ".rsi").mkdir(parents=True)
+            (src / "agent_stage" / "dev" / "checker").mkdir(parents=True)
+            (src / "workspace" / ".rsi").mkdir(parents=True)
+            (src / "agent_stage" / ".rsi" / "opening_brief.md").write_text("brief\n", encoding="utf-8")
+            (src / "agent_stage" / "dev" / "checker" / "verify.py").write_text("print('ok')\n", encoding="utf-8")
+            (src / "control" / "run_config.json").write_text(
+                json.dumps({"run_dir": str(src), "agent": {"harness": "codex", "session_id": "s1"}}),
+                encoding="utf-8",
+            )
+            (src / "heval" / "broker_state.json").write_text(
+                json.dumps({
+                    "schema": "multivac_rsi.eval_broker_state.v2", "schema_version": "multivac_rsi.eval_broker_state.v2",
+                    "started_at_wall": 1.0,
+                    "saw_last_result": True,
+                    "history": [{
+                        "attempt_id": "att-1", "kind": "solver_program",
+                        "payload_sha256": "a" * 64, "saw_last_result": True,
+                        "rationale": "r1", "changed_surface": "solver",
+                        "answers": {}, "candidate_ref": None, "payload_path": None,
+                    }],
+                    "last_result": {"attempt_id": "att-1", "aggregate": 1.0},
+                    "scores": {"att-1": 1.0},
+                    "selected_attempt_id": None,
+                    "target_attempt_id": None,
+                    "references": {},
+                    "reference_evaluations": {},
+                    "candidate_evaluations": {},
+                    "submission_outcomes": {"att-1": "completed"},
+                    "reference_failures": {},
+                    "research_stopped": None,
+                    "retired_reference_attempts": [],
+                }),
+                encoding="utf-8",
+            )
+            (src / "monitor_trajectory.jsonl").write_text(
+                json.dumps({"ts": "2026-12-05T00:00:00Z", "event": "agent_session_start", "harness": "codex", "session_id": "s1"}) + "\n",
+                encoding="utf-8",
+            )
+
+            create_forked_run(src, after_attempt="att-1", target_run_dir=dst)
+            self.assertTrue((dst / "agent_stage" / "dev" / "checker" / "verify.py").is_file())
+            self.assertEqual(
+                (dst / "agent_stage" / "dev" / "checker" / "verify.py").read_text(encoding="utf-8"),
+                "print('ok')\n",
+            )
 
 if __name__ == "__main__":
     unittest.main()

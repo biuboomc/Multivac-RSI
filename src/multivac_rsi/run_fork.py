@@ -1893,11 +1893,14 @@ def create_forked_run(
         dropped_attempts=dropped_attempts,
     )
 
-    # 10. Copy .rsi/ stage context (workspace/.rsi and agent_stage/.rsi).
-    for rel_rsi in (Path("workspace") / ".rsi", Path("agent_stage") / ".rsi"):
-        src_rsi = source / rel_rsi
-        if src_rsi.is_dir() and not src_rsi.is_symlink():
-            _safe_copy_path(src_rsi, target / rel_rsi, source_root=source)
+    # 10. Copy full agent_stage/ (public task assets such as dev/ instances & checker plus .rsi/)
+    # and workspace/.rsi/ stage context.
+    src_ws_rsi = source / "workspace" / ".rsi"
+    if src_ws_rsi.is_dir() and not src_ws_rsi.is_symlink():
+        _safe_copy_path(src_ws_rsi, target / "workspace" / ".rsi", source_root=source)
+    src_agent_stage = source / "agent_stage"
+    if src_agent_stage.is_dir() and not src_agent_stage.is_symlink():
+        _safe_copy_path(src_agent_stage, target / "agent_stage", source_root=source)
 
     # 11. Stage attempt-K workspace & native session checkpoint bundle into agent_stage/.rsi/resume_checkpoint.tar.gz.
     agent_stage_result = _stage_resume_checkpoint_into_agent_stage(
