@@ -1885,5 +1885,55 @@ class TestBatch90cForkAuthorityRefresh(unittest.TestCase):
             self.assertEqual(link.released_round, 3)
             self.assertIsNone(link.boundary)
 
+
+    def test_retire_stale_reference_evaluations_on_fingerprint_change(self):
+        from multivac_rsi.run_fork import _retire_stale_reference_evaluations
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp) / "forked"
+            heval = run_dir / "heval"
+            old_dir = heval / "evaluation_runs" / "ref-old"
+            cur_dir = heval / "evaluation_runs" / "ref-cur"
+            old_dir.mkdir(parents=True)
+            cur_dir.mkdir(parents=True)
+            (old_dir / "receipt.json").write_text(
+                json.dumps({"evaluator_fingerprint": "solver-checker@sha256:oldfp"}), encoding="utf-8"
+            )
+            (cur_dir / "receipt.json").write_text(
+                json.dumps({"evaluator_fingerprint": "solver-checker@sha256:newfp"}), encoding="utf-8"
+            )
+            broker_state = {
+                "schema_version": "multivac_rsi.eval_broker_state.v2",
+                "references": {
+                    "baseline-solver": {"path": "x", "candidate_sha256": "a" * 64, "attempt_id": "ref-old"},
+                    "other-ref": {"path": "y", "candidate_sha256": "b" * 64, "attempt_id": "ref-cur"},
+                },
+                "reference_evaluations": {
+                    "ref-old": {
+                        "reference_id": "baseline-solver",
+                        "candidate_sha256": "a" * 64,
+                        "handle": {"id": "e1", "backend": "solver_checker", "run_dir": str(old_dir)},
+                    },
+                    "ref-cur": {
+                        "reference_id": "other-ref",
+                        "candidate_sha256": "b" * 64,
+                        "handle": {"id": "e2", "backend": "solver_checker", "run_dir": str(cur_dir)},
+                    },
+                },
+                "reference_failures": {"baseline-solver": {"count": 1}},
+                "retired_reference_attempts": [],
+            }
+            (heval / "broker_state.json").write_text(json.dumps(broker_state), encoding="utf-8")
+
+            retired = _retire_stale_reference_evaluations(run_dir, "solver-checker@sha256:newfp")
+            self.assertEqual(retired, ["ref-old"])
+            updated = json.loads((heval / "broker_state.json").read_text(encoding="utf-8"))
+            self.assertIsNone(updated["references"]["baseline-solver"]["attempt_id"])
+            self.assertEqual(updated["references"]["other-ref"]["attempt_id"], "ref-cur")
+            self.assertNotIn("ref-old", updated["reference_evaluations"])
+            self.assertIn("ref-cur", updated["reference_evaluations"])
+            self.assertIn("ref-old", updated["retired_reference_attempts"])
+            self.assertNotIn("baseline-solver", updated["reference_failures"])
+
 if __name__ == "__main__":
     unittest.main()

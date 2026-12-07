@@ -1794,6 +1794,25 @@ class ConfiguredTaskSetup:
         publish_submission_workspace(host.run_dir / "agent_stage", public, staging_prefix=self.staging_prefix)
         self.workspace = mount
         self._seed_and_bind(host, package, mount, resume=True, overlay_from=host.run_dir / "workspace")
+        broker = getattr(self, "broker", None)
+        eval_cfg = getattr(getattr(getattr(package, "host", None), "run_intent", None), "evaluation", None)
+        if broker is not None and isinstance(eval_cfg, Mapping):
+            baseline = eval_cfg.get("baseline") or {}
+            rid = baseline.get("reference_id") if isinstance(baseline, Mapping) else None
+            if (
+                isinstance(baseline, Mapping)
+                and baseline.get("required")
+                and isinstance(rid, str)
+                and rid in getattr(self, "reference_paths", ())
+                and not broker._reference_attempts.get(rid)
+            ):
+                status = self._request_baseline(host, rid, False)
+                host.trajectory_journal().append(
+                    "baseline_requeued_on_resume",
+                    reference_id=rid,
+                    attempt_id=status.get("attempt_id"),
+                    status=status.get("status"),
+                )
 
     def _seed_and_bind(self, host, package, mount, *, resume, overlay_from: Path | None = None):
         """Seed the submission workspace and bind the evaluation on it.

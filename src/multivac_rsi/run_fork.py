@@ -304,6 +304,71 @@ def _extract_cfg_advertise_hosts(cfg: Mapping[str, Any]) -> list[str]:
 
 
 
+def _retire_stale_reference_evaluations(run_dir: Path, expected_fingerprint: str) -> list[str]:
+    """Retire copied reference evaluations whose receipt fingerprint differs from ``expected_fingerprint``.
+
+    Preserves and burns the old reference ``attempt_id`` in ``retired_reference_attempts``
+    so a resumed/forked run cleanly re-evaluates its required baseline under the active
+    evaluator runtime rather than failing finalization on an outdated receipt.
+    """
+    heval_dir = Path(run_dir) / "heval"
+    broker_path = heval_dir / "broker_state.json"
+    if not broker_path.is_file() or broker_path.is_symlink():
+        return []
+    try:
+        state = _read_json_file(broker_path, label="heval/broker_state.json")
+    except Exception:
+        return []
+    if not isinstance(state, dict):
+        return []
+    ref_evals = state.get("reference_evaluations")
+    if not isinstance(ref_evals, dict) or not ref_evals:
+        return []
+    eval_runs_root = (heval_dir / "evaluation_runs").resolve()
+    retired: list[str] = []
+    references = state.get("references") if isinstance(state.get("references"), dict) else {}
+    ref_failures = state.get("reference_failures") if isinstance(state.get("reference_failures"), dict) else {}
+    existing_retired = set(str(x) for x in (state.get("retired_reference_attempts") or []) if isinstance(x, str))
+
+    for aid, entry in list(ref_evals.items()):
+        if not isinstance(entry, dict):
+            continue
+        handle = entry.get("handle")
+        if not isinstance(handle, dict) or not isinstance(handle.get("run_dir"), str):
+            continue
+        ev_dir = Path(handle["run_dir"])
+        if ev_dir.is_symlink():
+            continue
+        try:
+            ev_resolved = ev_dir.resolve()
+        except OSError:
+            continue
+        if not ev_resolved.is_relative_to(eval_runs_root):
+            continue
+        receipt_path = ev_resolved / "receipt.json"
+        if not receipt_path.is_file() or receipt_path.is_symlink():
+            continue
+        try:
+            receipt = _read_json_file(receipt_path, label="receipt.json")
+        except Exception:
+            continue
+        rec_fp = receipt.get("evaluator_fingerprint") if isinstance(receipt, dict) else None
+        if isinstance(rec_fp, str) and rec_fp and rec_fp != expected_fingerprint:
+            rid = entry.get("reference_id")
+            ref_evals.pop(aid, None)
+            if isinstance(rid, str) and isinstance(references.get(rid), dict):
+                if references[rid].get("attempt_id") == aid:
+                    references[rid]["attempt_id"] = None
+                ref_failures.pop(rid, None)
+            existing_retired.add(str(aid))
+            retired.append(str(aid))
+
+    if retired:
+        state["retired_reference_attempts"] = sorted(existing_retired)
+        _write_json_atomic(broker_path, state)
+    return retired
+
+
 def refresh_forked_authority(run_dir: Path, auth_doc: dict[str, Any]) -> dict[str, Any]:
     """Refresh only ``evaluator_runtime.fingerprint`` in a forked ``control/authority.json``.
 
@@ -362,6 +427,7 @@ def refresh_forked_authority(run_dir: Path, auth_doc: dict[str, Any]) -> dict[st
     rt = ev.get("evaluator_runtime")
     if not isinstance(rt, dict):
         return auth_doc
+    _retire_stale_reference_evaluations(run_dir, new_fp)
     if rt.get("fingerprint") == new_fp:
         return auth_doc
     rt["fingerprint"] = new_fp
