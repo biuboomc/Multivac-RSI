@@ -1684,9 +1684,35 @@ class ChildRunService:
             self._write(child)
         shutil.rmtree(Path(child.socket).parent, ignore_errors=True)
         try:
-            self.host.budget.charge_child("child:" + child.id, gpu_s=child.usage["gpu_s"], tokens=child.usage["tokens"],
-                                          wall_s=child.ended_at - child.started_at,
-                                          data={"purpose": child.purpose, "returncode": code, "state": child.state})
+            from multivac_rsi.budget import LedgerIntegrityError, LedgerKind
+            charge_ref = "child:" + child.id
+            total_gpu_s = float(child.usage["gpu_s"])
+            total_tokens = int(child.usage["tokens"])
+            wall_s = max(0.0, float(child.ended_at) - float(child.started_at))
+            charge_data = {"purpose": child.purpose, "returncode": code, "state": child.state}
+            try:
+                self.host.budget.charge_child(
+                    charge_ref, gpu_s=total_gpu_s, tokens=total_tokens, wall_s=wall_s, data=charge_data
+                )
+            except LedgerIntegrityError:
+                # A resumed child already has prior persisted charge(s) under "child:<id>" / ":ep:*".
+                # Subtract already-billed cumulative gpu_s & tokens so episodes are never double-charged.
+                prev_gpu_s = 0.0
+                prev_tokens = 0
+                ep_prefix = charge_ref + ":ep:"
+                for entry in self.host.ledger.of_kind(LedgerKind.CHILD_RUN):
+                    if entry.ref == charge_ref or entry.ref.startswith(ep_prefix):
+                        prev_gpu_s += float(entry.gpu_s or 0.0)
+                        prev_tokens += int(entry.tokens or 0)
+                delta_gpu_s = max(0.0, total_gpu_s - prev_gpu_s)
+                delta_tokens = max(0, total_tokens - prev_tokens)
+                self.host.budget.charge_child(
+                    f"{charge_ref}:ep:{int(child.ended_at * 1000)}",
+                    gpu_s=delta_gpu_s,
+                    tokens=delta_tokens,
+                    wall_s=wall_s,
+                    data=charge_data,
+                )
         finally:
             self.host.trajectory_journal().append("child_run_finished", child_id=child.id, purpose=child.purpose,
                 state=child.state, returncode=code, ok=child.result.get("ok"), stop=child.result.get("stop"),

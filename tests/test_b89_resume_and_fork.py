@@ -1525,5 +1525,87 @@ class TestBatch90cForkAuthorityRefresh(unittest.TestCase):
                 f.chmod(0o644)
 
 
+
+    def test_restore_agent_binds_retained_solver_checker_private_dir_for_legacy_plugin(self) -> None:
+        from types import SimpleNamespace
+        from multivac_rsi.task_setups.configured import ConfiguredTaskSetup
+
+        with tempfile.TemporaryDirectory() as td:
+            run_dir = Path(td)
+            stage_rsi = run_dir / "agent_stage" / ".rsi"
+            stage_rsi.mkdir(parents=True)
+            for name in ("opening_brief.md", "run_intent.json", "inventory.json", "submission_workspace.json"):
+                (stage_rsi / name).write_text("{}", encoding="utf-8")
+            sc_dir = run_dir / "control" / "task" / "solver_checker"
+            sc_dir.mkdir(parents=True)
+
+            setup = ConfiguredTaskSetup.__new__(ConfiguredTaskSetup)
+            setup.plugin = SimpleNamespace(supports_resume=False)
+            setup.context = SimpleNamespace()
+            setup.actions_config = None
+            host = SimpleNamespace(resumed=True, run_dir=run_dir)
+
+            setup.restore_agent(host, SimpleNamespace(), require_plugin_resume=False)
+            self.assertEqual(setup.plugin.private, sc_dir)
+
+    def test_child_finish_reaps_resumed_child_without_ledger_integrity_conflict(self) -> None:
+        import threading
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from multivac_rsi.budget import Budget, BudgetSpec, Ledger, LedgerKind
+        from multivac_rsi.child_runs import ChildRunService
+
+        with tempfile.TemporaryDirectory() as td:
+            run_dir = Path(td)
+            ledger = Ledger(run_dir / "ledger.jsonl")
+            budget = Budget(BudgetSpec(wall_s=3600.0, gpu_s=100.0), ledger)
+            # Episode 1 already charged cumulative 1.5 gpu_s and 100 tokens
+            budget.charge_child("child:l001-abc123", gpu_s=1.5, tokens=100, wall_s=5.0,
+                                data={"purpose": "layer", "returncode": 1, "state": "failed"})
+
+            child_root = run_dir / "children" / "l001-abc123"
+            child_run_dir = child_root / "run"
+            sock_dir = run_dir / "sock_tmp"
+            child_run_dir.mkdir(parents=True)
+            sock_dir.mkdir(parents=True)
+
+            events = []
+            host = SimpleNamespace(
+                budget=budget,
+                ledger=ledger,
+                trajectory_journal=lambda: SimpleNamespace(append=lambda *a, **kw: events.append((a, kw))),
+            )
+            svc = ChildRunService.__new__(ChildRunService)
+            svc.host = host
+            svc._lock = threading.Lock()
+            svc._write = lambda *a, **kw: None
+
+            child = SimpleNamespace(
+                id="l001-abc123",
+                purpose="layer",
+                root=child_root,
+                run_dir=child_run_dir,
+                socket=str(sock_dir / "control.sock"),
+                started_at=1000.0,
+                ended_at=None,
+                returncode=None,
+                state="running",
+                result={},
+                result_file_missing=False, stop_requested=False,
+                usage={"gpu_s": 0.0, "tokens": 0},
+                done=threading.Event(),
+                record=lambda: {},
+            )
+            # Episode 2 cumulative child usage is 4.0 gpu_s and 350 tokens (+2.5 gpu_s, +250 tokens delta)
+            with patch("multivac_rsi.child_runs._child_usage", return_value={"gpu_s": 4.0, "tokens": 350}):
+                svc._finish(child, 0)
+
+            child_entries = list(ledger.of_kind(LedgerKind.CHILD_RUN))
+            self.assertEqual(len(child_entries), 2)
+            self.assertAlmostEqual(sum(float(e.gpu_s or 0.0) for e in child_entries), 4.0)
+            self.assertEqual(sum(int(e.tokens or 0) for e in child_entries), 350)
+            self.assertTrue(child.done.is_set())
+
+
 if __name__ == "__main__":
     unittest.main()

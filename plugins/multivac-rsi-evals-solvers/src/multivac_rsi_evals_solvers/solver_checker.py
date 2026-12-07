@@ -859,6 +859,12 @@ class SolverCheckerEvaluation:
                     **({} if self.metric["score"] == "objective"
                        else {"dev_references": "dev/references.json"})})}
 
+    def restore(self, context):
+        root = Path(context.private_dir) / "solver_checker"
+        if root.is_symlink() or not root.is_dir():
+            raise ValueError("retained solver_checker private directory is missing")
+        self.private = root
+
     def stage(self, context, stage):
         if not self.split_names["agent"]:
             return

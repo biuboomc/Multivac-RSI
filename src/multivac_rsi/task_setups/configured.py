@@ -1677,6 +1677,22 @@ class ConfiguredTaskSetup:
         hook = getattr(self.plugin, "restore", None)
         if hook is not None:
             hook(self.context)
+        elif not hasattr(self.plugin, "private"):
+            mod_key = str(getattr(type(self.plugin), "__module__", "")).rsplit(".", 1)[-1]
+            cand = (
+                self.context.private_dir / mod_key
+                if mod_key and "/" not in mod_key and "\\" not in mod_key and mod_key not in (".", "..")
+                else None
+            )
+            if cand is not None and cand.is_dir() and not cand.is_symlink():
+                self.plugin.private = cand
+            else:
+                subdirs = [
+                    p for p in sorted(self.context.private_dir.iterdir())
+                    if p.is_dir() and not p.is_symlink()
+                ]
+                if len(subdirs) == 1:
+                    self.plugin.private = subdirs[0]
         if self.actions_config:
             self._bind_task_actions(host)
         return stage
