@@ -91,7 +91,7 @@ from typing import Any, Callable, Literal, Mapping, Sequence
 from multivac_rsi.improvement_object import (Decision, DecisionOutcome, ImprovementObjectError,
                                         ObjectDeclaration, ObjectKind, ObjectPart, PartRole,
                                         VersionLedger)
-from multivac_rsi.child_runs import ChildRunError, scrub
+from multivac_rsi.child_runs import ChildRunError, find_unfinished_child, scrub
 from multivac_rsi.layer_link import (LAYER_SCHEMA, NOTICE_HARNESS_CHARS, LayerError, harness_files,
                                 round_scores)
 from multivac_rsi.round_diff import recent_round_diff_stat
@@ -1115,6 +1115,10 @@ class LayerCoordinator:
         self.lower_best_candidate_weights: dict | None = None
         self.lower_id: str | None = None
         self.lower_result: dict | None = None
+        self.lower_resumed: bool = False
+        self.resume_force_takeover: bool = False
+        self.resume_extend_wall_hours: float | None = None
+        self.resume_extend_attempts: int | None = None
         self.finished = False
         self.own_updates: list[dict] = []
         self.runner = None
@@ -1216,19 +1220,66 @@ class LayerCoordinator:
                           services={STACK_SERVICE: self, "layer_engine": self,
                                     PROCESS_CYCLES: {process_newloop(structure).name: self.lower_run}})
 
-    def start(self, adopt: Mapping[str, Any] | None = None) -> "LayerCoordinator":
+    def _restore_prior_history(self) -> None:
+        """Restore recorded rounds/activations/handled_round when resuming an upper layer."""
+        history_path = self.root / "history.json"
+        if history_path.is_symlink() or not history_path.is_file():
+            return
+        try:
+            saved = json.loads(history_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(saved, dict):
+            return
+        if not self.rounds and isinstance(saved.get("rounds"), list):
+            self.rounds = [dict(r) for r in saved["rounds"] if isinstance(r, Mapping)]
+        if not self.activations and isinstance(saved.get("activations"), list):
+            self.activations = [dict(a) for a in saved["activations"] if isinstance(a, Mapping)]
+        handled = saved.get("handled_round")
+        if isinstance(handled, int) and not isinstance(handled, bool) and handled > self.handled_round:
+            self.handled_round = handled
+
+    def start(
+        self,
+        adopt: Mapping[str, Any] | None = None,
+        *,
+        force_takeover: bool | None = None,
+        extend_wall_hours: float | None = None,
+        extend_attempts: int | None = None,
+    ) -> "LayerCoordinator":
         # Resolved before the lower layer starts: an operation nobody installed
         # must fail before a stack has spent anything.
+        host_opts = getattr(self.host, "resume_options", None)
+        if isinstance(host_opts, Mapping):
+            if force_takeover is None and "force_takeover" in host_opts:
+                force_takeover = bool(host_opts["force_takeover"])
+            if extend_wall_hours is None and host_opts.get("extend_wall_hours") is not None:
+                extend_wall_hours = host_opts["extend_wall_hours"]
+            if extend_attempts is None and host_opts.get("extend_attempts") is not None:
+                extend_attempts = host_opts["extend_attempts"]
+        if force_takeover is not None:
+            self.resume_force_takeover = bool(force_takeover)
+        if extend_wall_hours is not None:
+            self.resume_extend_wall_hours = float(extend_wall_hours)
+        if extend_attempts is not None:
+            self.resume_extend_attempts = int(extend_attempts)
+
         self.runner = self._runner(self.executed)
-        initial = self.versions.add(self.lower_harness, round_=0, kind="initial", note="initial harness of L"
-                                    + str(self.index - 1), author="config")
+        existing_version = self.versions.current()
+        if existing_version is not None:
+            initial = existing_version
+            self._restore_prior_history()
+        else:
+            initial = self.versions.add(self.lower_harness, round_=0, kind="initial", note="initial harness of L"
+                                        + str(self.index - 1), author="config")
         self._mirror(initial)
         self.lower_id = self.lower_run.start(adopt=adopt)["lower_id"]
         self.host.trajectory_journal().append("layer_started", index=self.index, level=self.level,
                                               origin=self.origin, lower=self.lower_id,
                                               lower_version=initial["version"],
                                               depth=self.structure.depth,
-                                              operations=sorted(self.runner.operations))
+                                              operations=sorted(self.runner.operations),
+                                              **({"resumed_lower": True} if self.lower_resumed else {}))
         self.open_structure_chain()
         self._write_history()
         self._thread = threading.Thread(target=self._run, daemon=True, name=f"layer-L{self.level}")
@@ -1395,7 +1446,28 @@ class LayerCoordinator:
                                                   round=round_, code=error.code)
 
     def spawn_lower(self) -> str:
-        """Start the run below, on the harness version this layer holds now."""
+        """Resume an unfinished child if present, otherwise start a fresh lower run."""
+        unfinished = find_unfinished_child(self.host.run_dir)
+        if unfinished is not None and callable(getattr(self.service, "resume_child", None)):
+            resumed = self.service.resume_child(
+                unfinished["child_id"],
+                force_takeover=self.resume_force_takeover,
+                extend_wall_hours=self.resume_extend_wall_hours,
+                extend_attempts=self.resume_extend_attempts,
+            )
+            self.lower_resumed = True
+            self._claimed = False
+            if self.link is not None and callable(getattr(self.link, "reattach", None)):
+                self.link.reattach(reset_driver=True)
+            self.host.trajectory_journal().append(
+                "layer_lower_resumed",
+                index=self.index,
+                level=self.level,
+                child_id=unfinished["child_id"],
+                run_dir=str(unfinished["run_dir"]),
+                socket=resumed.get("socket"),
+            )
+            return str(resumed["child_id"])
         current = self.versions.current()
         return self.service.start(purpose="layer", harness=self.versions.path(current["version"]))
 

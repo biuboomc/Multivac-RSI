@@ -24,6 +24,7 @@ from __future__ import annotations
 import copy
 import hmac
 import ipaddress
+import html as _html
 import json
 import os
 import re
@@ -129,7 +130,30 @@ def describe(facts, live: set, *, running: bool | None = None) -> dict:
         "reclaim_bytes": facts.reclaim_bytes,
         "total_human": human(facts.total_bytes),
         "reclaim_human": human(facts.reclaim_bytes),
+        "fork_lineage": dict(facts.fork_lineage) if getattr(facts, "fork_lineage", None) else None,
+        "resume_count": int(getattr(facts, "resume_count", 0) or 0),
     }
+
+
+def render_lineage_badges_html(fork_lineage: dict | None, resume_count: int = 0) -> str:
+    """Render read-only fork-lineage and resume-count pill badges with strict HTML escaping."""
+    parts: list[str] = []
+    if isinstance(fork_lineage, dict):
+        parent_raw = fork_lineage.get("parent_run_id")
+        attempt_raw = fork_lineage.get("forked_after_attempt")
+        parent_str = str(parent_raw) if parent_raw else ""
+        attempt_str = str(attempt_raw) if attempt_raw else ""
+        if parent_str or attempt_str:
+            parent_esc = _html.escape(parent_str or "?", quote=True)
+            attempt_esc = "@" + _html.escape(attempt_str, quote=True) if attempt_str else ""
+            wall = fork_lineage.get("forked_at_wall")
+            title_attr = ""
+            if isinstance(wall, (int, float)) and not isinstance(wall, bool):
+                title_attr = f' title="forked {_html.escape(clock(wall), quote=True)}"'
+            parts.append(f'<span class="pill lineage"{title_attr}>forked from {parent_esc}{attempt_esc}</span>')
+    if isinstance(resume_count, int) and not isinstance(resume_count, bool) and resume_count > 0:
+        parts.append(f'<span class="pill resumed">resumed \u00d7{_html.escape(str(resume_count), quote=True)}</span>')
+    return " ".join(parts)
 
 
 
@@ -1438,6 +1462,8 @@ def card(facts, feeds) -> dict:
         "ring": ring(facts.path, feeds),
         "tokens": {"spent": budget(facts.path).get("tokens"), "limit": token_limit(facts.path)},
         "last": last_step(facts.path, feeds),
+        "fork_lineage": dict(facts.fork_lineage) if getattr(facts, "fork_lineage", None) else None,
+        "resume_count": int(getattr(facts, "resume_count", 0) or 0),
     }
 
 
@@ -1605,6 +1631,8 @@ td.wrap { white-space: normal; min-width: 22ch; }
 .pill.failed { border-color: var(--bad); color: var(--bad); }
 .pill.stopped, .pill.unknown { border-color: var(--warn); color: var(--warn); }
 .pill.unrecorded { border-style: dashed; border-color: var(--warn); color: var(--warn); }
+.pill.lineage { min-width: 0; border-color: var(--accent); color: var(--accent); }
+.pill.resumed { min-width: 0; border-color: var(--warn); color: var(--warn); }
 .name { color: var(--ink); }
 .desk-row { display: flex; justify-content: space-between; gap: 1rem;
   align-items: flex-start; padding: .3rem 0; }
@@ -1801,7 +1829,8 @@ const COLUMNS = [
     cell: r => `<input type="checkbox" data-pick="${esc(r.name)}"${state.picked.has(r.name) ? " checked" : ""}>` },
   { key: "state", label: "state", cell: r => `<span class="pill ${r.state}">${r.state}</span>` },
   { key: "name", label: "run", clip: true, cell: r => `<span class="name">${esc(r.name)}</span>`
-      + (r.pinned ? ' <span class="dim" title="pinned">pin</span>' : "") },
+      + (r.pinned ? ' <span class="dim" title="pinned">pin</span>' : "")
+      + (lineageBadgesHTML(r.fork_lineage, r.resume_count) ? " " + lineageBadgesHTML(r.fork_lineage, r.resume_count) : "") },
   { key: "task", label: "task", clip: true, cell: r => esc(r.task) },
   { key: "driver", label: "driver", clip: true, cell: r => esc(r.driver) },
   { key: "layers", label: "L", num: true, low: true, cell: r => r.layers },
@@ -1836,6 +1865,23 @@ const JOURNAL_WINDOW = 60;
 
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g,
   c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const lineageBadgesHTML = (lineage, resumeCount) => {
+  if (typeof MultivacRsiUI !== "undefined" && MultivacRsiUI.lineageBadgesHTML) {
+    return MultivacRsiUI.lineageBadgesHTML(lineage, resumeCount);
+  }
+  const parts = [];
+  if (lineage && (lineage.parent_run_id || lineage.forked_after_attempt)) {
+    const parent = esc(lineage.parent_run_id || "?");
+    const attempt = lineage.forked_after_attempt ? "@" + esc(lineage.forked_after_attempt) : "";
+    const wall = lineage.forked_at_wall != null ? ` title="forked ${esc(stamp(lineage.forked_at_wall))}"` : "";
+    parts.push(`<span class="pill lineage"${wall}>forked from ${parent}${attempt}</span>`);
+  }
+  const count = Number(resumeCount || 0);
+  if (Number.isFinite(count) && count > 0) {
+    parts.push(`<span class="pill resumed">resumed \u00d7${esc(Math.trunc(count))}</span>`);
+  }
+  return parts.join(" ");
+};
 const fmt = n => n == null ? "-" : Math.abs(n) >= 1000 || Number.isInteger(n)
   ? String(n) : Number(n.toPrecision(4)).toString();
 const signed = n => (n > 0 ? "+" : "") + fmt(n);
@@ -2230,7 +2276,8 @@ function drawDetail(data) {
     <h2>${esc(f.name)}</h2>
     <p class="note"><span class="pill ${f.state}">${f.state}</span>
       ${esc(f.task)} · ${esc(f.driver)} · ${f.layers} layer${f.layers === 1 ? "" : "s"}
-      ${f.pinned ? "· pinned" : ""}${f.released ? "· released" : ""}</p>
+      ${f.pinned ? "· pinned" : ""}${f.released ? "· released" : ""}
+      ${lineageBadgesHTML(f.fork_lineage, f.resume_count)}</p>
     ${f.placement ? `<p class="note warn" id="placement">${esc(f.placement)}</p>` : ""}
     <p class="note" id="verdict"><b>verdict</b> ${f.verdict && f.verdict.line
       ? `<span class="${f.verdict.ok ? "ok" : f.verdict.ok === false ? "error" : ""}">${esc(f.verdict.line)}</span>`
@@ -2971,6 +3018,7 @@ function cardHTML(card, i) {
   return `<div class="runcard" data-open="${esc(card.run)}" tabindex="0">
     <svg class="mini" data-mini="${i}" role="img" aria-label="${where}"></svg>
     <div><span class="name" title="${esc(card.run)}">${esc(card.run)}</span>
+      ${lineageBadgesHTML(card.fork_lineage, card.resume_count)}
       <div class="dim">${esc(card.task)} · ${esc(card.driver)} · L${card.layers}</div></div>
     <div>${!card.summarised ? READING : card.best == null ? '<span class="dim">no score yet</span>'
       : `best <b>${esc(fmt(card.best))}</b>${arrow} <span class="dim">${card.attempts || 0} scored${
@@ -3073,7 +3121,8 @@ function drawConversationSide() {
     <dt>task</dt><dd>${esc(f.task)}</dd>
     <dt>driver</dt><dd>${esc(f.driver)} · ${f.layers} layer${f.layers === 1 ? "" : "s"}</dd>
     <dt>state</dt><dd><span class="pill ${f.state}">${f.state}</span>${f.placement
-      ? ` <span class="warn">${esc(f.placement)}</span>` : ""}</dd>
+      ? ` <span class="warn">${esc(f.placement)}</span>` : ""}${lineageBadgesHTML(f.fork_lineage, f.resume_count)
+      ? " " + lineageBadgesHTML(f.fork_lineage, f.resume_count) : ""}</dd>
     <dt>best</dt><dd>${f.best == null ? "-" : `${esc(fmt(f.best))} ${esc(f.metric || "")} (${esc(f.direction)})`}
       · ${f.attempts || 0} scored</dd>
     <dt>tokens</dt><dd>${spent == null ? "-" : esc(big(spent))}${limit ? " of " + esc(big(limit)) : ""}</dd>

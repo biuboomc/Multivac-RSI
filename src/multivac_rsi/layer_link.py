@@ -349,6 +349,38 @@ class LayerLink:
                 raise LayerError(f"{op} needs the current driver's token; {self.driver['holder']} "
                                  "drives this run now", "not_driver")
 
+    def reattach(self, *, reset_driver: bool = True, released_round: int | None = None,
+                 sync_rounds: bool = False) -> dict:
+        """Re-attach this link after a parent or child resume.
+
+        Clears stale driver-lease state when ``reset_driver=True`` so a newly
+        resumed parent controller can claim the driver lease cleanly over its
+        fresh ``ChildControlServer`` socket, and optionally synchronises
+        ``released_round`` with completed rounds on disk.
+        """
+        with self._cond:
+            if reset_driver:
+                self.owner = None
+                self.driver = None
+            if released_round is not None:
+                self.released_round = max(self.released_round, int(released_round))
+            elif sync_rounds:
+                existing_rounds = self.rounds_source()
+                if existing_rounds:
+                    highest = max((int(r.get("round") or 0) for r in existing_rounds if isinstance(r, Mapping)),
+                                  default=0)
+                    self.released_round = max(self.released_round, highest)
+        try:
+            self.host.trajectory_journal().append(
+                "layer_link_reattached",
+                index=self.index,
+                released_round=self.released_round,
+                reset_driver=bool(reset_driver),
+            )
+        except Exception:  # noqa: BLE001 - best-effort journal note on reattach
+            pass
+        return self.status()
+
     def attach_structure(self, chain, *, package_root=None, allowed=None, opdefs=None,
                          check=None, stacked: bool = False) -> None:
         """Say which structure this run walks, so patches have a base to meet.
@@ -1797,6 +1829,8 @@ class LayerAction:
         child = c.service.get(c.lower_id)
         view = {"index": c.index, "lower": c.service.public(child), "handled_round": c.handled_round,
                 "lower_version": (c.versions.current() or {}).get("version"), "finished": c.finished}
+        if getattr(c, "lower_resumed", False):
+            view["lower_resumed"] = True
         # What the layer below has asked of this one, if anything: carried in
         # status rather than behind an operation of its own, because an Agent
         # that reads its status is the one that would answer it.

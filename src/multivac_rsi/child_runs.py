@@ -31,6 +31,7 @@ import ast
 import base64
 from dataclasses import dataclass, field
 import json
+import math
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -64,6 +65,12 @@ DRIVER_OPS = frozenset({"layer_release", "layer_apply_harness", "layer_apply_loo
 #: layer, and the depth is bounded so a symlink loop or a run written under
 #: its own child cannot walk forever.
 MAX_CHILD_DEPTH = 8
+FORK_LINEAGE_REL = "control/fork_lineage.json"
+FORK_LINEAGE_SCHEMA = "multivac_rsi.fork_lineage.v1"
+_TERMINAL_MONITOR_STOPS = frozenset({
+    "selected", "budget", "max_attempts", "target_reached",
+    "exhausted", "finished", "completed", "no_improvement", "converged",
+})
 
 
 def child_runs(run_dir, *, max_depth: int = MAX_CHILD_DEPTH) -> list:
@@ -109,6 +116,423 @@ def child_run_path(run_dir, child_id: str):
         if child_run_id(run_dir, child) == child_id:
             return child
     return None
+
+
+def _no_symlink_components(base: Path, target: Path) -> bool:
+    """True iff ``target`` stays strictly within ``base`` with no symlink component."""
+    base = Path(base)
+    target = Path(target)
+    if base.is_symlink():
+        return False
+    try:
+        rel = target.relative_to(base)
+    except ValueError:
+        return False
+    cursor = base
+    for part in rel.parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            return False
+    try:
+        base_resolved = base.resolve()
+        target_resolved = target.resolve()
+    except OSError:
+        return False
+    return target_resolved == base_resolved or base_resolved in target_resolved.parents
+
+
+def _safe_load_json_dict(base: Path, path: Path) -> dict | None:
+    """Read a JSON mapping from ``path`` only if it is a regular non-symlink file inside ``base``."""
+    if not _no_symlink_components(base, path) or not path.is_file():
+        return None
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _is_terminal_child_run(child_run: Path, *, containment_root: Path | None = None) -> bool:
+    """Whether ``child_run`` already recorded a terminal completion (monitor result or promotion)."""
+    base = Path(containment_root) if containment_root is not None else Path(child_run)
+    monitor = _safe_load_json_dict(base, Path(child_run) / "control" / "monitor_result.json")
+    if monitor is not None:
+        if monitor.get("ok") is True:
+            return True
+        if str(monitor.get("state") or monitor.get("status") or "").strip().lower() == "completed":
+            return True
+        stop = monitor.get("stop")
+        if isinstance(stop, str) and stop.strip().lower() in _TERMINAL_MONITOR_STOPS:
+            return True
+    for rel in (
+        Path("control") / "self_iteration" / "promotion.json",
+        Path("control") / "promotion.json",
+        Path("promotion.json"),
+    ):
+        promo = _safe_load_json_dict(base, Path(child_run) / rel)
+        if promo is not None:
+            if promo.get("terminal") is False:
+                continue
+            status = str(promo.get("status") or "").strip().lower()
+            if status in {"in_progress", "pending", "running"}:
+                continue
+            return True
+    return False
+
+
+def find_unfinished_child(run_dir: Path) -> dict | None:
+    """Locate an active/interrupted child run under ``run_dir/children/<child_id>/run``.
+
+    Symlink-safe: any symlinked ``children`` directory, child entry, ``run``
+    directory, ``control`` directory, or ``run_config.json`` is rejected.
+    A child is considered unfinished when it has a valid ``control/run_config.json``
+    and no terminal completed ``monitor_result.json`` (nor terminal ``promotion.json``).
+    """
+    base = Path(run_dir)
+    if base.is_symlink() or not base.is_dir():
+        return None
+    children_dir = base / CHILDREN_DIR
+    if not _no_symlink_components(base, children_dir) or not children_dir.is_dir():
+        return None
+    candidates: list[dict] = []
+    try:
+        entries = sorted(children_dir.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return None
+    for entry in entries:
+        name = entry.name
+        if not name or name.startswith(".") or "/" in name or "\\" in name or name in {".", ".."}:
+            continue
+        if not _no_symlink_components(base, entry) or not entry.is_dir():
+            continue
+        child_run = entry / "run"
+        if not _no_symlink_components(base, child_run) or not child_run.is_dir():
+            continue
+        config_path = child_run / "control" / "run_config.json"
+        cfg = _safe_load_json_dict(base, config_path)
+        if cfg is None:
+            continue
+        if _is_terminal_child_run(child_run, containment_root=base):
+            continue
+        meta = _safe_load_json_dict(base, entry / "child.json") or {}
+        ctrl = cfg.get("child_control") if isinstance(cfg.get("child_control"), dict) else {}
+        candidates.append({
+            "child_id": name,
+            "root": entry,
+            "run_dir": child_run,
+            "config_path": config_path,
+            "purpose": str(meta.get("purpose") or ctrl.get("purpose") or "layer"),
+            "harness_sha256": str(meta.get("harness_sha256") or ""),
+            "started_at": meta.get("started_at"),
+            "state": str(meta.get("state") or "interrupted"),
+            "child_record": meta,
+        })
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (
+        float(item["started_at"]) if isinstance(item.get("started_at"), (int, float))
+        and not isinstance(item.get("started_at"), bool) else 0.0,
+        item["child_id"],
+    ))
+    return candidates[-1]
+
+
+def _broker_state_owns_attempt(state: Mapping[str, Any], attempt_id: str) -> bool:
+    history = state.get("history")
+    if isinstance(history, list):
+        for item in history:
+            if isinstance(item, Mapping) and item.get("attempt_id") == attempt_id:
+                return True
+    for dict_key in ("scores", "submission_outcomes", "candidate_evaluations", "reference_evaluations"):
+        mapping = state.get(dict_key)
+        if isinstance(mapping, Mapping) and attempt_id in mapping:
+            return True
+    references = state.get("references")
+    if isinstance(references, Mapping):
+        for item in references.values():
+            if isinstance(item, Mapping) and item.get("attempt_id") == attempt_id:
+                return True
+    if state.get("selected_attempt_id") == attempt_id or state.get("target_attempt_id") == attempt_id:
+        return True
+    retired = state.get("retired_reference_attempts")
+    if isinstance(retired, list) and attempt_id in retired:
+        return True
+    attempts = state.get("attempts")
+    if isinstance(attempts, Mapping) and attempt_id in attempts:
+        return True
+    if isinstance(attempts, list):
+        for item in attempts:
+            if item == attempt_id or (isinstance(item, Mapping) and item.get("attempt_id") == attempt_id):
+                return True
+    return False
+
+
+def locate_attempt_in_tree(root_run_dir: Path, attempt_id: str) -> list[Path]:
+    """Locate the chain ``[root_run_dir, ..., leaf_run_dir]`` owning ``attempt_id``.
+
+    Walks ``heval/broker_state.json`` at ``root_run_dir`` and recursively across
+    non-symlink ``children/<child_id>/run`` descendants (1-layer, 2-layer, 3-layer,
+    up to :data:`MAX_CHILD_DEPTH`). Enforces strict symlink containment inside
+    ``root_run_dir``; symlinked directories or broker state files are skipped.
+    Returns ``[]`` if ``attempt_id`` is not owned by any non-symlink run in the tree.
+    """
+    if not isinstance(attempt_id, str) or not attempt_id.strip():
+        raise ValueError("attempt_id must be a non-empty string")
+    root = Path(root_run_dir)
+    if root.is_symlink() or not root.is_dir():
+        return []
+
+    def walk(current: Path, chain: list[Path], depth: int) -> list[Path]:
+        broker = _safe_load_json_dict(root, current / "heval" / "broker_state.json")
+        if broker is not None and _broker_state_owns_attempt(broker, attempt_id):
+            return chain
+        if depth >= MAX_CHILD_DEPTH:
+            return []
+        children_dir = current / CHILDREN_DIR
+        if not _no_symlink_components(root, children_dir) or not children_dir.is_dir():
+            return []
+        try:
+            entries = sorted(children_dir.iterdir(), key=lambda p: p.name)
+        except OSError:
+            return []
+        for entry in entries:
+            if not _no_symlink_components(root, entry) or not entry.is_dir():
+                continue
+            child_run = entry / "run"
+            if not _no_symlink_components(root, child_run) or not child_run.is_dir():
+                continue
+            found = walk(child_run, [*chain, child_run], depth + 1)
+            if found:
+                return found
+        return []
+
+    return walk(root, [root], 0)
+
+
+def _rewrite_path_strings(value: Any, replacements: list[tuple[str, str]]) -> Any:
+    if isinstance(value, str):
+        for old, new in replacements:
+            if old and old in value:
+                value = value.replace(old, new)
+        return value
+    if isinstance(value, list):
+        return [_rewrite_path_strings(item, replacements) for item in value]
+    if isinstance(value, dict):
+        return {k: _rewrite_path_strings(v, replacements) for k, v in value.items()}
+    return value
+
+
+def _copy_file_safe(base: Path, src: Path, dst: Path) -> bool:
+    if not _no_symlink_components(base, src) or not src.is_file():
+        return False
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+    return True
+
+
+def _copy_tree_safe(
+    base: Path,
+    src_dir: Path,
+    dst_dir: Path,
+    *,
+    rewrite_json_replacements: list[tuple[str, str]] | None = None,
+) -> bool:
+    """Recursively copy regular files under ``src_dir`` into ``dst_dir``, skipping symlinks."""
+    if not _no_symlink_components(base, src_dir) or not src_dir.is_dir():
+        return False
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    for item in sorted(src_dir.iterdir(), key=lambda p: p.name):
+        if item.is_symlink() or not _no_symlink_components(base, item):
+            continue
+        target = dst_dir / item.name
+        if item.is_dir():
+            _copy_tree_safe(base, item, target, rewrite_json_replacements=rewrite_json_replacements)
+        elif item.is_file():
+            if rewrite_json_replacements and item.suffix == ".json":
+                try:
+                    parsed = json.loads(item.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    shutil.copy2(item, target)
+                else:
+                    rewritten = _rewrite_path_strings(parsed, rewrite_json_replacements)
+                    target.write_text(json.dumps(rewritten, ensure_ascii=False, indent=2) + "\n",
+                                      encoding="utf-8")
+            else:
+                shutil.copy2(item, target)
+    return True
+
+
+def _write_json_atomic(path: Path, payload: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    tmp.write_text(json.dumps(dict(payload), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _lineage_parent_id(source_root: Path, src_layer: Path, index: int) -> str:
+    if index == 0:
+        return source_root.name
+    try:
+        rel = src_layer.relative_to(source_root).as_posix()
+    except ValueError:
+        return src_layer.name
+    return f"{source_root.name}/{rel}"
+
+
+def fork_layer_chain(
+    source_root: Path,
+    *,
+    after_attempt: str,
+    target_root: Path,
+    fork_leaf_fn,
+    now_wall: float | None = None,
+) -> dict:
+    """Fork a 1-, 2-, or 3-layer stack cleanly at ``after_attempt`` without mutating ``source_root``.
+
+    Locates the owning chain ``[L_top, ..., L_leaf]`` via :func:`locate_attempt_in_tree`,
+    copies/forks each upper layer's ``control/run_config.json``, ``control/fork_lineage.json``,
+    ``control/layer/``, ``ledger.jsonl``, ``loop/``, ``agent_stage/``, and ``agent_process/``
+    into ``target_root/children/<child_id>/run`` (rewriting path references cleanly), and
+    delegates the leaf layer fork to ``fork_leaf_fn(leaf_source, after_attempt=...,
+    target_run_dir=..., now_wall=...)``.
+    """
+    if not callable(fork_leaf_fn):
+        raise TypeError("fork_leaf_fn must be callable")
+    source_root = Path(source_root)
+    target_root = Path(target_root)
+    if source_root.is_symlink() or not source_root.is_dir():
+        raise ChildRunError("source_root must be an existing non-symlink directory", "invalid")
+    if target_root.is_symlink():
+        raise ChildRunError("target_root cannot be a symlink", "invalid")
+    src_resolved = source_root.resolve()
+    dst_resolved = target_root.resolve()
+    if dst_resolved == src_resolved or src_resolved in dst_resolved.parents:
+        raise ChildRunError("target_root cannot be inside source_root", "invalid")
+    if target_root.exists() and any(target_root.iterdir()):
+        raise ChildRunError("target_root already exists and is not empty", "exists")
+
+    chain = locate_attempt_in_tree(source_root, after_attempt)
+    if not chain:
+        raise ChildRunError(f"attempt {after_attempt!r} not found in run tree", "not_found")
+
+    ts = float(now_wall) if now_wall is not None else time.time()
+    dst_dirs: list[Path] = [target_root]
+    for src_child in chain[1:]:
+        child_id = src_child.parent.name
+        dst_dirs.append(dst_dirs[-1] / CHILDREN_DIR / child_id / "run")
+
+    # Longest-prefix-first replacements for both raw and resolved path forms.
+    replacement_map: dict[str, str] = {}
+    for src_dir, dst_dir in zip(chain, dst_dirs):
+        replacement_map[str(src_dir)] = str(dst_dir)
+        replacement_map[str(src_dir.resolve())] = str(dst_dir)
+        if src_dir != source_root:
+            replacement_map[str(src_dir.parent)] = str(dst_dir.parent)
+            replacement_map[str(src_dir.parent.resolve())] = str(dst_dir.parent)
+    replacements = sorted(replacement_map.items(), key=lambda pair: len(pair[0]), reverse=True)
+
+    # Copy upper layers (0 .. len(chain) - 2) without mutating source_root.
+    stack_depth = len(chain)
+    for idx in range(stack_depth - 1):
+        src_layer = chain[idx]
+        dst_layer = dst_dirs[idx]
+        dst_layer.mkdir(parents=True, exist_ok=True)
+
+        src_cfg = _safe_load_json_dict(source_root, src_layer / "control" / "run_config.json")
+        if src_cfg is not None:
+            rewritten_cfg = _rewrite_path_strings(src_cfg, replacements)
+            rewritten_cfg["run_dir"] = str(dst_layer)
+            _write_json_atomic(dst_layer / "control" / "run_config.json", rewritten_cfg)
+
+        harness_name = ""
+        if isinstance(src_cfg, dict):
+            agent = src_cfg.get("agent")
+            if isinstance(agent, dict) and isinstance(agent.get("harness"), str):
+                harness_name = agent["harness"]
+
+        lineage_doc = {
+            "schema_version": FORK_LINEAGE_SCHEMA,
+            "parent_run_id": _lineage_parent_id(source_root, src_layer, idx),
+            "parent_run_dir": str(src_layer),
+            "forked_after_attempt": after_attempt,
+            "forked_at_wall": ts,
+            "harness": harness_name,
+            "depth": idx,
+            "stack_depth": stack_depth,
+        }
+        _write_json_atomic(dst_layer / FORK_LINEAGE_REL, lineage_doc)
+
+        _copy_file_safe(source_root, src_layer / "ledger.jsonl", dst_layer / "ledger.jsonl")
+        _copy_file_safe(source_root, src_layer / "task_spec.json", dst_layer / "task_spec.json")
+        _copy_tree_safe(source_root, src_layer / "control" / "layer", dst_layer / "control" / "layer",
+                        rewrite_json_replacements=replacements)
+        _copy_tree_safe(source_root, src_layer / "loop", dst_layer / "loop",
+                        rewrite_json_replacements=replacements)
+        _copy_tree_safe(source_root, src_layer / "agent_stage", dst_layer / "agent_stage")
+        _copy_tree_safe(source_root, src_layer / "agent_process", dst_layer / "agent_process")
+
+        # Copy next child's wrapper metadata (harness/, child.json, source.json, overlay.json)
+        # while leaving dst_dirs[idx + 1] untouched for the next iteration or fork_leaf_fn.
+        src_child_wrapper = chain[idx + 1].parent
+        dst_child_wrapper = dst_dirs[idx + 1].parent
+        dst_child_wrapper.mkdir(parents=True, exist_ok=True)
+        _copy_tree_safe(source_root, src_child_wrapper / "harness", dst_child_wrapper / "harness")
+        for meta_name in ("child.json", "source.json", "overlay.json"):
+            meta_src = src_child_wrapper / meta_name
+            if not _no_symlink_components(source_root, meta_src) or not meta_src.is_file():
+                continue
+            try:
+                parsed = json.loads(meta_src.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                _copy_file_safe(source_root, meta_src, dst_child_wrapper / meta_name)
+            else:
+                rewritten = _rewrite_path_strings(parsed, replacements)
+                if meta_name == "child.json" and isinstance(rewritten, dict):
+                    rewritten["state"] = "interrupted"
+                    rewritten.pop("ended_at", None)
+                    rewritten.pop("returncode", None)
+                    rewritten["pid"] = None
+                dst_meta = dst_child_wrapper / meta_name
+                dst_meta.write_text(json.dumps(rewritten, ensure_ascii=False, indent=2) + "\n",
+                                    encoding="utf-8")
+
+    leaf_source = chain[-1]
+    leaf_target = dst_dirs[-1]
+    leaf_result = fork_leaf_fn(
+        leaf_source,
+        after_attempt=after_attempt,
+        target_run_dir=leaf_target,
+        now_wall=ts,
+    )
+
+    leaf_lineage_path = leaf_target / FORK_LINEAGE_REL
+    if not leaf_lineage_path.is_file():
+        leaf_cfg = _safe_load_json_dict(source_root, leaf_source / "control" / "run_config.json") or {}
+        leaf_agent = leaf_cfg.get("agent") if isinstance(leaf_cfg.get("agent"), dict) else {}
+        _write_json_atomic(leaf_lineage_path, {
+            "schema_version": FORK_LINEAGE_SCHEMA,
+            "parent_run_id": _lineage_parent_id(source_root, leaf_source, stack_depth - 1),
+            "parent_run_dir": str(leaf_source),
+            "forked_after_attempt": after_attempt,
+            "forked_at_wall": ts,
+            "harness": str(leaf_agent.get("harness") or ""),
+            "depth": stack_depth - 1,
+            "stack_depth": stack_depth,
+        })
+
+    return {
+        "source_root": str(source_root),
+        "target_root": str(target_root),
+        "after_attempt": after_attempt,
+        "forked_at_wall": ts,
+        "depth": stack_depth,
+        "source_chain": [str(p) for p in chain],
+        "target_chain": [str(p) for p in dst_dirs],
+        "leaf_result": leaf_result,
+    }
+
+
+fork_child_chain = fork_layer_chain
 
 
 class ChildRunError(RuntimeError):
@@ -293,6 +717,16 @@ class ChildControlServer:
                     os.unlink(self.control["socket"])
                 except OSError:
                     pass
+
+    def rebind(self, control: Mapping) -> "ChildControlServer":
+        """Re-bind this control server to a fresh parent socket and pid on resume."""
+        self.close()
+        self.control = parse_child_control(control)
+        self._stop = threading.Event()
+        link = getattr(self.host, "layer_link", None)
+        if link is not None and callable(getattr(link, "reattach", None)):
+            link.reattach(reset_driver=True)
+        return self.start()
 
     def _watch_parent(self) -> None:
         while not self._stop.wait(self.poll_s):
@@ -981,6 +1415,159 @@ class ChildRunService:
         self.host.ledger.record(_note_kind(), ref="child:" + child_id, charged=False, note="child_run_started",
                                 data={"purpose": purpose, "harness_sha256": child.harness_sha256})
         return child_id
+
+    def resume_child(
+        self,
+        child_id: str,
+        *,
+        force_takeover: bool = False,
+        extend_wall_hours: float | None = None,
+        extend_attempts: int | None = None,
+    ) -> dict:
+        """Resume an existing unfinished child under ``children/<child_id>/run``.
+
+        Spawns the child's controller with ``--resume-run <child_run_dir>`` (plus
+        optional ``--force-takeover``, ``--extend-wall-hours``, ``--extend-attempts``)
+        and re-binds a fresh ``ChildControlServer`` socket + ``parent_pid`` instead of
+        creating a duplicate child directory.
+        """
+        from multivac_rsi.artifacts import path_identity
+
+        if not isinstance(child_id, str) or not _ID.fullmatch(child_id):
+            raise ChildRunError("invalid child name", "invalid")
+        if not isinstance(force_takeover, bool):
+            raise ChildRunError("force_takeover must be a boolean", "invalid")
+        if extend_wall_hours is not None:
+            if isinstance(extend_wall_hours, bool) or not isinstance(extend_wall_hours, (int, float)) or not math.isfinite(extend_wall_hours) or extend_wall_hours <= 0:
+                raise ChildRunError("extend_wall_hours must be positive", "invalid")
+        if extend_attempts is not None:
+            if type(extend_attempts) is not int or extend_attempts <= 0:
+                raise ChildRunError("extend_attempts must be a positive integer", "invalid")
+
+        base = Path(self.host.run_dir)
+        root = base / CHILDREN_DIR / child_id
+        child_run_dir = root / "run"
+        config_path = child_run_dir / "control" / "run_config.json"
+
+        with self._lock:
+            if self._closed:
+                raise ChildRunError("the run is stopping; no new children", "stopping")
+            existing = self._children.get(child_id)
+            if existing is not None and existing.state in {"starting", "running"}:
+                raise ChildRunError("child run is already running", "busy")
+            running_count = sum(c.state in {"starting", "running"} for c in self._children.values())
+            if running_count >= self.limits.max_concurrent:
+                raise ChildRunError("concurrent child limit reached; wait for a child to finish", "busy")
+
+            if not _no_symlink_components(base, root) or not root.is_dir():
+                raise ChildRunError("child directory not found", "not_found")
+            if not _no_symlink_components(base, child_run_dir) or not child_run_dir.is_dir():
+                raise ChildRunError("child run directory not found", "not_found")
+            cfg = _safe_load_json_dict(base, config_path)
+            if cfg is None:
+                raise ChildRunError("child control/run_config.json missing or unreadable", "not_found")
+            if _is_terminal_child_run(child_run_dir, containment_root=base):
+                raise ChildRunError("child run has already completed", "already_completed")
+
+            prev_meta = _safe_load_json_dict(base, root / "child.json") or {}
+            prev_ctrl = cfg.get("child_control") if isinstance(cfg.get("child_control"), dict) else {}
+            purpose = str(prev_meta.get("purpose") or prev_ctrl.get("purpose") or "layer")
+            if purpose not in PURPOSES:
+                purpose = "layer"
+            harness_sha256 = str(prev_meta.get("harness_sha256") or "")
+            frozen = root / "harness"
+            if not harness_sha256 and _no_symlink_components(base, frozen) and frozen.is_dir():
+                try:
+                    harness_sha256 = path_identity(frozen)["sha256"]
+                except OSError:
+                    harness_sha256 = ""
+
+            folder = _socket_folder()
+            control = parse_child_control({
+                "child_id": child_id,
+                "purpose": purpose,
+                "socket": str(folder / "control.sock"),
+                "parent_pid": os.getpid(),
+                "ssh": self.limits.ssh,
+            })
+            updated_cfg = dict(cfg)
+            updated_cfg["child_control"] = dict(control)
+            _write_json_atomic(config_path, updated_cfg)
+            _write_json_atomic(root / "resume_control.json", control)
+
+            cmd = [self.python, "-m", "multivac_rsi.run_config", "--resume-run", str(child_run_dir)]
+            if force_takeover:
+                cmd.append("--force-takeover")
+            if extend_wall_hours is not None:
+                cmd.extend(["--extend-wall-hours", str(float(extend_wall_hours))])
+            if extend_attempts is not None:
+                cmd.extend(["--extend-attempts", str(int(extend_attempts))])
+
+            env = {key: value for key, value in os.environ.items()
+                   if not key.startswith("RSI_AGENT_GATE") and key != "MULTIVAC_RSI_SSH_DIR"}
+            try:
+                with (root / "controller.out").open("a") as out, (root / "controller.log").open("a") as err:
+                    proc = subprocess.Popen(
+                        cmd, cwd=root, env=env, stdout=out, stderr=err,
+                        stdin=subprocess.DEVNULL, start_new_session=True,
+                    )
+            except OSError as error:
+                shutil.rmtree(folder, ignore_errors=True)
+                raise ChildRunError("failed to spawn resumed child controller: " + scrub(str(error))[:300],
+                                    "spawn_failed") from None
+
+            started_at = prev_meta.get("started_at")
+            if not isinstance(started_at, (int, float)) or isinstance(started_at, bool):
+                started_at = time.time()
+            child = _Child(
+                child_id, purpose, root, harness_sha256, control["socket"], float(started_at),
+                process=proc, state="running", token=secrets.token_hex(16), owner=self.label,
+            )
+            self._children[child_id] = child
+            self._write(child)
+            if getattr(self.host, "shared_driver", None):
+                self._served.add(child_id)
+                consumers = getattr(self.host, "shared_driver_consumers", None)
+                if consumers is None:
+                    consumers = []
+                    self.host.shared_driver_consumers = consumers
+                if self not in consumers:
+                    consumers.append(self)
+
+        self.host.trajectory_journal().append(
+            "child_run_resumed",
+            child_id=child_id,
+            purpose=purpose,
+            harness_sha256=child.harness_sha256,
+            pid=child.process.pid,
+            socket=control["socket"],
+            force_takeover=force_takeover,
+            **({"extend_wall_hours": float(extend_wall_hours)} if extend_wall_hours is not None else {}),
+            **({"extend_attempts": int(extend_attempts)} if extend_attempts is not None else {}),
+        )
+        self.host.ledger.record(
+            _note_kind(),
+            ref="child:" + child_id,
+            charged=False,
+            note="child_run_resumed",
+            data={
+                "purpose": purpose,
+                "harness_sha256": child.harness_sha256,
+                "force_takeover": force_takeover,
+            },
+        )
+        return {
+            "child_id": child_id,
+            "purpose": purpose,
+            "root": str(root),
+            "run_dir": str(child_run_dir),
+            "socket": control["socket"],
+            "parent_pid": control["parent_pid"],
+            "pid": child.process.pid,
+            "state": child.state,
+            "command": list(cmd),
+            "resumed": True,
+        }
 
     def _write(self, child: _Child, record: Mapping | None = None) -> None:
         path = child.root / "child.json"
