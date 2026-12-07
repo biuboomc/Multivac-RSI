@@ -39,7 +39,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from multivac_rsi import storage
 from multivac_rsi.run_compare import TaskRollup, compare
 from multivac_rsi.run_facts import (ZONE, AttemptSummaries, budget, chart, clock, counts, cycle,
-                               human, leases, list_facts, live_runs, highlights, narrative,
+                               human, leases, list_facts, live_runs, owner_live_runs, highlights, narrative,
                                placement, placement_text, read_facts, receipts, spend, split_reuse,
                                stream_lines, structure, window)
 
@@ -415,7 +415,7 @@ class Catalog:
                     return
                 remembered, scan = self.remembered, self.scan
             facts = list_facts(self.runs_root)
-            live = live_runs()
+            live = live_runs() | owner_live_runs(facts)
             running = {item.path for item in facts if item.path.resolve() in live}
             for item in facts:
                 item.total_bytes = (remembered.get("total") or {}).get(item.name)
@@ -2608,9 +2608,19 @@ async function act(what, name) {
 
 async function openRun(name) {
   state.selected = name;
+  const aside = document.getElementById("detail");
+  if (aside) {
+    aside.hidden = false;
+    document.getElementById("main").classList.add("open");
+    aside.innerHTML = `<h2>${esc(name)}</h2><p class="note">reading run…</p>`;
+  }
+  drawRows();
   try {
-    state.detail = await api("api/run/" + encodeURIComponent(name));
+    const detail = await api("api/run/" + encodeURIComponent(name));
+    if (state.selected !== name) return;
+    state.detail = detail;
   } catch (error) {
+    if (state.selected !== name) return;
     state.detail = null;
     state.selected = null;
   }

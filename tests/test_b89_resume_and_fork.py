@@ -1675,5 +1675,134 @@ class TestBatch90cForkAuthorityRefresh(unittest.TestCase):
             self.assertTrue(has_retained_startup(run_dir, "training"))
 
 
+
+    def test_extract_cli_run_dirs_handles_fork_into_and_resume_run(self):
+        from multivac_rsi.storage import _extract_cli_run_dirs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            a = cwd / "forked_a"
+            b = cwd / "forked_b"
+            c = cwd / "resumed_c"
+            d = cwd / "resumed_d"
+            argv = [
+                b"python",
+                b"-m",
+                b"multivac_rsi.run_config",
+                b"--fork-from",
+                b"parent_run",
+                b"--into",
+                b"forked_a",
+                f"--into={b}".encode(),
+                b"--resume-run",
+                b"resumed_c",
+                f"--resume-run={d}".encode(),
+            ]
+            got = _extract_cli_run_dirs(argv, cwd)
+            self.assertEqual(got, {a.resolve(), b.resolve(), c.resolve(), d.resolve()})
+
+    def test_owner_live_runs_and_catalog_include_cross_host_fresh_heartbeat(self):
+        import time
+        from multivac_rsi.run_facts import list_facts, owner_live_runs
+        from multivac_rsi.run_takeover import SCHEMA as OWNER_SCHEMA
+        from multivac_rsi.runs_web import Catalog, overview
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_root = Path(tmp) / "runs"
+            store = Path(tmp) / "store"
+            runs_root.mkdir()
+            store.mkdir()
+
+            def _make_run(name: str, owner_payload: dict | None, *, finished: bool = False) -> Path:
+                r = runs_root / name
+                (r / "control").mkdir(parents=True)
+                (r / "monitor_trajectory.jsonl").write_text(
+                    json.dumps({"ts": "2026-12-07T10:00:00Z", "event": "agent_session_start",
+                                "harness": "codex", "driver_model": "gpt-6.2"}) + "\n",
+                    encoding="utf-8",
+                )
+                if finished:
+                    (r / "control" / "monitor_result.json").write_text(
+                        json.dumps({"ok": True, "stop": "completed"}), encoding="utf-8"
+                    )
+                if owner_payload is not None:
+                    (r / "control" / "owner.json").write_text(
+                        json.dumps(owner_payload), encoding="utf-8"
+                    )
+                return r
+
+            now = time.time()
+            remote_live = _make_run(
+                "remote-live",
+                {
+                    "schema_version": OWNER_SCHEMA,
+                    "host": "other-host-peer",
+                    "machine_id": "other-machine-id",
+                    "boot_id": "other-boot-id",
+                    "pid_namespace": "pid:[999999]",
+                    "pid": 12345,
+                    "started_at_wall": now - 60.0,
+                    "heartbeat_at_wall": now - 5.0,
+                    "heartbeat_interval_s": 30.0,
+                    "heartbeat_expiry_intervals": 3,
+                },
+            )
+            _make_run(
+                "remote-released",
+                {
+                    "schema_version": OWNER_SCHEMA,
+                    "host": "other-host-peer",
+                    "machine_id": "other-machine-id",
+                    "boot_id": "other-boot-id",
+                    "pid_namespace": "pid:[999999]",
+                    "pid": 12346,
+                    "started_at_wall": now - 60.0,
+                    "heartbeat_at_wall": now - 5.0,
+                    "released_at_wall": now - 1.0,
+                    "heartbeat_interval_s": 30.0,
+                    "heartbeat_expiry_intervals": 3,
+                },
+            )
+            _make_run(
+                "remote-expired",
+                {
+                    "schema_version": OWNER_SCHEMA,
+                    "host": "other-host-peer",
+                    "machine_id": "other-machine-id",
+                    "boot_id": "other-boot-id",
+                    "pid_namespace": "pid:[999999]",
+                    "pid": 12347,
+                    "started_at_wall": now - 600.0,
+                    "heartbeat_at_wall": now - 300.0,
+                    "heartbeat_interval_s": 30.0,
+                    "heartbeat_expiry_intervals": 3,
+                },
+            )
+            _make_run(
+                "remote-finished",
+                {
+                    "schema_version": OWNER_SCHEMA,
+                    "host": "other-host-peer",
+                    "machine_id": "other-machine-id",
+                    "boot_id": "other-boot-id",
+                    "pid_namespace": "pid:[999999]",
+                    "pid": 12348,
+                    "started_at_wall": now - 60.0,
+                    "heartbeat_at_wall": now - 5.0,
+                    "heartbeat_interval_s": 30.0,
+                    "heartbeat_expiry_intervals": 3,
+                },
+                finished=True,
+            )
+
+            facts = list_facts(runs_root)
+            owned = owner_live_runs(facts)
+            self.assertEqual(owned, {remote_live.resolve()})
+
+            cat = Catalog(runs_root, store)
+            ov = overview(cat)
+            self.assertEqual(ov["counts"]["running"], 1)
+            self.assertEqual([c.get("run") or c.get("name") for c in ov["running"]], ["remote-live"])
+
 if __name__ == "__main__":
     unittest.main()

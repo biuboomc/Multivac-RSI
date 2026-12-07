@@ -1877,6 +1877,28 @@ def live_runs() -> set:
         return set()
 
 
+def owner_live_runs(facts) -> set:
+    """Run directories held by a live controller according to ``control/owner.json``.
+
+    Complements :func:`live_runs` (local ``/proc`` scan) so runs driven from another
+    host sharing the same runs root still register as running. Only checks non-terminal
+    runs so steady-state refreshes stay O(active).
+    """
+    from multivac_rsi.run_takeover import owner_verdict
+
+    owned = set()
+    for item in facts:
+        if getattr(item, "state", None) not in ("active", "unrecorded"):
+            continue
+        try:
+            verdict = owner_verdict(item.path)
+            if verdict.get("owned") and verdict.get("reason") in ("process_alive", "heartbeat_fresh"):
+                owned.add(item.path.resolve())
+        except OSError:
+            continue
+    return owned
+
+
 def human(value) -> str:
     """Bytes as a short string; an unmeasured value reads as a dash."""
     if value is None:
@@ -1920,7 +1942,7 @@ __all__ = ["AttemptSummaries", "FINISH_REQUEST", "OPERATOR_FINISH", "OPERATOR_ST
            "EVALUATOR_RECEIPT", "HELD_OUT_ROOTS", "MEASURED", "RECEIPT_ROOTS", "RunFacts",
            "SCALE", "SPENT", "STEPPED", "STEP_EVENTS", "VACANCIES",
            "ago", "budget", "chart", "clock", "counts", "cycle", "highlights", "human",
-           "leases", "LEASE_KINDS", "list_facts", "placement", "placement_text", "window", "fold_requests", "LLM_KINDS", "live_runs", "narrative", "quiet_row", "FORK_LINEAGE_REL", "RESUME_HISTORY_REL", "read_facts", "read_fork_lineage", "read_resume_count",
+           "leases", "LEASE_KINDS", "list_facts", "placement", "placement_text", "window", "fold_requests", "LLM_KINDS", "live_runs", "owner_live_runs", "narrative", "quiet_row", "FORK_LINEAGE_REL", "RESUME_HISTORY_REL", "read_facts", "read_fork_lineage", "read_resume_count",
            "receipts", "split_reuse", "spend", "stream_lines", "tail_lines"]
 
 

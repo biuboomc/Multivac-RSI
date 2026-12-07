@@ -47,7 +47,7 @@ from multivac_rsi.runs_web import DEFAULT_PORT, ssh_session
 from multivac_rsi.run_chart import area, axis, sparkline, step_samples, ticks
 from multivac_rsi.run_facts import (RUNNING, STATE_INK, ZONE, AttemptSummaries, RunFacts, ago, budget,
                                chart, clock, counts, cycle, entry_line, highlights, human, leases,
-                               fold_requests, list_facts, live_runs, narrative, placement, placement_text,
+                               fold_requests, list_facts, live_runs, owner_live_runs, narrative, placement, placement_text,
                                read_facts, receipts, spend, split_reuse, tail_lines)
 from multivac_rsi.run_facts import window as run_window
 
@@ -875,7 +875,7 @@ class Console:
 
     def reload(self) -> None:
         self.facts = list_facts(self.runs_root)
-        self.live = live_runs()
+        self.live = live_runs() | owner_live_runs(self.facts)
         # Start from what the last scan measured, so the columns are not empty
         # for the tens of minutes a fresh pass over a full volume takes.
         for item in self.facts:
@@ -2602,7 +2602,7 @@ class Console:
                         # A child keeps the name it was opened under.
                         refreshed.name, refreshed.attempts = watching.name, watching.attempts
                         watching = refreshed
-                        self.live = live_runs()
+                        self.live = live_runs() | owner_live_runs([watching])
                 continue
             self.message = ""
             if key in (ord("q"), 27):
@@ -2810,10 +2810,11 @@ def main(argv=None) -> int:
         service.stop()
         return 0
     if args.list:
-        live = live_runs()
+        listed = list_facts(runs_root)
+        live = live_runs() | owner_live_runs(listed)
         print(f"{'run':<36}{'task':<24}{'driver':<28}{'L':>2} {'state':<11}{'started':<13}"
               f"{'h':>6} scored")
-        for item in list_facts(runs_root):
+        for item in listed:
             state = RUNNING if item.path.resolve() in live else item.state
             span = run_window(item, state == RUNNING)
             hours = f"{span['hours']:.1f}" if span["hours"] is not None else "-"

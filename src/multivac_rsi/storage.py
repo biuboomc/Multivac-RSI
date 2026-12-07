@@ -559,6 +559,26 @@ def status(runs_root, store) -> dict:
 
 # Release -------------------------------------------------------------------
 
+def _extract_cli_run_dirs(argv: list, cwd: Path) -> set:
+    """Extract target run dirs passed via ``--into`` or ``--resume-run`` CLI flags."""
+    found = set()
+    decoded = [os.fsdecode(arg) for arg in argv if arg]
+    for idx, tok in enumerate(decoded):
+        target = None
+        if tok in ("--into", "--resume-run") and idx + 1 < len(decoded):
+            target = decoded[idx + 1]
+        elif tok.startswith("--into="):
+            target = tok.split("=", 1)[1]
+        elif tok.startswith("--resume-run="):
+            target = tok.split("=", 1)[1]
+        if target:
+            try:
+                found.add((cwd / target).resolve())
+            except OSError:
+                continue
+    return found
+
+
 def selected_run_dirs() -> set:
     """Run directories that a living controller process selects.
 
@@ -579,6 +599,7 @@ def selected_run_dirs() -> set:
             cwd = Path(os.readlink(entry / "cwd"))
         except OSError:
             continue
+        selected.update(_extract_cli_run_dirs(argv, cwd))
         for arg in argv:
             if not arg.endswith(b".json"):
                 continue
@@ -591,8 +612,16 @@ def selected_run_dirs() -> set:
 
 
 def controller_active(run_dir) -> bool:
-    """A controller process whose launch config selects this run directory is alive."""
-    return Path(run_dir).resolve() in selected_run_dirs()
+    """A controller process whose launch config or live ownership selects this run directory is alive."""
+    resolved = Path(run_dir).resolve()
+    if resolved in selected_run_dirs():
+        return True
+    try:
+        from multivac_rsi.run_takeover import owner_verdict
+        verdict = owner_verdict(resolved)
+        return bool(verdict.get("owned") and verdict.get("reason") in ("process_alive", "heartbeat_fresh"))
+    except OSError:
+        return False
 
 
 def _last_activity(run_dir: Path) -> float:
