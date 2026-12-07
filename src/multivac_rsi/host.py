@@ -319,6 +319,27 @@ class Host:
         if llm is not None and agent_driver is not None:
             raise ValueError("pass either llm or agent_driver, not both")
         run_dir = Path(run_dir)
+        if not resume and accounting_host is not None and getattr(accounting_host, "resumed", False):
+            root_host = accounting_host.accounting_root or accounting_host
+            control_dir = run_dir / "control"
+            acct_file = control_dir / "execution_accounting.json"
+            auth_file = control_dir / "authority.json"
+            if (
+                not run_dir.is_symlink()
+                and not control_dir.is_symlink()
+                and acct_file.is_file()
+                and not acct_file.is_symlink()
+                and auth_file.is_file()
+                and not auth_file.is_symlink()
+            ):
+                try:
+                    resolved_run = run_dir.resolve()
+                    resolved_root = root_host.run_dir.resolve()
+                    in_root = resolved_run != resolved_root and resolved_run.is_relative_to(resolved_root)
+                except OSError:
+                    in_root = False
+                if in_root:
+                    resume = True
         from multivac_rsi.execution_accounting import bind_execution_accounting
         accounting_root = bind_execution_accounting(run_dir, accounting_host, resume=resume, persist=False)
         # Detach role policies and nested extras from caller-owned dictionaries.

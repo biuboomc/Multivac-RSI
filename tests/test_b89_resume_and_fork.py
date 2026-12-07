@@ -1991,5 +1991,69 @@ class TestBatch90cForkAuthorityRefresh(unittest.TestCase):
                 "print('ok')\n",
             )
 
+    def test_resumed_parent_auto_resumes_retained_accounting_subhost(self):
+        import sys
+        tests_dir = str(Path(__file__).resolve().parent)
+        if tests_dir not in sys.path:
+            sys.path.insert(0, tests_dir)
+        from conftest import make_task
+        from fakes import FakeGpuBackend
+        from multivac_rsi.host import Host
+        from multivac_rsi.run_authority import RunAuthorityError
+
+        with tempfile.TemporaryDirectory() as td:
+            root_dir = Path(td) / "root"
+            sub_dir = root_dir / "container_host"
+            task = make_task(strict=False, train_gpu=1)
+            root = Host.create(task, FakeGpuBackend(), root_dir)
+            child = Host.create(task, FakeGpuBackend(), sub_dir, accounting_host=root)
+            child.budget.charge_tokens(11, charge_id="sub-call")
+            child.close()
+            root.close()
+
+            # A resumed parent seamlessly resumes its retained accounting sub-host
+            # even when evaluator plugins call Host.create(..., accounting_host=parent)
+            # without explicitly forwarding resume=True.
+            resumed_root = Host.create(task, FakeGpuBackend(), root_dir, resume=True)
+            resumed_child = Host.create(task, FakeGpuBackend(), sub_dir, accounting_host=resumed_root)
+            try:
+                self.assertTrue(resumed_child.resumed)
+                self.assertIs(resumed_child.budget, resumed_root.budget)
+                # Fresh (non-resumed) sibling directory still refused if pre-populated without matching binding.
+                bad_dir = root_dir / "tampered_host"
+                (bad_dir / "control").mkdir(parents=True)
+                (bad_dir / "control" / "execution_accounting.json").write_text(
+                    json.dumps({"root_authority_sha256": "wrong"}) + "\n", encoding="utf-8"
+                )
+                (bad_dir / "control" / "authority.json").write_text("{}", encoding="utf-8")
+                with self.assertRaises(RunAuthorityError):
+                    Host.create(task, FakeGpuBackend(), bad_dir, accounting_host=resumed_root)
+            finally:
+                resumed_child.close()
+                resumed_root.close()
+
+    def test_fresh_parent_still_refuses_existing_accounting_subhost_without_resume(self):
+        import sys
+        tests_dir = str(Path(__file__).resolve().parent)
+        if tests_dir not in sys.path:
+            sys.path.insert(0, tests_dir)
+        from conftest import make_task
+        from fakes import FakeGpuBackend
+        from multivac_rsi.host import Host
+        from multivac_rsi.run_authority import RunAuthorityError
+
+        with tempfile.TemporaryDirectory() as td:
+            root_dir = Path(td) / "root"
+            sub_dir = root_dir / "container_host"
+            task = make_task(strict=False, train_gpu=1)
+            root = Host.create(task, FakeGpuBackend(), root_dir)
+            child = Host.create(task, FakeGpuBackend(), sub_dir, accounting_host=root)
+            child.close()
+            try:
+                with self.assertRaises(RunAuthorityError):
+                    Host.create(task, FakeGpuBackend(), sub_dir, accounting_host=root)
+            finally:
+                root.close()
+
 if __name__ == "__main__":
     unittest.main()
