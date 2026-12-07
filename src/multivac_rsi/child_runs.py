@@ -441,6 +441,11 @@ def fork_layer_chain(
         src_cfg = _safe_load_json_dict(source_root, src_layer / "control" / "run_config.json")
         if src_cfg is not None:
             rewritten_cfg = _rewrite_path_strings(src_cfg, replacements)
+            try:
+                from multivac_rsi.run_fork import rebind_control_host
+                rewritten_cfg = rebind_control_host(rewritten_cfg)
+            except ImportError:
+                pass
             rewritten_cfg["run_dir"] = str(dst_layer)
             _write_json_atomic(dst_layer / "control" / "run_config.json", rewritten_cfg)
 
@@ -463,12 +468,55 @@ def fork_layer_chain(
         _write_json_atomic(dst_layer / FORK_LINEAGE_REL, lineage_doc)
 
         _copy_file_safe(source_root, src_layer / "ledger.jsonl", dst_layer / "ledger.jsonl")
+        # Append a downtime-exclusion budget.resume note on upper-layer ledgers so wall_s excludes outage gaps.
+        dst_upper_ledger = dst_layer / "ledger.jsonl"
+        if dst_upper_ledger.is_file() and not dst_upper_ledger.is_symlink():
+            try:
+                from multivac_rsi.budget import Ledger, LedgerKind
+                upper_ledger = Ledger(dst_upper_ledger, load_existing=True)
+                last_ts = max((float(e.ts) for e in upper_ledger), default=ts)
+                paused_s = max(0.0, ts - last_ts)
+                upper_ledger.record(
+                    LedgerKind.NOTE,
+                    ref="budget.resume",
+                    charged=False,
+                    note="forked_upper_layer_resume",
+                    data={
+                        "resumed_at_wall": ts,
+                        "paused_wall_s": paused_s,
+                        "resume_episode_id": f"fork-upper-{idx}-{int(ts)}",
+                    },
+                )
+            except (OSError, ValueError):
+                pass
         _copy_file_safe(source_root, src_layer / "monitor_trajectory.jsonl", dst_layer / "monitor_trajectory.jsonl")
         _copy_file_safe(source_root, src_layer / "task_spec.json", dst_layer / "task_spec.json")
+        # Copy upper-layer startup authority & retained private control state required by Host.create(resume=True).
+        src_auth_doc = _safe_load_json_dict(source_root, src_layer / "control" / "authority.json")
+        if src_auth_doc is not None:
+            from multivac_rsi.run_authority import RunAuthority
+            cfg_body = src_auth_doc.get("configuration")
+            if isinstance(cfg_body, dict):
+                rewritten_auth_cfg = _rewrite_path_strings(cfg_body, replacements)
+                auth_doc_out = (
+                    RunAuthority(rewritten_auth_cfg).document()
+                    if rewritten_auth_cfg != cfg_body
+                    else src_auth_doc
+                )
+            else:
+                auth_doc_out = src_auth_doc
+            _write_json_atomic(dst_layer / "control" / "authority.json", auth_doc_out)
+        _copy_file_safe(source_root, src_layer / "control" / "observation.json", dst_layer / "control" / "observation.json")
+        _copy_tree_safe(source_root, src_layer / "control" / "task", dst_layer / "control" / "task")
+        _copy_tree_safe(source_root, src_layer / "control" / "objects", dst_layer / "control" / "objects")
+        _copy_tree_safe(source_root, src_layer / "control" / "references", dst_layer / "control" / "references")
         _copy_tree_safe(source_root, src_layer / "control" / "layer", dst_layer / "control" / "layer",
+                        rewrite_json_replacements=replacements)
+        _copy_tree_safe(source_root, src_layer / "heval", dst_layer / "heval",
                         rewrite_json_replacements=replacements)
         _copy_tree_safe(source_root, src_layer / "loop", dst_layer / "loop",
                         rewrite_json_replacements=replacements)
+        _copy_tree_safe(source_root, src_layer / "workspace" / ".rsi", dst_layer / "workspace" / ".rsi")
         _copy_tree_safe(source_root, src_layer / "agent_stage", dst_layer / "agent_stage")
         _copy_tree_safe(source_root, src_layer / "agent_process", dst_layer / "agent_process")
 

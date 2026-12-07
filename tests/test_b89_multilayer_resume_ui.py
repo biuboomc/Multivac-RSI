@@ -912,3 +912,103 @@ class TestRunsUILineageAndXSS(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestB90bUpperLayerForkAuthorityAndFreshChildResume(unittest.TestCase):
+    def test_fork_layer_chain_copies_upper_authority_task_heval_and_allows_fresh_fork_child_resume(self):
+        from multivac_rsi.child_runs import fork_layer_chain
+        from multivac_rsi.run_authority import RunAuthority, bind_run_authority
+        from multivac_rsi.run_fork import create_forked_run, prepare_in_place_resume
+        from multivac_rsi.spec import TaskSpec
+        from multivac_rsi.budget import BudgetSpec, Ledger, LedgerKind
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src_l2 = root / "src-l2"
+            src_l1 = src_l2 / "children" / "l001-aa1111" / "run"
+            src_l0 = src_l1 / "children" / "l001-bb2222" / "run"
+            for layer_dir, run_id in ((src_l2, "run-l2"), (src_l1, "run-l1"), (src_l0, "run-l0")):
+                tspec_dict = {"task_id": "t1", "run_id": run_id, "goal": "g", "budget": {"wall_s": 3600}}
+                auth = RunAuthority({"task_spec": tspec_dict, "run_intent": None})
+                bind_run_authority(layer_dir, auth, resume=False)
+                (layer_dir / "control" / "task").mkdir(parents=True, exist_ok=True)
+                (layer_dir / "control" / "task" / "proto.txt").write_text("ok", encoding="utf-8")
+                for sub in ("agent_stage", "workspace"):
+                    (layer_dir / sub / ".rsi").mkdir(parents=True, exist_ok=True)
+                    for fn in ('run_intent.json', 'inventory.json', 'opening_brief.md'):
+                        (layer_dir / sub / ".rsi" / fn).write_text("ok", encoding="utf-8")
+                (layer_dir / "task_spec.json").write_text(
+                    json.dumps(tspec_dict, indent=2) + "\n", encoding="utf-8"
+                )
+                (layer_dir / "control" / "run_config.json").write_text(
+                    json.dumps({"run_dir": str(layer_dir), "agent": {"harness": "codex", "session_id": "s1"}}) + "\n",
+                    encoding="utf-8",
+                )
+                led = Ledger(layer_dir / "ledger.jsonl")
+                led.record(LedgerKind.NOTE, ref="budget.start", charged=False, data={"started_at_wall": 1000.0})
+                (layer_dir / "heval").mkdir(parents=True, exist_ok=True)
+                (layer_dir / "heval" / "broker_state.json").write_text(
+                    json.dumps({"schema": "multivac_rsi.eval_broker_state.v2", "started_at_wall": 1000.0,
+                                "saw_last_result": True, "history": [], "last_result": None, "scores": {},
+                                "selected_attempt_id": None, "target_attempt_id": None, "references": {},
+                                "reference_evaluations": {}, "candidate_evaluations": {},
+                                "submission_outcomes": {}, "reference_failures": {},
+                                "research_stopped": None, "retired_reference_attempts": []}) + "\n",
+                    encoding="utf-8",
+                )
+            # Add completed attempt in leaf L0
+            (src_l0 / "heval" / "frozen_candidates" / "att-001").mkdir(parents=True, exist_ok=True)
+            (src_l0 / "heval" / "frozen_candidates" / "att-001" / "sol.py").write_text("x=1\n", encoding="utf-8")
+            (src_l0 / "heval" / "broker_state.json").write_text(
+                json.dumps({
+                    "schema": "multivac_rsi.eval_broker_state.v2",
+                    "started_at_wall": 1000.0,
+                    "saw_last_result": True,
+                    "history": [{"attempt_id": "att-001", "submitted_at": "2026-12-06T00:00:00Z",
+                                 "candidate_sha256": "a" * 64, "result": {"primary_metric": "score", "aggregate": 5.0},
+                                 "label": "v1", "rationale": None, "changed_surface": None,
+                                 "answers": {}, "candidate_ref": None, "payload_path": None}],
+                    "last_result": {"attempt_id": "att-001", "primary_metric": "score", "aggregate": 5.0},
+                    "scores": {"att-001": 5.0},
+                    "selected_attempt_id": "att-001",
+                    "target_attempt_id": None,
+                    "references": {},
+                    "reference_evaluations": {},
+                    "candidate_evaluations": {},
+                    "submission_outcomes": {},
+                    "reference_failures": {},
+                    "research_stopped": None,
+                    "retired_reference_attempts": [],
+                }) + "\n",
+                encoding="utf-8",
+            )
+            dst_l2 = root / "dst-l2"
+            res = fork_layer_chain(
+                src_l2,
+                after_attempt="att-001",
+                target_root=dst_l2,
+                fork_leaf_fn=lambda s, after_attempt, target_run_dir, now_wall=None: create_forked_run(
+                    s, after_attempt=after_attempt, target_run_dir=target_run_dir, now_wall=now_wall
+                ),
+                now_wall=5000.0,
+            )
+            dst_l1 = dst_l2 / "children" / "l001-aa1111" / "run"
+            dst_l0 = dst_l1 / "children" / "l001-bb2222" / "run"
+            # Verify upper layers have valid authority.json, control/task, heval, and budget.resume
+            for d, run_id in ((dst_l2, "run-l2"), (dst_l1, "run-l1"), (dst_l0, "run-l0")):
+                self.assertTrue((d / "control" / "authority.json").is_file())
+                self.assertTrue((d / "control" / "task" / "proto.txt").is_file())
+                tspec_dict = {"task_id": "t1", "run_id": run_id, "goal": "g", "budget": {"wall_s": 3600}}
+                bind_run_authority(d, RunAuthority({"task_spec": tspec_dict, "run_intent": None}), resume=True)
+            # Verify fresh forked child L1 and L0 pass prepare_in_place_resume WITHOUT force_takeover!
+            plan_l1 = prepare_in_place_resume(dst_l1, force_takeover=False, check_only=True, now_wall=5010.0)
+            self.assertEqual(plan_l1["mode"], "in_place_resume")
+            plan_l0 = prepare_in_place_resume(dst_l0, force_takeover=False, check_only=True, now_wall=5010.0)
+            self.assertEqual(plan_l0["latest_completed_attempt"], "att-001")
+            from multivac_rsi.run_fork import rebind_control_host
+            rebound = rebind_control_host(
+                {"agent": {"worker": {"gate": {"advertise_host": "10.0.0.1"}}, "env": {"HTTP_PROXY": "http://10.0.0.1:17890"}}},
+                target_control_host="10.0.0.2",
+            )
+            self.assertEqual(rebound["agent"]["worker"]["gate"]["advertise_host"], "10.0.0.2")
+            self.assertEqual(rebound["agent"]["env"]["HTTP_PROXY"], "http://10.0.0.2:17890")

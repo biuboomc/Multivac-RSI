@@ -269,6 +269,64 @@ def _resolve_attempt_checkpoint(
     }
 
 
+
+def _local_site_control_host() -> str | None:
+    """Return this machine's site profile control_host if configured, else None."""
+    try:
+        from multivac_rsi.site_profile import load_site, machine_profile
+        prof = machine_profile()
+        if prof is None or not Path(prof).is_file():
+            return None
+        site = load_site(prof)
+        ch = str(site.get("control_host") or "").strip()
+        return ch or None
+    except Exception:  # noqa: BLE001 - unit tests without site profile skip cleanly
+        return None
+
+
+def _extract_cfg_advertise_hosts(cfg: Mapping[str, Any]) -> list[str]:
+    hosts: list[str] = []
+    def walk(obj: Any) -> None:
+        if isinstance(obj, Mapping):
+            for k, v in obj.items():
+                if k == "advertise_host" and isinstance(v, str) and v.strip():
+                    val = v.strip()
+                    if val not in ("127.0.0.1", "localhost", "0.0.0.0", "auto") and val not in hosts:
+                        hosts.append(val)
+                else:
+                    walk(v)
+        elif isinstance(obj, list):
+            for item in obj:
+                walk(item)
+    walk(cfg)
+    return hosts
+
+
+def rebind_control_host(cfg: Any, *, target_control_host: str | None = None) -> Any:
+    """Rebind stale advertise_host / proxy IP strings in a forked run_config to the current host."""
+    if not isinstance(cfg, Mapping):
+        return cfg
+    new_host = target_control_host if target_control_host is not None else _local_site_control_host()
+    if not new_host:
+        return cfg
+    old_hosts = [h for h in _extract_cfg_advertise_hosts(cfg) if h != new_host]
+    if not old_hosts:
+        return cfg
+    def replace_str(obj: Any) -> Any:
+        if isinstance(obj, str):
+            out = obj
+            for oh in old_hosts:
+                if oh in out:
+                    out = out.replace(oh, new_host)
+            return out
+        if isinstance(obj, list):
+            return [replace_str(item) for item in obj]
+        if isinstance(obj, dict):
+            return {k: replace_str(v) for k, v in obj.items()}
+        return obj
+    return replace_str(dict(cfg))
+
+
 def _rewrite_paths(obj: Any, source_prefixes: tuple[str, ...], target_prefix: str) -> Any:
     """Recursively rewrite string paths rooted at any of ``source_prefixes`` to ``target_prefix``."""
     if isinstance(obj, str):
@@ -1059,10 +1117,20 @@ def prepare_in_place_resume(
 
     # 2. Resumability inspection.
     resumability = inspect_run(root)
+    is_fresh_fork = (
+        (root / FORK_LINEAGE_REL).is_file()
+        and not (root / FORK_LINEAGE_REL).is_symlink()
+        and not _owner_path(root).exists()
+        and verdict.get("reason") == "no_owner"
+    )
     blockers = [
         facet
         for facet in resumability.blockers
-        if not (force_takeover and facet.name == "ownership" and not verdict.get("owned"))
+        if not (
+            facet.name == "ownership"
+            and not verdict.get("owned")
+            and (force_takeover or is_fresh_fork)
+        )
     ]
     if blockers:
         detail = "; ".join(f"{f.name} ({f.reason})" for f in blockers)
@@ -1343,6 +1411,7 @@ def create_forked_run(
 
     # 1. Config: copy + rewrite run_dir + apply config_patch + extensions.
     forked_config = _rewrite_paths(copy.deepcopy(source_config), source_prefixes, target_resolved)
+    forked_config = rebind_control_host(forked_config)
     forked_config["run_dir"] = target_resolved
     if config_patch is not None:
         forked_config = _merge_patch(forked_config, config_patch)
