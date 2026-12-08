@@ -23,6 +23,8 @@ from multivac_rsi.algorithm_library import (
     AlgorithmLibraryAdapter,
     AlgorithmLibraryCapabilities,
     CompiledAlgorithmLoop,
+    StandaloneAlgorithmAdapter,
+    StandaloneAlgorithmCapabilities,
 )
 
 
@@ -461,6 +463,7 @@ ADAPTER_METHODS: Mapping[str, tuple[str, ...]] = {
     "agent_driver": ("complete", "health", "usage", "fingerprint"),
     "agent_harness": ("capabilities", "start", "stop", "run_turn", "tools", "session", "resume"),
     "algorithm_library": ("capabilities", "list_algorithms", "compile_loop"),
+    "algorithm": ("capabilities", "compile_loop"),
 }
 
 
@@ -472,4 +475,5 @@ __all__ = [
     "TrainingAdapter", "TrainingCapabilities", "TrainingPlan",
     "InferenceAdapter", "InferenceCapabilities",
     "AlgorithmLibraryAdapter", "AlgorithmLibraryCapabilities", "CompiledAlgorithmLoop",
+    "StandaloneAlgorithmAdapter", "StandaloneAlgorithmCapabilities",
 ]

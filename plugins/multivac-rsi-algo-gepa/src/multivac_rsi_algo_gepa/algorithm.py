@@ -1,10 +1,10 @@
-"""Declarative algorithm library adapter for GEPA genetic-Pareto reflective evolution."""
+"""Declarative standalone algorithm adapter for GEPA genetic-Pareto reflective evolution."""
 from __future__ import annotations
 
 from types import MappingProxyType
 from typing import Any, Mapping
 
-from multivac_rsi.algorithm_library import DeclarativeAlgorithmLibrary, OperationOptionSchema
+from multivac_rsi.algorithm_library import DeclarativeStandaloneAlgorithm, OperationOptionSchema
 
 GEPA_OPERATION_SCHEMAS: Mapping[str, OperationOptionSchema] = MappingProxyType({
     "gepa.pareto_select": OperationOptionSchema(
@@ -35,6 +35,26 @@ GEPA_OPERATION_SCHEMAS: Mapping[str, OperationOptionSchema] = MappingProxyType({
         allow_unknown=False,
     ),
 })
+
+
+def _gepa_catalog_entry():
+    from multivac_rsi.library_catalog import LibraryEntry
+
+    return LibraryEntry(
+        "algorithm",
+        "gepa",
+        "gepa-ai/gepa",
+        "standalone genetic-Pareto reflective evolution algorithm (5 loop operations)",
+        status="implemented",
+        entrypoint="registered:multivac_rsi.algorithms:gepa",
+        notes=(
+            "Standalone single-algorithm plugin registered under multivac_rsi.algorithms "
+            "(distinct from multi-algorithm frameworks under multivac_rsi.algorithm_libraries). "
+            "Orchestrates five registered loop operations in multivac_rsi.loop_operations: "
+            "gepa.pareto_select, gepa.rollout, gepa.reflect_mutate, gepa.accept_child, "
+            "and gepa.pool_update."
+        ),
+    )
 
 
 def _gepa_positions() -> dict[str, Any]:
@@ -79,22 +99,17 @@ def _gepa_positions() -> dict[str, Any]:
     }
 
 
-def make_gepa_library() -> DeclarativeAlgorithmLibrary:
-    """Declarative adapter for GEPA genetic-Pareto reflective evolution."""
-    return DeclarativeAlgorithmLibrary(
-        library_id="gepa",
+def make_gepa_algorithm() -> DeclarativeStandaloneAlgorithm:
+    """Standalone declarative adapter for GEPA genetic-Pareto reflective evolution."""
+    return DeclarativeStandaloneAlgorithm(
+        algorithm_id="gepa",
+        positions=_gepa_positions(),
+        operation_schemas=GEPA_OPERATION_SCHEMAS,
+        default_options={"probe_child": True, "refuse_dominated": False},
         mode="declarative_operations",
         upstream_package=None,
-        operation_schemas=GEPA_OPERATION_SCHEMAS,
-        notes="Declarative adapter for GEPA genetic-Pareto reflective evolution.",
-        algorithms={
-            "gepa": {
-                "positions": _gepa_positions(),
-                "default_options": {"probe_child": True, "refuse_dominated": False},
-            },
-            "pareto_reflect": {
-                "positions": _gepa_positions(),
-                "default_options": {"probe_child": True, "refuse_dominated": True},
-            },
-        },
+        notes="Standalone declarative adapter for GEPA genetic-Pareto reflective evolution.",
     )
+
+
+make_gepa_algorithm.catalog_entry = _gepa_catalog_entry

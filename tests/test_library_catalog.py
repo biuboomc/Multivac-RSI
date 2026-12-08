@@ -88,6 +88,9 @@ def test_an_algorithm_entry_point_the_task_package_carries_really_resolves():
         assert callable(entry.load()), value
 
     for item in library_catalog.catalog("algorithm"):
+        if item.entrypoint.startswith(library_catalog.REGISTERED_PREFIX):
+            assert library_catalog.resolve_entrypoint(item) is not None, item.id
+            continue
         assert item.entrypoint.startswith(library_catalog.TASK_PACKAGE_PREFIX), item.id
         named = item.entrypoint[len(library_catalog.TASK_PACKAGE_PREFIX):]
         assert named in selections, \
@@ -197,7 +200,7 @@ def test_the_user_selected_libraries_are_all_present():
         # at all: they train nothing and serve nothing, and filing a source of
         # hill_climb and OPRO under `train` would have been a false claim about
         # what it is. The set stays closed -- this is still a chosen table.
-        "algorithm": {"rsihub", "flashrsi"},
+        "algorithm": {"rsihub", "flashrsi", "gepa"},
     }
     upstream_eval = {"lm_eval_harness", "opencompass", "evalscope", "lighteval", "inspect_ai",
                      "vlmevalkit", "lmms_eval", "harbor", "ragas", "deepeval", "promptfoo"}
@@ -262,8 +265,8 @@ def test_the_document_and_the_catalog_say_the_same_thing():
 
 
 def test_counts_a_reader_will_quote():
-    assert len(library_catalog.CATALOG) == 56
-    assert len(library_catalog.proven()) == 34
+    assert len(library_catalog.CATALOG) == 57
+    assert len(library_catalog.proven()) == 35
 
 
 LOCKS = Path(__file__).parents[1] / "docs/evidence/2026-10-31-library-locks.json"

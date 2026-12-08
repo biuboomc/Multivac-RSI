@@ -15,10 +15,13 @@ import pytest
 
 from multivac_rsi import library_catalog, plugin_reference, plugin_trees, snapshot_metadata
 from multivac_rsi.algorithm_library import (
+    BUILTIN_ALGORITHMS,
     BUILTIN_ALGORITHM_LIBRARIES,
     KNOWN_OPERATION_SCHEMAS,
     all_known_operation_schemas,
     available_algorithm_libraries,
+    available_algorithms,
+    get_algorithm,
     get_algorithm_library,
 )
 from multivac_rsi.loop_operations import (
@@ -130,6 +133,7 @@ def test_core_loop_operations_directory_has_only_core_primitives():
 def test_core_registries_contain_only_core_primitives():
     """BUILTIN_ALGORITHM_LIBRARIES is empty and core tables carry no external algo entries."""
     assert dict(BUILTIN_ALGORITHM_LIBRARIES) == {}
+    assert dict(BUILTIN_ALGORITHMS) == {}
     assert set(REGISTERED_OPERATIONS) == {
         "layer",
         "layer.await_above",
@@ -176,7 +180,11 @@ def test_algo_plugins_discovery_extras_and_snapshot_parity(tmp_path):
         assert ep_rel in generated
         ep_text = generated[ep_rel].decode("utf-8")
         assert "[multivac_rsi.loop_operations]" in ep_text
-        assert "[multivac_rsi.algorithm_libraries]" in ep_text
+        if dist_name == "multivac-rsi-algo-gepa":
+            assert "[multivac_rsi.algorithms]" in ep_text
+            assert "[multivac_rsi.algorithm_libraries]" not in ep_text
+        else:
+            assert "[multivac_rsi.algorithm_libraries]" in ep_text
 
     # Working-tree verification
     installed_ops = {ep.name: ep for ep in plugin_reference.installed("multivac_rsi.loop_operations")}
@@ -194,11 +202,16 @@ def test_algo_plugins_discovery_extras_and_snapshot_parity(tmp_path):
         assert registered_operation(op_name) == op_name
 
     available_libs = set(available_algorithm_libraries())
-    assert {"flashrsi", "flashrsi-upstream", "rsihub", "gepa"} <= available_libs
-    for lib_id in ("flashrsi", "rsihub", "gepa"):
+    assert {"flashrsi", "flashrsi-upstream", "rsihub"} <= available_libs
+    assert "gepa" not in available_libs
+    for lib_id in ("flashrsi", "rsihub"):
         adapter = get_algorithm_library(lib_id)
         assert adapter.library_id == lib_id
         assert adapter.list_algorithms()
+    available_algos = set(available_algorithms())
+    assert "gepa" in available_algos
+    gepa_adapter = get_algorithm("gepa")
+    assert gepa_adapter.algorithm_id == "gepa"
     assert EXPECTED_ALL_ALGO_OPS <= set(all_known_operation_schemas())
 
     # Fresh tmp_path snapshot tree parity (no editable install, only snapshot src + plugins/*/src)
@@ -221,21 +234,29 @@ def test_algo_plugins_discovery_extras_and_snapshot_parity(tmp_path):
     probe = """
 import json
 from multivac_rsi import plugin_reference
-from multivac_rsi.algorithm_library import available_algorithm_libraries, get_algorithm_library
+from multivac_rsi.algorithm_library import (
+    available_algorithm_libraries,
+    available_algorithms,
+    get_algorithm,
+    get_algorithm_library,
+)
 from multivac_rsi.loop_operations import part_file_operations, registered_operations
 
 eps = {ep.name: ep for ep in plugin_reference.installed("multivac_rsi.loop_operations")}
 loaded_ok = sorted(name for name, ep in eps.items() if callable(ep.load()))
 extras_map = {name: list(ep.extras) for name, ep in eps.items()}
 libs = list(available_algorithm_libraries())
-for lib_id in ("flashrsi", "rsihub", "gepa"):
+algos = list(available_algorithms())
+for lib_id in ("flashrsi", "rsihub"):
     assert get_algorithm_library(lib_id).library_id == lib_id
+assert get_algorithm("gepa").algorithm_id == "gepa"
 print(json.dumps({
     "loaded_ok": loaded_ok,
     "extras": extras_map,
     "part_file": sorted(part_file_operations()),
     "registered": sorted(registered_operations()),
     "libs": libs,
+    "algos": algos,
 }))
 """
     python_path = os.pathsep.join(
@@ -258,7 +279,9 @@ print(json.dumps({
         assert payload["extras"][op_name] == []
     assert set(payload["part_file"]) == set(PART_FILE_OPERATIONS | EXPECTED_PART_FILE_ALGO_OPS)
     assert set(payload["registered"]) >= set(REGISTERED_OPERATIONS) | EXPECTED_ALL_ALGO_OPS
-    assert {"flashrsi", "flashrsi-upstream", "rsihub", "gepa"} <= set(payload["libs"])
+    assert {"flashrsi", "flashrsi-upstream", "rsihub"} <= set(payload["libs"])
+    assert "gepa" not in set(payload["libs"])
+    assert "gepa" in set(payload["algos"])
 
 
 def test_plugin_entry_cannot_shadow_core_registered_operations(monkeypatch):
@@ -298,9 +321,9 @@ def test_plugin_entry_cannot_shadow_core_registered_operations(monkeypatch):
 
 
 def test_library_catalog_discovers_algorithm_entries_from_plugins(monkeypatch):
-    """library_catalog.catalog(algorithm) discovers rsihub & flashrsi via plugin hooks."""
+    """library_catalog.catalog(algorithm) discovers rsihub, flashrsi & gepa via plugin hooks."""
     algo_ids = {item.id for item in library_catalog.catalog("algorithm")}
-    assert algo_ids == {"rsihub", "flashrsi"}
+    assert algo_ids == {"rsihub", "flashrsi", "gepa"}
 
     monkeypatch.setattr("multivac_rsi.plugin_reference.metadata.entry_points", lambda: {})
     assert library_catalog.catalog("algorithm") == ()

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "multivac-rsi-algo-gepa"
 version = "0.1.0"
-description = "Adapted GEPA genetic-Pareto reflective evolution operations and library adapter."
+description = "Adapted GEPA genetic-Pareto reflective evolution standalone algorithm and operations."
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "multivac-rsi" }]
@@ -18,8 +18,8 @@ dependencies = ["multivac-rsi"]
 "gepa.accept_child" = "multivac_rsi_algo_gepa.operations:accept_child [part_file]"
 "gepa.pool_update" = "multivac_rsi_algo_gepa.operations:pool_update"
 
-[project.entry-points."multivac_rsi.algorithm_libraries"]
-gepa = "multivac_rsi_algo_gepa:make_gepa_library"
+[project.entry-points."multivac_rsi.algorithms"]
+gepa = "multivac_rsi_algo_gepa:make_gepa_algorithm"
 
 [tool.setuptools.packages.find]
 where = ["src"]

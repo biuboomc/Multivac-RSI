@@ -26,6 +26,7 @@ from multivac_rsi.loop_structure import (
 )
 
 ALGORITHM_LIBRARY_GROUP = "multivac_rsi.algorithm_libraries"
+ALGORITHM_GROUP = "multivac_rsi.algorithms"
 
 _OBJECTIVES = frozenset({"minimize", "maximize"})
 
@@ -96,6 +97,34 @@ class AlgorithmLibraryCapabilities:
         )
 
 
+@dataclass(frozen=True)
+class StandaloneAlgorithmCapabilities:
+    """Declared capabilities and availability of a standalone algorithm adapter."""
+
+    algorithm_id: str
+    mode: Literal["upstream_bridge", "declarative_operations", "hybrid"]
+    upstream_package: str | None = None
+    upstream_available: bool = False
+    upstream_version: str | None = None
+    stage_mapping: Mapping[str, Position] = MappingProxyType({})
+    operation_schemas: Mapping[str, OperationOptionSchema] = MappingProxyType({})
+    notes: str = ""
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.algorithm_id, str) or not self.algorithm_id.strip():
+            raise AlgorithmLibraryError("algorithm_id must be a non-empty string")
+        object.__setattr__(
+            self,
+            "stage_mapping",
+            MappingProxyType({str(k): Position(v) for k, v in dict(self.stage_mapping or {}).items()}),
+        )
+        object.__setattr__(
+            self,
+            "operation_schemas",
+            MappingProxyType(dict(self.operation_schemas or {})),
+        )
+
+
 def _validate_bridged_operations(
     operations: Any,
     *,
@@ -126,9 +155,9 @@ def _validate_bridged_operations(
 
 @dataclass(frozen=True)
 class CompiledAlgorithmLoop:
-    """Result of compiling a library algorithm into a total 6-position loop structure."""
+    """Result of compiling a library or standalone algorithm into a total 6-position loop structure."""
 
-    library_id: str
+    library_id: str | None
     algorithm: str
     structure: LoopStructure
     operations: Mapping[str, Callable[[Mapping[str, Any]], Mapping[str, Any]]] = MappingProxyType({})
@@ -136,9 +165,10 @@ class CompiledAlgorithmLoop:
     provenance: Mapping[str, Any] = MappingProxyType({})
 
     def __post_init__(self) -> None:
+        label = f"{self.library_id}:{self.algorithm}" if self.library_id else self.algorithm
         validated_ops = _validate_bridged_operations(
             self.operations,
-            context=f"compiled loop {self.library_id}:{self.algorithm} operations",
+            context=f"compiled loop {label} operations",
         )
         object.__setattr__(self, "operations", MappingProxyType(validated_ops))
         object.__setattr__(
@@ -162,6 +192,22 @@ class AlgorithmLibraryAdapter(Protocol):
     def compile_loop(
         self,
         algorithm: str,
+        *,
+        options: Mapping[str, Any] = ...,
+        position_overrides: Mapping[str, Any] = ...,
+    ) -> CompiledAlgorithmLoop: ...
+
+
+@runtime_checkable
+class StandaloneAlgorithmAdapter(Protocol):
+    """Contract for a standalone single algorithm that compiles directly into a LoopStructure."""
+
+    algorithm_id: str
+
+    def capabilities(self) -> StandaloneAlgorithmCapabilities: ...
+
+    def compile_loop(
+        self,
         *,
         options: Mapping[str, Any] = ...,
         position_overrides: Mapping[str, Any] = ...,
@@ -198,7 +244,7 @@ KNOWN_OPERATION_SCHEMAS: Mapping[str, OperationOptionSchema] = MappingProxyType(
 
 
 def all_known_operation_schemas() -> Mapping[str, OperationOptionSchema]:
-    """Return core ``KNOWN_OPERATION_SCHEMAS`` merged with installed library adapters' schemas."""
+    """Return core ``KNOWN_OPERATION_SCHEMAS`` merged with installed library and algorithm schemas."""
     merged = dict(KNOWN_OPERATION_SCHEMAS)
     for _name, entry in sorted(_installed_library_entries().items()):
         try:
@@ -207,6 +253,15 @@ def all_known_operation_schemas() -> Mapping[str, OperationOptionSchema]:
         except (ImportError, AlgorithmLibraryError):
             continue
         for op_name, schema in dict(caps.operation_schemas or {}).items():
+            if op_name not in KNOWN_OPERATION_SCHEMAS and isinstance(schema, OperationOptionSchema):
+                merged[op_name] = schema
+    for _name, entry in sorted(_installed_algorithm_entries().items()):
+        try:
+            algo_adapter = _validate_algorithm_adapter(entry.load(), expected_name=entry.name)
+            algo_caps = algo_adapter.capabilities()
+        except (ImportError, AlgorithmLibraryError):
+            continue
+        for op_name, schema in dict(algo_caps.operation_schemas or {}).items():
             if op_name not in KNOWN_OPERATION_SCHEMAS and isinstance(schema, OperationOptionSchema):
                 merged[op_name] = schema
     return MappingProxyType(merged)
@@ -459,6 +514,101 @@ class DeclarativeAlgorithmLibrary:
         )
 
 
+class DeclarativeStandaloneAlgorithm:
+    """Declarative 6-position loop compiler for a single standalone algorithm."""
+
+    def __init__(
+        self,
+        *,
+        algorithm_id: str,
+        positions: Mapping[str, Any] = MappingProxyType({}),
+        stages: Mapping[str, Any] | None = None,
+        stage_mapping: Mapping[str, Position | str] = MappingProxyType({}),
+        operation_schemas: Mapping[str, OperationOptionSchema] = MappingProxyType({}),
+        default_options: Mapping[str, Any] = MappingProxyType({}),
+        operations: Mapping[str, Callable[[Mapping[str, Any]], Mapping[str, Any]]] = MappingProxyType({}),
+        op_definitions: Mapping[str, Mapping[str, Any]] = MappingProxyType({}),
+        schema_version: str | None = None,
+        available: Iterable[str] = (),
+        mode: Literal["upstream_bridge", "declarative_operations", "hybrid"] = "declarative_operations",
+        upstream_package: str | None = None,
+        notes: str = "",
+    ) -> None:
+        if not isinstance(algorithm_id, str) or not algorithm_id.strip():
+            raise AlgorithmLibraryError("algorithm_id must be a non-empty string")
+        if not positions and not stages:
+            raise AlgorithmLibraryError(
+                f"standalone algorithm {algorithm_id!r} must declare positions or stages"
+            )
+        self.algorithm_id = algorithm_id.strip()
+        template: dict[str, Any] = {}
+        if positions:
+            template["positions"] = copy.deepcopy(dict(positions))
+        if stages is not None:
+            template["stages"] = copy.deepcopy(dict(stages))
+        if schema_version is not None:
+            template["schema_version"] = schema_version
+        if available:
+            template["available"] = list(available)
+        self._template = template
+        self._stage_mapping: dict[str, Position] = {
+            str(k).strip().lower(): Position(v) for k, v in dict(stage_mapping or {}).items()
+        }
+        self._operation_schemas: dict[str, OperationOptionSchema] = dict(operation_schemas or {})
+        self._default_options: dict[str, Any] = dict(default_options or {})
+        self._operations: dict[str, Callable[[Mapping[str, Any]], Mapping[str, Any]]] = (
+            _validate_bridged_operations(
+                operations,
+                context=f"standalone algorithm {self.algorithm_id!r} operations",
+            )
+        )
+        self._op_definitions: dict[str, Mapping[str, Any]] = {
+            str(k): copy.deepcopy(dict(v)) for k, v in dict(op_definitions or {}).items()
+        }
+        self._mode = mode
+        self._upstream_package = upstream_package
+        self._notes = str(notes or "")
+
+    def capabilities(self) -> StandaloneAlgorithmCapabilities:
+        return StandaloneAlgorithmCapabilities(
+            algorithm_id=self.algorithm_id,
+            mode=self._mode,
+            upstream_package=self._upstream_package,
+            upstream_available=False,
+            upstream_version=None,
+            stage_mapping=self._stage_mapping,
+            operation_schemas=self._operation_schemas,
+            notes=self._notes,
+        )
+
+    def compile_loop(
+        self,
+        *,
+        options: Mapping[str, Any] = MappingProxyType({}),
+        position_overrides: Mapping[str, Any] = MappingProxyType({}),
+    ) -> CompiledAlgorithmLoop:
+        merged_options = {**self._default_options, **dict(options or {})}
+        structure = _build_structure_from_template(
+            self._template,
+            stage_mapping=self._stage_mapping,
+            options=merged_options,
+            position_overrides=position_overrides,
+            schemas=self._operation_schemas,
+        )
+        return CompiledAlgorithmLoop(
+            library_id=None,
+            algorithm=self.algorithm_id,
+            structure=structure,
+            operations=dict(self._operations),
+            op_definitions=dict(self._op_definitions),
+            provenance={
+                "mode": self._mode,
+                "algorithm_id": self.algorithm_id,
+                "algorithm": self.algorithm_id,
+            },
+        )
+
+
 class UpstreamLibraryBridge:
     """Reusable base class bridging an installed upstream Python package into LoopStructures."""
 
@@ -654,6 +804,7 @@ class UpstreamLibraryBridge:
 
 
 BUILTIN_ALGORITHM_LIBRARIES: Mapping[str, Callable[[], AlgorithmLibraryAdapter]] = MappingProxyType({})
+BUILTIN_ALGORITHMS: Mapping[str, Callable[[], StandaloneAlgorithmAdapter]] = MappingProxyType({})
 
 
 def _validate_adapter(loaded: Any, *, expected_name: str | None = None) -> AlgorithmLibraryAdapter:
@@ -772,8 +923,153 @@ def get_algorithm_library(
         return _validate_adapter(BUILTIN_ALGORITHM_LIBRARIES[text](), expected_name=text)
     if text in installed:
         return _validate_adapter(installed[text].load(), expected_name=text)
+    try:
+        standalone = _installed_algorithm_entries()
+    except AlgorithmLibraryError:
+        standalone = {}
+    if text in BUILTIN_ALGORITHMS or text in standalone:
+        raise AlgorithmLibraryError(
+            f"unknown algorithm library {text!r}: {text!r} is a standalone algorithm "
+            f"registered under {ALGORITHM_GROUP!r}, not {ALGORITHM_LIBRARY_GROUP!r}; "
+            f"select it with loop={{\"algorithm\": {text!r}}} instead of loop.library"
+        )
     raise AlgorithmLibraryError(
         f"unknown algorithm library {text!r}; available: {', '.join(sorted(set(BUILTIN_ALGORITHM_LIBRARIES) | set(installed)))}"
+    )
+
+
+def _validate_algorithm_adapter(
+    loaded: Any,
+    *,
+    expected_name: str | None = None,
+) -> StandaloneAlgorithmAdapter:
+    """Instantiate a factory if needed and validate StandaloneAlgorithmAdapter conformance."""
+    candidate = loaded
+    if not isinstance(candidate, StandaloneAlgorithmAdapter) and callable(candidate):
+        try:
+            candidate = candidate()
+        except TypeError as exc:
+            raise AlgorithmLibraryError(
+                f"standalone algorithm factory {loaded!r} failed to instantiate with no arguments: {exc}"
+            ) from exc
+    if not isinstance(candidate, StandaloneAlgorithmAdapter):
+        raise AlgorithmLibraryError(
+            f"standalone algorithm {expected_name or loaded!r} does not conform to StandaloneAlgorithmAdapter"
+        )
+    for method_name in ("capabilities", "compile_loop"):
+        if not callable(getattr(candidate, method_name, None)):
+            raise AlgorithmLibraryError(
+                f"standalone algorithm {expected_name or loaded!r} method {method_name!r} must be callable"
+            )
+    algo_id = getattr(candidate, "algorithm_id", None)
+    if not isinstance(algo_id, str) or not algo_id.strip():
+        raise AlgorithmLibraryError("standalone algorithm adapter must define a non-empty string algorithm_id")
+    caps = candidate.capabilities()
+    if not isinstance(caps, StandaloneAlgorithmCapabilities):
+        raise AlgorithmLibraryError(
+            f"standalone algorithm {algo_id!r}.capabilities() must return StandaloneAlgorithmCapabilities"
+        )
+    if caps.algorithm_id != algo_id:
+        raise AlgorithmLibraryError(
+            f"standalone algorithm {algo_id!r} capabilities().algorithm_id {caps.algorithm_id!r} disagrees"
+        )
+    if expected_name and algo_id != expected_name:
+        raise AlgorithmLibraryError(
+            f"standalone algorithm entry {expected_name!r} returned adapter with algorithm_id {algo_id!r}"
+        )
+    return candidate
+
+
+def _installed_algorithm_entries() -> dict[str, Any]:
+    """Read installed standalone algorithm entry points dynamically on every call (no caching)."""
+    entries: dict[str, Any] = {}
+    for entry in plugin_reference.installed(ALGORITHM_GROUP):
+        name = str(getattr(entry, "name", "") or "").strip()
+        if not name:
+            raise AlgorithmLibraryError(
+                f"entry point in {ALGORITHM_GROUP} has an empty name"
+            )
+        if name in BUILTIN_ALGORITHMS:
+            raise AlgorithmLibraryError(
+                f"entry point {name!r} in {ALGORITHM_GROUP} cannot shadow built-in algorithm"
+            )
+        if name in entries:
+            raise AlgorithmLibraryError(
+                f"duplicate entry point {name!r} in {ALGORITHM_GROUP}"
+            )
+        entries[name] = entry
+    return entries
+
+
+def available_algorithms() -> tuple[str, ...]:
+    """Dynamically list all available built-in and entry-point standalone algorithms."""
+    installed = _installed_algorithm_entries()
+    return tuple(sorted(set(BUILTIN_ALGORITHMS) | set(installed)))
+
+
+def get_algorithm(
+    selection: str,
+    *,
+    selections: Iterable[str] = (),
+    package_root: Path | str | None = None,
+) -> StandaloneAlgorithmAdapter:
+    """Resolve and validate a standalone algorithm adapter by name or plugin_reference spec."""
+    text = str(selection or "").strip()
+    if not text:
+        raise AlgorithmLibraryError("standalone algorithm selection must be non-empty")
+
+    # Inline "<name> = <module:attr>" or "<name> = package:path:attr"
+    if "=" in text:
+        name = text.partition("=")[0].strip()
+        if not name:
+            raise AlgorithmLibraryError("standalone algorithm selection has an empty name before '='")
+        if name in BUILTIN_ALGORITHMS:
+            raise AlgorithmLibraryError(
+                f"standalone algorithm selection {name!r} cannot shadow built-in algorithm"
+            )
+        resolved = plugin_reference.resolve(
+            ALGORITHM_GROUP,
+            (text,),
+            package_root=package_root,
+        )
+        return _validate_algorithm_adapter(resolved[0].load(), expected_name=name)
+
+    # Run-scoped plugins.algorithms selection matching bare name
+    for spec in tuple(selections or ()):
+        spec_text = str(spec or "").strip()
+        spec_name = spec_text.partition("=")[0].strip() if "=" in spec_text else spec_text
+        if spec_name == text:
+            if "=" in spec_text:
+                if spec_name in BUILTIN_ALGORITHMS:
+                    raise AlgorithmLibraryError(
+                        f"plugins.algorithms selection {spec_name!r} cannot shadow built-in algorithm"
+                    )
+                resolved = plugin_reference.resolve(
+                    ALGORITHM_GROUP,
+                    (spec_text,),
+                    package_root=package_root,
+                )
+                return _validate_algorithm_adapter(resolved[0].load(), expected_name=spec_name)
+            break
+
+    # Dynamic entry-point discovery (validates duplicates/shadows on every call)
+    installed = _installed_algorithm_entries()
+    if text in BUILTIN_ALGORITHMS:
+        return _validate_algorithm_adapter(BUILTIN_ALGORITHMS[text](), expected_name=text)
+    if text in installed:
+        return _validate_algorithm_adapter(installed[text].load(), expected_name=text)
+    try:
+        libraries = _installed_library_entries()
+    except AlgorithmLibraryError:
+        libraries = {}
+    if text in BUILTIN_ALGORITHM_LIBRARIES or text in libraries:
+        raise AlgorithmLibraryError(
+            f"unknown standalone algorithm {text!r}: {text!r} is an algorithm library "
+            f"registered under {ALGORITHM_LIBRARY_GROUP!r}, not {ALGORITHM_GROUP!r}; "
+            f"select it with loop={{\"library\": {text!r}, \"algorithm\": \"<name>\"}}"
+        )
+    raise AlgorithmLibraryError(
+        f"unknown standalone algorithm {text!r}; available: {', '.join(sorted(set(BUILTIN_ALGORITHMS) | set(installed)))}"
     )
 
 
@@ -982,19 +1278,26 @@ def materialize_loop_options(
 
 
 __all__ = [
+    "ALGORITHM_GROUP",
     "ALGORITHM_LIBRARY_GROUP",
     "AlgorithmLibraryAdapter",
     "AlgorithmLibraryCapabilities",
     "AlgorithmLibraryError",
+    "BUILTIN_ALGORITHMS",
     "BUILTIN_ALGORITHM_LIBRARIES",
     "CompiledAlgorithmLoop",
     "DeclarativeAlgorithmLibrary",
+    "DeclarativeStandaloneAlgorithm",
     "KNOWN_OPERATION_SCHEMAS",
     "all_known_operation_schemas",
     "OperationOptionSchema",
+    "StandaloneAlgorithmAdapter",
+    "StandaloneAlgorithmCapabilities",
     "UpstreamLibraryBridge",
+    "available_algorithms",
     "available_algorithm_libraries",
     "derive_task_loop_defaults",
+    "get_algorithm",
     "get_algorithm_library",
     "materialize_loop_options",
     "parse_library_selection",

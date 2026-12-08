@@ -11,6 +11,7 @@ from multivac_rsi.algorithm_library import (
     OperationOptionSchema,
     all_known_operation_schemas,
     derive_task_loop_defaults,
+    get_algorithm,
     get_algorithm_library,
 )
 from multivac_rsi.improvement_object import ObjectDeclaration, ObjectKind, ObjectPart, PartRole
@@ -91,7 +92,7 @@ from importlib import metadata as _meta
 _REAL_EPS = _meta.entry_points()
 _ALGO_EPS = {
     group: list(_REAL_EPS.select(group=group))
-    for group in ("multivac_rsi.algorithm_libraries", "multivac_rsi.loop_operations")
+    for group in ("multivac_rsi.algorithm_libraries", "multivac_rsi.algorithms", "multivac_rsi.loop_operations")
 }
 
 
@@ -258,6 +259,8 @@ def test_loop_driver_inherits_agent_driver_when_omitted(tmp_path, monkeypatch):
     assert config2.loop_driver() == explicit_driver
 def test_empty_entry_points_raises_algorithm_library_error_for_external_libraries(monkeypatch):
     monkeypatch.setattr("multivac_rsi.plugin_reference.metadata.entry_points", lambda: {})
-    for lib_id in ("rsihub", "flashrsi", "gepa"):
+    for lib_id in ("rsihub", "flashrsi"):
         with pytest.raises(AlgorithmLibraryError, match="unknown algorithm library"):
             get_algorithm_library(lib_id)
+    with pytest.raises(AlgorithmLibraryError, match="unknown standalone algorithm"):
+        get_algorithm("gepa")

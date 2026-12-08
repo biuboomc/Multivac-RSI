@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "multivac-rsi-algo-rsihub"
 version = "0.1.0"
-description = "Adapted RSIHub 9-stage improvement algorithm operations and library adapter."
+description = "Adapted RSIHub 9-stage improvement algorithm operations and dynamic upstream bridge."
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "multivac-rsi" }]
@@ -24,6 +24,7 @@ dependencies = ["multivac-rsi"]
 
 [project.entry-points."multivac_rsi.algorithm_libraries"]
 rsihub = "multivac_rsi_algo_rsihub:make_rsihub_library"
+rsihub-upstream = "multivac_rsi_algo_rsihub:RsiHubUpstreamLibrary"
 
 [tool.setuptools.packages.find]
 where = ["src"]

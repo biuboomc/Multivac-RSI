@@ -1888,11 +1888,29 @@ def owner_live_runs(facts) -> set:
 
     owned = set()
     for item in facts:
-        if getattr(item, "state", None) not in ("active", "unrecorded"):
-            continue
+        state = getattr(item, "state", None)
+        resumed_after_result = False
+        mr_mtime = 0.0
+        if state not in ("active", "unrecorded"):
+            mr = item.path / "control" / "monitor_result.json"
+            owner_path = item.path / "control" / "owner.json"
+            if not owner_path.is_file() or getattr(item, "resume_count", 0) <= 0:
+                continue
+            try:
+                mr_mtime = mr.stat().st_mtime if mr.is_file() else 0.0
+            except OSError:
+                mr_mtime = 0.0
+            resumed_after_result = True
         try:
             verdict = owner_verdict(item.path)
             if verdict.get("owned") and verdict.get("reason") in ("process_alive", "heartbeat_fresh"):
+                if resumed_after_result:
+                    owner_doc = verdict.get("previous") or {}
+                    started = _number(owner_doc.get("started_at_wall"))
+                    hb = _number(owner_doc.get("heartbeat_at_wall"))
+                    latest_owner_ts = max((t for t in (started, hb) if t is not None), default=0.0)
+                    if latest_owner_ts <= mr_mtime:
+                        continue
                 owned.add(item.path.resolve())
         except OSError:
             continue

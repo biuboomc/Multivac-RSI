@@ -27,13 +27,13 @@ from dataclasses import dataclass
 #: ``UNDRIVEN_ROLES`` below now say it where a reader cannot miss it, with what
 #: it rests on.
 #:
-#: ``algorithm`` is the contract the first five could not express. A framework
-#: that supplies *improvement algorithms* -- what to try next, how to judge it,
-#: what to keep -- trains nothing and serves nothing, so an entry for one had to
-#: be filed as a trainer or left out, and the two frameworks this effort
-#: actually adapted were left out. An algorithm entry's code is a set of loop
-#: operators a run configuration names at a position
-#: (``multivac_rsi.loop_structure``), not an adapter the platform selects by role.
+#: ``algorithm`` is the contract the first five could not express. Improvement
+#: algorithms -- what to try next, how to judge it, what to keep -- train
+#: nothing and serve nothing, and are organized in a 3-tier plugin hierarchy:
+#: multi-algorithm frameworks under ``multivac_rsi.algorithm_libraries``,
+#: standalone single algorithms under ``multivac_rsi.algorithms``, and atomic
+#: loop operators under ``multivac_rsi.loop_operations`` composed into a
+#: ``multivac_rsi.loop_structure``.
 ROLES = ("train", "infer", "eval", "perf", "base", "algorithm")
 
 #: How far a library has been taken, least proven first.
@@ -57,8 +57,9 @@ STATUSES = ("descriptor_only", "library_locked", "image_prepared", "adapter_unve
 #: ``training_runtime.default_training_registry`` and
 #: ``inference_runtime.default_inference_registry`` by ``run_config``'s own
 #: ``training`` and ``inference`` sections, ``eval`` out of
-#: ``multivac_rsi.task_evaluations`` by a task package, and ``algorithm`` out of
-#: ``multivac_rsi.loop_operations`` by a position in the loop.
+#: ``multivac_rsi.task_evaluations`` by a task package, and ``algorithm`` across
+#: the 3-tier hierarchy ``multivac_rsi.algorithm_libraries`` ->
+#: ``multivac_rsi.algorithms`` -> ``multivac_rsi.loop_operations``.
 DRIVEN_ROLES = ("train", "infer", "eval", "perf", "algorithm")
 #: ``perf`` joined on 2026-11-04. It is still not a contract in
 #: ``adapters.ADAPTER_METHODS`` and it still has no run-configuration section of
@@ -1220,7 +1221,14 @@ def _plugin_entries() -> tuple[LibraryEntry, ...]:
     from multivac_rsi import plugin_reference
     seen = {item.id for item in _CORE_CATALOG}
     discovered: list[LibraryEntry] = []
-    for group in ("multivac_rsi.trainers", "multivac_rsi.inferencers", "multivac_rsi.task_evaluations", "multivac_rsi.environments", "multivac_rsi.algorithm_libraries"):
+    for group in (
+        "multivac_rsi.trainers",
+        "multivac_rsi.inferencers",
+        "multivac_rsi.task_evaluations",
+        "multivac_rsi.environments",
+        "multivac_rsi.algorithm_libraries",
+        "multivac_rsi.algorithms",
+    ):
         for ep in sorted(
             plugin_reference.installed(group),
             key=lambda item: (str(getattr(item, "name", "")), str(getattr(item, "value", ""))),

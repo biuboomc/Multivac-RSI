@@ -43,7 +43,7 @@ DROP_PROBE_VALUES = {"rounds": 1, "driver": {"harness": "dsh"}, "reference_timeo
                      "gate_timeout_s": 60, "deadline": {"remaining_wall_s": 60},
                      "selection": {"unselected_fallback": "none"},
                      "session_positions": {"timeout_s": 60},
-                     "library": "rsihub:hill_climb", "algorithm": "hill_climb",
+                     "library": "rsihub:hill_climb", "algorithm": "gepa",
                      "algorithm_options": {}, "defaults": {}, "inherit_task_defaults": False}
 
 

@@ -274,6 +274,7 @@ class RunConfig:
     #: every run before this field: one that holds its own service, or needs none.
     served_driver: Mapping = field(default_factory=dict)
     algorithm_library_plugins: tuple[str, ...] = ()
+    algorithm_plugins: tuple[str, ...] = ()
     device_plugins: tuple[str, ...] = ()
     _compute_key: str = field(default="compute", repr=False, compare=False)
     _plugins_runtime_key: str = field(default="compute", repr=False, compare=False)
@@ -446,7 +447,7 @@ class RunConfig:
         if any(key.startswith("RSI_AGENT_GATE") or key in {"RSI_AGENT_RUNTIME_CONFIG", "RSI_AGENT_TOOL_GATE_TRANSPORT", "RSI_AGENT_EVIDENCE_CONFIG", "RSI_AGENT_LIVE_STREAM_S", "RSI_DRIVER_PROXY_SCOPE_ID", "RSI_AGENT_PLACEMENT"} for key in agent_env):
             raise ValueError("Agent control settings are supplied by the configured transport")
         plugins = _object(raw.get("plugins", {}), "plugins")
-        _fields(plugins, ("runtime", "compute", "devices", "adapters", "algorithm_libraries"), "plugins")
+        _fields(plugins, ("runtime", "compute", "devices", "adapters", "algorithm_libraries", "algorithms"), "plugins")
         if "runtime" in plugins and "compute" in plugins:
             raise ValueError("plugins cannot specify both 'runtime' and 'compute'")
         if "runtime" in plugins:
@@ -663,13 +664,11 @@ class RunConfig:
             if loop_algorithm is not None:
                 if not isinstance(loop_algorithm, str) or not loop_algorithm.strip():
                     raise ValueError("loop.algorithm must be a non-empty string")
-                if loop_library is None:
-                    raise ValueError("loop.algorithm requires loop.library")
             loop_algorithm_options = declared_loop.pop("algorithm_options", None)
             if loop_algorithm_options is not None:
                 loop_algorithm_options = _object(loop_algorithm_options, "loop.algorithm_options")
-                if loop_library is None:
-                    raise ValueError("loop.algorithm_options requires loop.library")
+                if loop_library is None and loop_algorithm is None:
+                    raise ValueError("loop.algorithm_options requires loop.library or loop.algorithm")
             loop_defaults = declared_loop.pop("defaults", None)
             if loop_defaults is not None:
                 loop_defaults = _object(loop_defaults, "loop.defaults")
@@ -687,6 +686,16 @@ class RunConfig:
                 loop["library"] = loop_library
                 if loop_algorithm is not None:
                     loop["algorithm"] = loop_algorithm
+                if loop_algorithm_options is not None:
+                    loop["algorithm_options"] = dict(loop_algorithm_options)
+            elif loop_algorithm is not None:
+                if "stages" in declared_loop:
+                    raise ValueError("loop.stages cannot be combined with loop.algorithm")
+                _fields(declared_loop, ("schema_version", "positions", "available", "note"), "loop")
+                if "positions" in declared_loop:
+                    validate_position_overrides(declared_loop["positions"])
+                loop = dict(declared_loop)
+                loop["algorithm"] = loop_algorithm
                 if loop_algorithm_options is not None:
                     loop["algorithm_options"] = dict(loop_algorithm_options)
             else:
@@ -744,6 +753,8 @@ class RunConfig:
                    ownership=ownership, served_driver=served_driver,
                    algorithm_library_plugins=_names(
                        plugins.get("algorithm_libraries", []), "plugins.algorithm_libraries"),
+                   algorithm_plugins=_names(
+                       plugins.get("algorithms", []), "plugins.algorithms"),
                    device_plugins=device_plugins,
                    _compute_key=compute_key,
                    _plugins_runtime_key=plugins_runtime_key,
@@ -764,6 +775,8 @@ class RunConfig:
             plugins_out["devices"] = list(self.device_plugins)
         if self.algorithm_library_plugins:
             plugins_out["algorithm_libraries"] = list(self.algorithm_library_plugins)
+        if self.algorithm_plugins:
+            plugins_out["algorithms"] = list(self.algorithm_plugins)
         raw = {"schema_version": SCHEMA, "package": str(self.package), "run_dir": str(self.run_dir),
                 compute_key: {"backend": self.backend, "options": thaw_json(self.backend_options)},
                 "agent": agent,
@@ -1014,7 +1027,7 @@ class RunConfig:
             from multivac_rsi.compute.backend import NetworkMode
             if package.task_spec.roles[Role(self.worker.get("role", "agent"))].network is not NetworkMode.OPEN:
                 raise ValueError("configured driver and TCP Gate require a connected runtime role")
-        from multivac_rsi.algorithm_library import BUILTIN_ALGORITHM_LIBRARIES
+        from multivac_rsi.algorithm_library import BUILTIN_ALGORITHMS, BUILTIN_ALGORITHM_LIBRARIES
         algo_libs = _selected_entries(
             "multivac_rsi.algorithm_libraries",
             getattr(self, "algorithm_library_plugins", ()),
@@ -1022,6 +1035,13 @@ class RunConfig:
         )
         if {entry.name for entry in algo_libs} & set(BUILTIN_ALGORITHM_LIBRARIES):
             raise ValueError("algorithm library plugins cannot shadow built-in library names")
+        standalone_algos = _selected_entries(
+            "multivac_rsi.algorithms",
+            getattr(self, "algorithm_plugins", ()),
+            self.package,
+        )
+        if {entry.name for entry in standalone_algos} & set(BUILTIN_ALGORITHMS):
+            raise ValueError("algorithm plugins cannot shadow built-in algorithm names")
         structure, bridged_ops = self._compiled_loop(package=package)
         if not structure.is_agent_driven:
             # Resolved here with the other selections: an operation whose
@@ -1186,6 +1206,7 @@ class RunConfig:
 
     def _compiled_loop(self, *, package=None):
         from multivac_rsi.algorithm_library import (
+            get_algorithm,
             get_algorithm_library,
             materialize_loop_options,
             parse_library_selection,
@@ -1205,7 +1226,8 @@ class RunConfig:
         explicit_defaults = dict(declared.pop("defaults", None) or {})
         inherit_flag = declared.pop("inherit_task_defaults", None)
         has_library = library is not None
-        inherit = inherit_flag if inherit_flag is not None else has_library
+        has_standalone_algorithm = (not has_library) and (algorithm is not None)
+        inherit = inherit_flag if inherit_flag is not None else (has_library or has_standalone_algorithm)
 
         bridged_ops = {}
         extra_schemas = None
@@ -1233,6 +1255,28 @@ class RunConfig:
                 )
             bridged_ops = dict(compiled.operations)
             extra_schemas = adapter.capabilities().operation_schemas
+        elif has_standalone_algorithm:
+            algo_adapter = get_algorithm(
+                algorithm,
+                selections=getattr(self, "algorithm_plugins", ()),
+                package_root=getattr(self, "package", None),
+            )
+            overrides = dict(declared.get("positions") or {})
+            compiled = algo_adapter.compile_loop(
+                options=algo_options,
+                position_overrides=overrides,
+            )
+            structure = compiled.structure
+            if declared.get("note"):
+                structure = LoopStructure(
+                    operations=structure.operations,
+                    available=structure.available,
+                    note=str(declared["note"]),
+                    agent_positions=structure.agent_positions,
+                    unoccupied=structure.unoccupied,
+                )
+            bridged_ops = dict(compiled.operations)
+            extra_schemas = algo_adapter.capabilities().operation_schemas
         else:
             structure = LoopStructure.from_dict(declared)
 
@@ -1252,8 +1296,8 @@ class RunConfig:
         return structure
 
     def compiled_library_operations(self) -> dict:
-        """Pre-resolved callables bound by the configured algorithm library, if any."""
-        if not self.loop or "library" not in self.loop:
+        """Pre-resolved callables bound by the configured algorithm library or standalone algorithm, if any."""
+        if not self.loop or ("library" not in self.loop and "algorithm" not in self.loop):
             return {}
         _, bridged = self._compiled_loop()
         return dict(bridged)

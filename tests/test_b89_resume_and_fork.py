@@ -2055,5 +2055,39 @@ class TestBatch90cForkAuthorityRefresh(unittest.TestCase):
             finally:
                 root.close()
 
+    def test_owner_live_runs_includes_resumed_run_with_stale_monitor_result(self):
+        import time
+        from multivac_rsi.run_facts import list_facts, owner_live_runs
+
+        with tempfile.TemporaryDirectory() as td:
+            runs_root = Path(td)
+            run_dir = runs_root / 'resumed-wcw'
+            ctrl = run_dir / 'control'
+            ctrl.mkdir(parents=True)
+            (ctrl / 'monitor_result.json').write_text(
+                json.dumps({'ok': False, 'stop': 'task_finalization_failed'}),
+                encoding='utf-8',
+            )
+            (ctrl / 'resume_history.jsonl').write_text(
+                json.dumps({'event': 'run_resumed', 'resumed_at_wall': time.time() + 10.0}) + '\n',
+                encoding='utf-8',
+            )
+            (ctrl / 'owner.json').write_text(
+                json.dumps({
+                    'schema_version': 'multivac_rsi.run_owner.v1',
+                    'host': 'remote-other-host',
+                    'machine_id': 'other-machine',
+                    'boot_id': 'other-boot',
+                    'pid': 424242,
+                    'started_at_wall': time.time() + 10.0, 'heartbeat_at_wall': time.time() + 10.0,
+                    'heartbeat_interval_s': 30.0,
+                    'heartbeat_expiry_intervals': 3,
+                }),
+                encoding='utf-8',
+            )
+            facts = list_facts(runs_root)
+            live = owner_live_runs(facts)
+            self.assertIn(run_dir.resolve(), live)
+
 if __name__ == "__main__":
     unittest.main()

@@ -22,6 +22,7 @@ from multivac_rsi.algorithm_library import (
     OperationOptionSchema,
     UpstreamLibraryBridge,
     available_algorithm_libraries,
+    get_algorithm,
     get_algorithm_library,
 )
 from multivac_rsi.loop_patch import LoopPatchError, PluginAllowlist, check_committed
@@ -58,7 +59,6 @@ def test_operation_option_schema_filter_options():
     [
         ("rsihub", ("hill_climb",)),
         ("flashrsi", ("opro",)),
-        ("gepa", ("gepa", "pareto_reflect")),
     ],
 )
 def test_builtin_reference_adapters_capabilities_and_compilation(lib_id, expected_algos):
@@ -460,7 +460,7 @@ def test_schema_defaults_preserved_on_position_overrides():
 
 
 def test_gepa_accept_child_options_overridable_via_compile_loop():
-    gepa = get_algorithm_library("gepa")
+    gepa = get_algorithm("gepa")
     base_opts = {
         "file": "run.sh",
         "metric": "score",
@@ -468,18 +468,12 @@ def test_gepa_accept_child_options_overridable_via_compile_loop():
         "instance_objective": "maximize",
     }
 
-    default_gepa = gepa.compile_loop("gepa", options=base_opts)
+    default_gepa = gepa.compile_loop(options=base_opts)
     accept_default = default_gepa.structure.at(Position.CHANGE_TO_EXPERIMENT)[0]
     assert accept_default.options["probe_child"] is True
     assert accept_default.options["refuse_dominated"] is False
 
-    default_pareto = gepa.compile_loop("pareto_reflect", options=base_opts)
-    accept_pareto = default_pareto.structure.at(Position.CHANGE_TO_EXPERIMENT)[0]
-    assert accept_pareto.options["probe_child"] is True
-    assert accept_pareto.options["refuse_dominated"] is True
-
     overridden = gepa.compile_loop(
-        "gepa",
         options={**base_opts, "probe_child": False, "refuse_dominated": True},
     )
     accept_overridden = overridden.structure.at(Position.CHANGE_TO_EXPERIMENT)[0]
