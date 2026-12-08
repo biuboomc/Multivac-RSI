@@ -2306,11 +2306,47 @@ class PolicyGateway:
         resolved=workspace.resolve()
         if any(resolved==path or path in resolved.parents for path in self._protected_host_paths):
             raise LeaseRejected('retained workspace overlaps protected Host state','authz')
+        self._confirm_terminal_runtime_releases()
         with self._lock:
             if any(live.rec.spec.role in {Role.AGENT,Role.WORKER} and not self._runtime_lease_is_over(live)
                    for live in self._live.values()):
                 raise LeaseRejected('a runtime lease is already owned by this controller','policy')
             method(resolved,role)
+
+    def _confirm_terminal_runtime_releases(self) -> None:
+        """Re-attempt teardown confirmation for already-terminal runtime leases.
+
+        A runtime lease that ended in a non-RELEASED terminal state (e.g.
+        FAILED after a lost worker) whose first ``_destroy`` timed out before
+        the scheduler confirmed the unit stopped leaves ``release_state``
+        unconfirmed even when the unit finishes stopping moments later.
+        Re-trying ``_destroy`` outside ``self._lock`` lets the backend confirm
+        teardown and drop the held record before ``restore_retained_workspace``
+        applies the fail-closed single-owner guard. Non-terminal leases are
+        never touched here.
+        """
+        with self._lock:
+            candidates = [
+                live for live in self._live.values()
+                if live.rec.spec.role in {Role.AGENT, Role.WORKER}
+                and live.rec.state.terminal
+                and live.rec.state is not LeaseState.RELEASED
+                and not self._runtime_lease_is_over(live)
+                and live.handle is not None
+            ]
+        for live in candidates:
+            with live.lock:
+                if (not live.rec.state.terminal
+                        or live.rec.state is LeaseState.RELEASED
+                        or self._runtime_lease_is_over(live)
+                        or live.handle is None):
+                    continue
+                try:
+                    self._destroy(live)
+                except BackendError:
+                    continue
+                if self._runtime_lease_is_over(live):
+                    self._drop_held(live)
 
     def _runtime_lease_is_over(self, live: _Live) -> bool:
         """Whether this runtime lease can no longer reach its unit.

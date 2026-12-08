@@ -1868,6 +1868,18 @@ class RjobRlaunchBackend:
         job_state, _replica, replica_state, node = (
             self._parse_get_placed(text) if named else (None, None, None, None))
         if not named:
+            if job.ran and job.namespace:
+                try:
+                    ev_out, _ev_err = self._run_rjob(
+                        ["events", job.job_name], timeout_s=60, namespace=job.namespace
+                    )
+                except BackendError:
+                    ev_out = ""
+                deleted = f"Deleted pod: {job.job_name}-"
+                for line in (ev_out or "").splitlines():
+                    ev_m = self._EVENT_LINE.match(line.strip())
+                    if ev_m is not None and ev_m.group("message").strip().startswith(deleted):
+                        return True, BackendState.GONE, "unlisted: events confirm pod deletion"
             return False, None, "the scheduler lists no such job"
         state = self._map_state(job_state, replica_state, node)
         held = [s for s in (job_state, replica_state) if s and s not in _RELEASED_STATES]
