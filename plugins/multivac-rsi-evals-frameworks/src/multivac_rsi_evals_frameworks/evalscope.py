@@ -93,8 +93,10 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -640,7 +642,6 @@ class EvalscopeAdapter:
                     "the endpoint key environment variable " + self.api_key_env
                     + " is not set on the Host")
         target_path = self.prepare(target, run_dir=run)
-        results_dir = run / ("evalscope_output_" + uuid.uuid4().hex[:12])
         env = os.environ.copy()
         env.update(self.env)
         if key:
@@ -651,45 +652,56 @@ class EvalscopeAdapter:
             env[KEY_VARIABLE] = "EMPTY"
             env["OPENAI_API_KEY"] = "EMPTY"
         observed_versions = self._verify_versions(run, env)
-        try:
-            proc = subprocess.run(
-                self._argv(candidate=candidate, target_path=target_path, run_dir=run,
-                           target=target, results_dir=results_dir,
-                           endpoint_override=endpoint_override,
-                           dataset_args_override=dataset_args_override),
-                cwd=str(run), env=env, capture_output=True, text=True,
-                timeout=self.timeout_s, check=False)
-        except subprocess.TimeoutExpired as exc:
-            for name, value in (("stdout.log", exc.stdout), ("stderr.log", exc.stderr)):
-                (run / name).write_bytes(
-                    value if isinstance(value, bytes) else (value or "").encode("utf-8"))
-            raise EvalscopeRuntimeError(f"evalscope timed out after {self.timeout_s}s") from exc
-        for name, text in (("stdout.log", proc.stdout), ("stderr.log", proc.stderr)):
-            body = text or ""
-            if key:
-                body = body.replace(key, "<redacted>")
-            (run / name).write_text(body, encoding="utf-8")
-        if proc.returncode != 0:
-            tail = (proc.stderr or proc.stdout)[-1000:]
-            if key:
-                tail = tail.replace(key, "<redacted>")
-            raise EvalscopeRuntimeError(f"evalscope exited {proc.returncode}: {tail}")
-        reports = self._report_files(results_dir)
-        failed = _metric_errors(results_dir)
         merged: dict[str, float] = {}
         bodies = []
         primaries: dict[str, str] = {}
-        for path in reports:
+        # Run evalscope --work-dir inside a local temporary directory (typically
+        # tmpfs /tmp in containers) because evalscope 1.14.1's dump_yaml calls
+        # os.replace(configs/.task-config-*/task_config.yaml, configs/task_config.yaml),
+        # which raises EXDEV (Errno 18) on some container overlayfs/GPFS mounts.
+        with tempfile.TemporaryDirectory(prefix="evalscope_output_") as tmp_work:
+            results_dir = Path(tmp_work) / ("evalscope_output_" + uuid.uuid4().hex[:12])
             try:
-                raw = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError) as exc:
-                raise EvalscopeRuntimeError("invalid evalscope report JSON: " + path.name) from exc
-            dataset = str(raw.get("dataset_name") or path.stem)
-            bodies.append({"report": path.name, "dataset_name": raw.get("dataset_name")})
-            found, primary_key = _report_metrics(raw, prefix=dataset, failed=failed)
-            merged.update(found)
-            if primary_key:
-                primaries[dataset] = primary_key
+                proc = subprocess.run(
+                    self._argv(candidate=candidate, target_path=target_path, run_dir=run,
+                               target=target, results_dir=results_dir,
+                               endpoint_override=endpoint_override,
+                               dataset_args_override=dataset_args_override),
+                    cwd=str(run), env=env, capture_output=True, text=True,
+                    timeout=self.timeout_s, check=False)
+            except subprocess.TimeoutExpired as exc:
+                for name, value in (("stdout.log", exc.stdout), ("stderr.log", exc.stderr)):
+                    (run / name).write_bytes(
+                        value if isinstance(value, bytes) else (value or "").encode("utf-8"))
+                raise EvalscopeRuntimeError(f"evalscope timed out after {self.timeout_s}s") from exc
+            for name, text in (("stdout.log", proc.stdout), ("stderr.log", proc.stderr)):
+                body = text or ""
+                if key:
+                    body = body.replace(key, "<redacted>")
+                (run / name).write_text(body, encoding="utf-8")
+            if proc.returncode != 0:
+                tail = (proc.stderr or proc.stdout)[-1000:]
+                if key:
+                    tail = tail.replace(key, "<redacted>")
+                raise EvalscopeRuntimeError(f"evalscope exited {proc.returncode}: {tail}")
+            reports = self._report_files(results_dir)
+            failed = _metric_errors(results_dir)
+            reports_src = results_dir / "reports"
+            if reports_src.is_dir():
+                if any(p.is_symlink() for p in reports_src.rglob("*")):
+                    raise EvalscopeRuntimeError("evalscope reports directory contains a symlink")
+                shutil.copytree(reports_src, run / results_dir.name / "reports")
+            for path in reports:
+                try:
+                    raw = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError) as exc:
+                    raise EvalscopeRuntimeError("invalid evalscope report JSON: " + path.name) from exc
+                dataset = str(raw.get("dataset_name") or path.stem)
+                bodies.append({"report": path.name, "dataset_name": raw.get("dataset_name")})
+                found, primary_key = _report_metrics(raw, prefix=dataset, failed=failed)
+                merged.update(found)
+                if primary_key:
+                    primaries[dataset] = primary_key
         if not merged:
             raise EvalscopeRuntimeError("evalscope reports contain no numeric metrics")
         results_path = run / "results.json"

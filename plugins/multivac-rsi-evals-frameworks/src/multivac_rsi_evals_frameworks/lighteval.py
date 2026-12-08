@@ -110,7 +110,11 @@ _FLAGS = ("load_tasks_multilingual", "remove_reasoning_tags")
 #: GitPython refuses to import without a git binary and lighteval imports it on
 #: the main path, so an image without git dies before it asks a question. A
 #: configuration may override this.
-_ENV_DEFAULTS = {"GIT_PYTHON_REFRESH": "quiet"}
+_ENV_DEFAULTS = {
+    "GIT_PYTHON_REFRESH": "quiet",
+    "LITELLM_LOCAL_MODEL_COST_MAP": "True",
+    "DO_NOT_TRACK": "1",
+}
 
 
 def _native_options(runtime: Mapping, *, candidate_kind: str = "") -> None:

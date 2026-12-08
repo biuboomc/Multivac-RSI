@@ -13,7 +13,9 @@ import pytest
 from multivac_rsi.task_evaluation import load_task_evaluation
 from multivac_rsi_evals_frameworks.evalscope import EvalscopeAdapter, EvalscopeRuntimeError
 from multivac_rsi_evals_frameworks.lighteval import LightevalAdapter, LightevalRuntimeError
-from multivac_rsi_evals_frameworks.opencompass import OpencompassAdapter, OpencompassRuntimeError
+from multivac_rsi_evals_frameworks.opencompass import (
+    OpencompassAdapter, OpencompassConfigurationError, OpencompassRuntimeError,
+)
 
 IMAGE = "registry.example/user/img@sha256:" + "a" * 64
 FP = "test-eval@sha256:" + "b" * 64
@@ -40,10 +42,11 @@ def _write_evalscope_stub(tmp_path: Path) -> Path:
         "a, _ = p.parse_known_args()\n"
         "wd = Path(a.work_dir)\n"
         "(wd / 'reports' / 'm').mkdir(parents=True, exist_ok=True)\n"
-        "(wd / 'observed.json').write_text(json.dumps({\n"
+        "(Path.cwd() / 'observed.json').write_text(json.dumps({\n"
         "    'model': a.model, 'api_url': a.api_url, 'datasets': a.datasets,\n"
         "    'dataset_args': json.loads(a.dataset_args) if a.dataset_args else None,\n"
         "    'env_key': os.environ.get('EVALSCOPE_API_KEY'),\n"
+        "    'work_dir': str(wd),\n"
         "}), encoding='utf-8')\n"
         "for ds in a.datasets:\n"
         "    (wd / 'reports' / 'm' / f'{ds}.json').write_text(json.dumps({\n"
@@ -137,9 +140,7 @@ def test_evalscope_compute_group_and_code_prompt_binding(tmp_path):
     assert receipt.metadata["candidate_system_prompt_sha256"] == hashlib.sha256(
         b"Think step by step and output only the final choice."
     ).hexdigest()
-    obs_files = list(run_dir.glob("evalscope_output_*/observed.json"))
-    assert len(obs_files) == 1
-    obs = json.loads(obs_files[0].read_text(encoding="utf-8"))
+    obs = json.loads((run_dir / "observed.json").read_text(encoding="utf-8"))
     assert obs["datasets"] == ["arc", "gsm8k"]
     assert obs["dataset_args"]["arc"]["subset_list"] == ["ARC-Easy"]
     assert obs["dataset_args"]["arc"]["system_prompt"] == "Think step by step and output only the final choice."
@@ -166,7 +167,7 @@ def test_evalscope_endpoint_candidate_dynamic_binding_and_url_guard(tmp_path):
     receipt = adapter.score(cand, target, run_dir=run_dir)
     assert receipt.metadata["served_model"]["model"] == "minicpm-ft-r1"
     assert receipt.metadata["served_model"]["api_url"] == "http://10.0.0.5:8000/v1"
-    obs = json.loads(next(run_dir.glob("evalscope_output_*/observed.json")).read_text(encoding="utf-8"))
+    obs = json.loads((run_dir / "observed.json").read_text(encoding="utf-8"))
     assert obs["model"] == "minicpm-ft-r1"
     assert obs["api_url"] == "http://10.0.0.5:8000/v1"
 
@@ -310,7 +311,7 @@ def test_unauthenticated_adapters_never_exfiltrate_host_env_keys(tmp_path, monke
     ep.write_text(json.dumps({"model": "Qwen/Qwen3-4B", "base_url": "http://10.0.0.5:8000/v1"}), encoding="utf-8")
     es_run = tmp_path / "run_es_keycheck"
     EvalscopeAdapter.from_target(es_target).score(ep, es_target, run_dir=es_run)
-    es_obs = json.loads(next(es_run.glob("evalscope_output_*/observed.json")).read_text(encoding="utf-8"))
+    es_obs = json.loads((es_run / "observed.json").read_text(encoding="utf-8"))
     assert es_obs["env_key"] == "EMPTY"
 
     # Lighteval
@@ -427,3 +428,94 @@ def test_code_candidate_kind_fails_closed_when_candidate_is_none(tmp_path):
     }
     with pytest.raises(OpencompassRuntimeError, match="prompt candidate is missing"):
         OpencompassAdapter.from_target(oc_target).score(None, oc_target, run_dir=tmp_path / "oc_none")
+
+
+# ---------------------------------------------------------------------------
+# Batch 92: real-cluster offline / EXDEV regressions
+# ---------------------------------------------------------------------------
+
+
+def test_evalscope_uses_local_temp_work_dir_outside_run_dir(tmp_path):
+    stub = _write_evalscope_stub(tmp_path)
+    target = {
+        "candidate_kind": "code",
+        "evaluator_runtime": {
+            "fingerprint": FP,
+            "python": sys.executable,
+            "model": "deepseek-v4.1-flash",
+            "api_url": "http://127.0.0.1:8000/v1",
+            "allow_unauthenticated_endpoint": True,
+            "datasets": ["general_qa"],
+            "env": {"PYTHONPATH": str(stub)},
+        },
+    }
+    cand = tmp_path / "prompt.txt"
+    cand.write_text("Answer concisely.", encoding="utf-8")
+    run_dir = tmp_path / "run_es_exdev"
+    receipt = EvalscopeAdapter.from_target(target).score(cand, target, run_dir=run_dir)
+    assert receipt.metrics["general_qa.acc/mean"] == 0.75
+    obs = json.loads((run_dir / "observed.json").read_text(encoding="utf-8"))
+    wd = Path(obs["work_dir"]).resolve()
+    assert not wd.is_relative_to(run_dir.resolve())
+    assert not wd.exists()  # cleaned up after scoring
+
+
+def test_opencompass_tokenizer_path_validation_and_config_emission(tmp_path):
+    stub = _write_opencompass_stub(tmp_path)
+    ds = tmp_path / "arith.jsonl"
+    ds.write_text('{"q": "1+1", "a": "2"}\n', encoding="utf-8")
+    tok_dir = tmp_path / "local_tok"
+    tok_dir.mkdir()
+    target = {
+        "candidate_kind": "code",
+        "evaluator_runtime": {
+            "fingerprint": FP,
+            "python": sys.executable,
+            "model": "deepseek-v4.1-flash",
+            "api_base": "http://127.0.0.1:8000/v1",
+            "allow_unauthenticated_endpoint": True,
+            "tokenizer_path": str(tok_dir),
+            "dataset_path": str(ds),
+            "dataset_abbr": "arith",
+            "input_columns": ["q"],
+            "output_column": "a",
+            "prompt": "{q}",
+            "think_re_pattern": ".*",
+            "env": {"PYTHONPATH": str(stub)},
+        },
+    }
+    cand = tmp_path / "prompt.txt"
+    cand.write_text("Output only the number.", encoding="utf-8")
+    run_dir = tmp_path / "run_oc_tok"
+    receipt = OpencompassAdapter.from_target(target).score(cand, target, run_dir=run_dir)
+    assert receipt.metrics["arith.m.accuracy"] == 85.0
+    spec = json.loads((run_dir / "opencompass_spec.json").read_text(encoding="utf-8"))
+    assert spec["model"]["tokenizer_path"] == str(tok_dir)
+    cfg = (run_dir / "opencompass_config.py").read_text(encoding="utf-8")
+    assert 'tokenizer_path=_model.get("tokenizer_path")' in cfg
+
+    bad_target = json.loads(json.dumps(target))
+    bad_target["evaluator_runtime"]["tokenizer_path"] = "/tmp/bad\npath"
+    with pytest.raises(OpencompassConfigurationError, match="tokenizer_path"):
+        OpencompassAdapter.from_target(bad_target)
+
+
+def test_lighteval_offline_litellm_env_defaults_and_override():
+    target = {
+        "candidate_kind": "code",
+        "suite": "gsm8k|0",
+        "evaluator_runtime": {
+            "fingerprint": FP,
+            "python": sys.executable,
+            "tasks": "gsm8k|0",
+            "model_args": {"model_name": "openai/m", "base_url": "http://127.0.0.1:8000/v1"},
+        },
+    }
+    adapter = LightevalAdapter.from_target(target)
+    assert adapter.env["LITELLM_LOCAL_MODEL_COST_MAP"] == "True"
+    assert adapter.env["DO_NOT_TRACK"] == "1"
+    assert adapter.env["GIT_PYTHON_REFRESH"] == "quiet"
+
+    over = json.loads(json.dumps(target))
+    over["evaluator_runtime"]["env"] = {"LITELLM_LOCAL_MODEL_COST_MAP": "False"}
+    assert LightevalAdapter.from_target(over).env["LITELLM_LOCAL_MODEL_COST_MAP"] == "False"

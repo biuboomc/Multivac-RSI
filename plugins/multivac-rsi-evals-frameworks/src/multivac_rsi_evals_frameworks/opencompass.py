@@ -119,7 +119,7 @@ _RUNTIME_FIELDS = frozenset({
     "model", "model_abbr", "api_base", "api_key_env", "dataset_path", "dataset_abbr",
     "input_columns", "output_column", "prompt", "think_re_pattern", "max_seq_len",
     "max_out_len", "query_per_second", "retry", "temperature", "max_num_workers",
-    "dump_eval_details", "allow_unauthenticated_endpoint"})
+    "dump_eval_details", "allow_unauthenticated_endpoint", "tokenizer_path"})
 
 _REFUSED = {
     "key": "the endpoint key is named by api_key_env and reaches the library through "
@@ -180,6 +180,7 @@ models = [
         query_per_second=_model["query_per_second"],
         retry=_model["retry"],
         temperature=_model["temperature"],
+        tokenizer_path=_model.get("tokenizer_path"),
         batch_size=1,
         run_cfg=dict(num_gpus=0, num_procs=1),
     )
@@ -363,6 +364,12 @@ def _native_options(runtime: Mapping, *, candidate_kind: str = "") -> None:
         raise OpencompassConfigurationError("temperature must be a non-negative number")
     if "dump_eval_details" in runtime and type(runtime["dump_eval_details"]) is not bool:
         raise OpencompassConfigurationError("dump_eval_details must be boolean")
+    if "tokenizer_path" in runtime and runtime["tokenizer_path"] is not None:
+        tok = runtime["tokenizer_path"]
+        if (not isinstance(tok, str) or not tok.strip()
+                or any(ord(ch) < 32 or ord(ch) == 127 for ch in tok)):
+            raise OpencompassConfigurationError(
+                "tokenizer_path must be a nonempty string without control characters")
 
 
 def _summary_file(work_dir: Path) -> Path:
@@ -525,6 +532,8 @@ class OpencompassAdapter:
                     "think_re_pattern": str(runtime["think_re_pattern"]),
                 },
             }
+            if runtime.get("tokenizer_path") is not None:
+                spec["model"]["tokenizer_path"] = runtime["tokenizer_path"].strip()
             # main.py carries its own __main__ guard, so -m on the CLI module is
             # the library's own console entry point reached through the
             # interpreter this configuration chose.
