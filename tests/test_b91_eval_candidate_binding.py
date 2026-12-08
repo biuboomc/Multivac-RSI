@@ -435,29 +435,62 @@ def test_code_candidate_kind_fails_closed_when_candidate_is_none(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_evalscope_uses_local_temp_work_dir_outside_run_dir(tmp_path):
-    stub = _write_evalscope_stub(tmp_path)
-    target = {
-        "candidate_kind": "code",
-        "evaluator_runtime": {
-            "fingerprint": FP,
-            "python": sys.executable,
-            "model": "deepseek-v4.1-flash",
-            "api_url": "http://127.0.0.1:8000/v1",
-            "allow_unauthenticated_endpoint": True,
-            "datasets": ["general_qa"],
-            "env": {"PYTHONPATH": str(stub)},
-        },
-    }
-    cand = tmp_path / "prompt.txt"
-    cand.write_text("Answer concisely.", encoding="utf-8")
-    run_dir = tmp_path / "run_es_exdev"
-    receipt = EvalscopeAdapter.from_target(target).score(cand, target, run_dir=run_dir)
-    assert receipt.metrics["general_qa.acc/mean"] == 0.75
-    obs = json.loads((run_dir / "observed.json").read_text(encoding="utf-8"))
-    wd = Path(obs["work_dir"]).resolve()
-    assert not wd.is_relative_to(run_dir.resolve())
-    assert not wd.exists()  # cleaned up after scoring
+def test_evalscope_landlock_exdev_replace_shim_recovers_cross_dir_replace(tmp_path):
+    import errno
+    import os
+    import subprocess
+    from multivac_rsi_evals_frameworks.evalscope import _LANDLOCK_REPLACE_SHIM
+
+    compat = tmp_path / "compat"
+    compat.mkdir()
+    (compat / "sitecustomize.py").write_text(_LANDLOCK_REPLACE_SHIM, encoding="utf-8")
+    work = tmp_path / "configs"
+    sub = work / ".task-config-abc"
+    sub.mkdir(parents=True)
+    src = sub / "task_config.yaml"
+    dst = work / "task_config.yaml"
+    src.write_text("datasets: [general_qa]\n", encoding="utf-8")
+
+    # Simulate Landlock ABI 1: refuse cross-directory os.replace with EXDEV, allow same-dir replace
+    probe = (
+        "import errno, os, pathlib, sitecustomize\n"
+        "real = sitecustomize._orig_replace\n"
+        "def fake_landlock(s, d, *a, **kw):\n"
+        "    if pathlib.Path(s).parent.resolve() != pathlib.Path(d).parent.resolve():\n"
+        "        raise OSError(errno.EXDEV, 'Invalid cross-device link', str(s), None, str(d))\n"
+        "    return real(s, d, *a, **kw)\n"
+        "sitecustomize._orig_replace = fake_landlock\n"
+        f"os.replace({str(src)!r}, {str(dst)!r})\n"
+        "print('OK')\n"
+    )
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(compat)
+    proc = subprocess.run([sys.executable, "-c", probe], env=env, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr
+    assert "OK" in proc.stdout
+    assert dst.read_text(encoding="utf-8") == "datasets: [general_qa]\n"
+    assert not src.exists()
+
+    # Directories and symlinks must still fail closed with EXDEV
+    sym = sub / "link.yaml"
+    sym.symlink_to(dst)
+    probe_sym = (
+        "import errno, os, pathlib, sitecustomize\n"
+        "real = sitecustomize._orig_replace\n"
+        "def fake_landlock(s, d, *a, **kw):\n"
+        "    if pathlib.Path(s).parent.resolve() != pathlib.Path(d).parent.resolve():\n"
+        "        raise OSError(errno.EXDEV, 'Invalid cross-device link', str(s), None, str(d))\n"
+        "    return real(s, d, *a, **kw)\n"
+        "sitecustomize._orig_replace = fake_landlock\n"
+        "try:\n"
+        f"    os.replace({str(sym)!r}, {str(work / 'out_link.yaml')!r})\n"
+        "except OSError as e:\n"
+        "    assert e.errno == errno.EXDEV\n"
+        "    print('EXDEV_PRESERVED')\n"
+    )
+    proc2 = subprocess.run([sys.executable, "-c", probe_sym], env=env, capture_output=True, text=True, check=False)
+    assert proc2.returncode == 0, proc2.stderr
+    assert "EXDEV_PRESERVED" in proc2.stdout
 
 
 def test_opencompass_tokenizer_path_validation_and_config_emission(tmp_path):

@@ -93,7 +93,6 @@ import json
 import math
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -121,6 +120,50 @@ DISTRIBUTION = "evalscope"
 
 #: The environment variable evalscope's openai-compatible model reads.
 KEY_VARIABLE = "EVALSCOPE_API_KEY"
+
+#: Child-process sitecustomize shim for Landlock ABI 1 workers.
+#: Landlock ABI 1 has no ACCESS_FS_REFER, so every cross-directory os.replace()
+#: fails with EXDEV even inside one writable root. evalscope 1.14.1's
+#: TaskConfig.dump_yaml() writes configs/.task-config-*/task_config.yaml and
+#: calls os.replace() into configs/task_config.yaml, which dies immediately
+#: with Errno 18 under Landlock. On EXDEV for a regular file (without dir_fd
+#: args), this shim writes a sibling temp file in the destination directory and
+#: performs a Landlock-permitted same-directory atomic os.replace(), then
+#: unlinks the source file.
+_LANDLOCK_REPLACE_SHIM = """import errno
+import os
+import shutil
+import uuid
+
+_orig_replace = os.replace
+
+
+def _landlock_safe_replace(src, dst, *args, **kwargs):
+    try:
+        return _orig_replace(src, dst, *args, **kwargs)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV or args or kwargs:
+            raise
+        src_str = os.fspath(src)
+        dst_str = os.fspath(dst)
+        if os.path.islink(src_str) or not os.path.isfile(src_str):
+            raise
+        dst_dir = os.path.dirname(os.path.abspath(dst_str))
+        tmp_same = os.path.join(dst_dir, f".rsi-replace-{os.getpid()}-{uuid.uuid4().hex[:8]}.tmp")
+        try:
+            shutil.copyfile(src_str, tmp_same)
+            _orig_replace(tmp_same, dst_str)
+            os.unlink(src_str)
+        except BaseException:
+            try:
+                os.unlink(tmp_same)
+            except OSError:
+                pass
+            raise
+
+
+os.replace = _landlock_safe_replace
+"""
 
 #: ``evalscope.constants.EvalType.OPENAI_API``. Not ``server``, which this
 #: library's lock record names and 1.14.1 does not define.
@@ -652,56 +695,54 @@ class EvalscopeAdapter:
             env[KEY_VARIABLE] = "EMPTY"
             env["OPENAI_API_KEY"] = "EMPTY"
         observed_versions = self._verify_versions(run, env)
-        merged: dict[str, float] = {}
-        bodies = []
-        primaries: dict[str, str] = {}
-        # Run evalscope --work-dir inside a local temporary directory (typically
-        # tmpfs /tmp in containers) because evalscope 1.14.1's dump_yaml calls
-        # os.replace(configs/.task-config-*/task_config.yaml, configs/task_config.yaml),
-        # which raises EXDEV (Errno 18) on some container overlayfs/GPFS mounts.
-        with tempfile.TemporaryDirectory(prefix="evalscope_output_") as tmp_work:
-            results_dir = Path(tmp_work) / ("evalscope_output_" + uuid.uuid4().hex[:12])
+        results_dir = run / ("evalscope_output_" + uuid.uuid4().hex[:12])
+        with tempfile.TemporaryDirectory(prefix="evalscope_compat_") as compat_tmp:
+            compat_dir = Path(compat_tmp)
+            (compat_dir / "sitecustomize.py").write_text(_LANDLOCK_REPLACE_SHIM, encoding="utf-8")
+            child_env = dict(env)
+            existing_pp = child_env.get("PYTHONPATH", "")
+            child_env["PYTHONPATH"] = (
+                f"{compat_dir}{os.pathsep}{existing_pp}" if existing_pp else str(compat_dir)
+            )
             try:
                 proc = subprocess.run(
                     self._argv(candidate=candidate, target_path=target_path, run_dir=run,
                                target=target, results_dir=results_dir,
                                endpoint_override=endpoint_override,
                                dataset_args_override=dataset_args_override),
-                    cwd=str(run), env=env, capture_output=True, text=True,
+                    cwd=str(run), env=child_env, capture_output=True, text=True,
                     timeout=self.timeout_s, check=False)
             except subprocess.TimeoutExpired as exc:
                 for name, value in (("stdout.log", exc.stdout), ("stderr.log", exc.stderr)):
                     (run / name).write_bytes(
                         value if isinstance(value, bytes) else (value or "").encode("utf-8"))
                 raise EvalscopeRuntimeError(f"evalscope timed out after {self.timeout_s}s") from exc
-            for name, text in (("stdout.log", proc.stdout), ("stderr.log", proc.stderr)):
-                body = text or ""
-                if key:
-                    body = body.replace(key, "<redacted>")
-                (run / name).write_text(body, encoding="utf-8")
-            if proc.returncode != 0:
-                tail = (proc.stderr or proc.stdout)[-1000:]
-                if key:
-                    tail = tail.replace(key, "<redacted>")
-                raise EvalscopeRuntimeError(f"evalscope exited {proc.returncode}: {tail}")
-            reports = self._report_files(results_dir)
-            failed = _metric_errors(results_dir)
-            reports_src = results_dir / "reports"
-            if reports_src.is_dir():
-                if any(p.is_symlink() for p in reports_src.rglob("*")):
-                    raise EvalscopeRuntimeError("evalscope reports directory contains a symlink")
-                shutil.copytree(reports_src, run / results_dir.name / "reports")
-            for path in reports:
-                try:
-                    raw = json.loads(path.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError) as exc:
-                    raise EvalscopeRuntimeError("invalid evalscope report JSON: " + path.name) from exc
-                dataset = str(raw.get("dataset_name") or path.stem)
-                bodies.append({"report": path.name, "dataset_name": raw.get("dataset_name")})
-                found, primary_key = _report_metrics(raw, prefix=dataset, failed=failed)
-                merged.update(found)
-                if primary_key:
-                    primaries[dataset] = primary_key
+        for name, text in (("stdout.log", proc.stdout), ("stderr.log", proc.stderr)):
+            body = text or ""
+            if key:
+                body = body.replace(key, "<redacted>")
+            (run / name).write_text(body, encoding="utf-8")
+        if proc.returncode != 0:
+            tail = (proc.stderr or proc.stdout)[-1000:]
+            if key:
+                tail = tail.replace(key, "<redacted>")
+            raise EvalscopeRuntimeError(f"evalscope exited {proc.returncode}: {tail}")
+        reports = self._report_files(results_dir)
+        failed = _metric_errors(results_dir)
+        merged: dict[str, float] = {}
+        bodies = []
+        primaries: dict[str, str] = {}
+        for path in reports:
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise EvalscopeRuntimeError("invalid evalscope report JSON: " + path.name) from exc
+            dataset = str(raw.get("dataset_name") or path.stem)
+            bodies.append({"report": path.name, "dataset_name": raw.get("dataset_name")})
+            found, primary_key = _report_metrics(raw, prefix=dataset, failed=failed)
+            merged.update(found)
+            if primary_key:
+                primaries[dataset] = primary_key
         if not merged:
             raise EvalscopeRuntimeError("evalscope reports contain no numeric metrics")
         results_path = run / "results.json"
