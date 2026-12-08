@@ -63,6 +63,7 @@ bridge is for a lease with the egress proxy, not an air-gapped one.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -78,6 +79,11 @@ from multivac_rsi.adapters import EvaluationReceipt
 from multivac_rsi.config_snapshot import freeze_json, thaw_json
 from multivac_rsi_evals_frameworks.lmms_eval import render_pair_option
 from multivac_rsi.monitor import payload_digest
+from multivac_rsi_evals_frameworks._candidate_binding import (
+    read_endpoint_candidate,
+    read_prompt_candidate,
+    validate_endpoint_url,
+)
 
 
 class LightevalRuntimeError(RuntimeError):
@@ -107,7 +113,7 @@ _FLAGS = ("load_tasks_multilingual", "remove_reasoning_tags")
 _ENV_DEFAULTS = {"GIT_PYTHON_REFRESH": "quiet"}
 
 
-def _native_options(runtime: Mapping) -> None:
+def _native_options(runtime: Mapping, *, candidate_kind: str = "") -> None:
     # Before the unknown-field check: this is the option whose failure mode is
     # least obvious, so it is told why rather than lumped in with a typo.
     if runtime.get("save_details"):
@@ -147,15 +153,22 @@ def _native_options(runtime: Mapping) -> None:
         if value is not None and (type(value) is not int or value <= 0):
             raise LightevalRuntimeError(name + " must be a positive integer")
     model_args = runtime.get("model_args")
-    if not isinstance(model_args, Mapping) or not model_args:
+    is_endpoint_cand = candidate_kind == "endpoint"
+    if model_args is None and is_endpoint_cand:
+        model_args = {}
+    if not isinstance(model_args, Mapping) or (not model_args and not is_endpoint_cand):
         raise LightevalRuntimeError(
             "model_args must be an object naming at least " + " and ".join(_REQUIRED_MODEL_ARGS))
-    missing = [name for name in _REQUIRED_MODEL_ARGS if not str(model_args.get(name, "")).strip()]
-    if missing:
-        raise LightevalRuntimeError("model_args must name " + ", ".join(missing)
-                                    + ": the receipt has to be able to say which served model "
-                                      "answered")
-    render_pair_option(model_args, "model_args", error=LightevalRuntimeError)
+    if not is_endpoint_cand:
+        missing = [name for name in _REQUIRED_MODEL_ARGS if not str(model_args.get(name, "")).strip()]
+        if missing:
+            raise LightevalRuntimeError("model_args must name " + ", ".join(missing)
+                                        + ": the receipt has to be able to say which served model "
+                                          "answered")
+    if model_args:
+        if model_args.get("base_url") is not None:
+            validate_endpoint_url(model_args["base_url"], error=LightevalRuntimeError)
+        render_pair_option(model_args, "model_args", error=LightevalRuntimeError)
     tags = runtime.get("reasoning_tags")
     if tags is not None and not isinstance(tags, str):
         raise LightevalRuntimeError("reasoning_tags must be the library's own string form")
@@ -212,6 +225,7 @@ class LightevalAdapter:
     expected_versions: Mapping[str, str] = field(default_factory=dict)
     served_model: Mapping[str, object] = field(default_factory=dict)
     api_key_env: str | None = None
+    candidate_kind: str = ""
     _last_receipt: EvaluationReceipt | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -247,8 +261,9 @@ class LightevalAdapter:
                 not isinstance(key, str) or not key or not isinstance(value, str)
                 for key, value in environment.items()):
             raise LightevalRuntimeError("env must map nonempty names to strings")
+        candidate_kind = str(target.get("candidate_kind") or "")
         if native_cli:
-            _native_options(runtime)
+            _native_options(runtime, candidate_kind=candidate_kind)
             if not str(runtime.get("tasks") or "").strip():
                 raise LightevalRuntimeError("tasks is required")
             command = [str(runtime.get("python") or sys.executable), "-m", "lighteval",
@@ -294,6 +309,7 @@ class LightevalAdapter:
             expected_versions=pins,
             served_model=dict(runtime.get("model_args") or {}) if native_cli else {},
             api_key_env=(str(runtime["api_key_env"]) if runtime.get("api_key_env") else None),
+            candidate_kind=candidate_kind,
         )
 
     # -------------------------------------------------------------- internals
@@ -330,7 +346,15 @@ class LightevalAdapter:
         return path
 
     def _argv(self, *, candidate: object, target_path: Path, results_path: Path,
-              run_dir: Path, target: Mapping[str, object], results_dir: Path) -> list[str]:
+              run_dir: Path, target: Mapping[str, object], results_dir: Path,
+              model_args_override: str | None = None) -> list[str]:
+        rendered_model_args = (
+            model_args_override
+            if model_args_override is not None
+            else (render_pair_option(thaw_json(self.served_model), "model_args",
+                                     error=LightevalRuntimeError)
+                  if self.served_model else "")
+        )
         replacements = {
             "{candidate}": str(candidate),
             "{target}": str(target_path),
@@ -339,8 +363,7 @@ class LightevalAdapter:
             "{run_dir}": str(run_dir),
             "{suite}": str(target.get("suite") or ""),
             "{split}": str(target.get("split") or ""),
-            "{model_args}": render_pair_option(thaw_json(self.served_model), "model_args",
-                                             error=LightevalRuntimeError),
+            "{model_args}": rendered_model_args,
         }
         official = self.native_cli and self.command[1:5] == ("-m", "lighteval",
                                                              "endpoint", "litellm")
@@ -389,18 +412,52 @@ class LightevalAdapter:
             raise LightevalRuntimeError(
                 "the endpoint key environment variable " + self.api_key_env
                 + " is not set on the Host")
+        effective_model_args = dict(thaw_json(self.served_model)) if self.native_cli else {}
+        model_args_override: str | None = None
+        prompt_sha256: str | None = None
+        if self.native_cli:
+            if self.candidate_kind == "endpoint":
+                if candidate is not None:
+                    cand_model, cand_url = read_endpoint_candidate(candidate, error=LightevalRuntimeError)
+                    effective_model_args["model_name"] = cand_model
+                    effective_model_args["base_url"] = cand_url
+                    model_args_override = render_pair_option(
+                        effective_model_args, "model_args", error=LightevalRuntimeError
+                    )
+                elif not effective_model_args.get("model_name") or not effective_model_args.get("base_url"):
+                    raise LightevalRuntimeError(
+                        "lighteval endpoint evaluation requires a candidate JSON with model and base_url "
+                        "when runtime omits model_args.model_name/base_url")
+            elif self.candidate_kind == "code":
+                prompt_text = read_prompt_candidate(candidate, error=LightevalRuntimeError)
+                prompt_sha256 = hashlib.sha256(prompt_text.encode("utf-8")).hexdigest()
+                # Valid JSON is valid YAML 1.2 (parsed by yaml.safe_load in LiteLLMModelConfig.from_path)
+                # with zero YAML injection surface.
+                model_yaml = run / "lighteval_model.yaml"
+                run.mkdir(parents=True, exist_ok=True)
+                model_yaml.write_text(
+                    json.dumps(
+                        {"model_parameters": {**effective_model_args, "system_prompt": prompt_text}},
+                        ensure_ascii=False, indent=2,
+                    ) + "\n",
+                    encoding="utf-8",
+                )
+                model_args_override = str(model_yaml)
         target_path = self.prepare(target, run_dir=run)
         results_path = run / "results.json"
         results_path.unlink(missing_ok=True)
         results_dir = run / ("lighteval_output_" + uuid.uuid4().hex[:12])
         env = os.environ.copy()
         env.update(self.env)
+        if self.native_cli and not self.api_key_env:
+            env["OPENAI_API_KEY"] = "EMPTY"
         observed_versions = self._verify_versions(run, env)
         try:
             proc = subprocess.run(
                 self._argv(candidate=candidate, target_path=target_path,
                            results_path=results_path, run_dir=run, target=target,
-                           results_dir=results_dir),
+                           results_dir=results_dir,
+                           model_args_override=model_args_override),
                 cwd=str(run), env=env, capture_output=True, text=True,
                 timeout=self.timeout_s, check=False)
         except subprocess.TimeoutExpired as exc:
@@ -431,7 +488,7 @@ class LightevalAdapter:
         metadata: dict[str, object] = {
             "library": "lighteval", "returncode": proc.returncode,
             "task_versions": raw.get("versions", {}),
-            "served_model": thaw_json(self.served_model),
+            "served_model": (effective_model_args if self.native_cli else thaw_json(self.served_model)),
             "tasks_executed": sorted(str(task) for task in results),
         }
         if isinstance(config_general, Mapping):
@@ -440,6 +497,8 @@ class LightevalAdapter:
                     metadata[key] = config_general[key]
         if observed_versions:
             metadata["dependency_versions"] = observed_versions
+        if prompt_sha256 is not None:
+            metadata["candidate_system_prompt_sha256"] = prompt_sha256
         receipt_path = run / "receipt.json"
         receipt_path.write_text(json.dumps({
             "schema": "multivac_rsi.evaluator_receipt.v1",

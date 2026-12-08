@@ -64,6 +64,11 @@ class EvalscopeTaskGroup(FrameworkTaskGroup):
         include_python=True,
     )
 
+    def _prepare_native(self, *, candidate_kind: str, execution: str, native: dict[str, object],
+                        lease: dict[str, object]) -> None:
+        if execution == "compute" and not native.get("api_key_env"):
+            native.setdefault("allow_unauthenticated_endpoint", True)
+
 
 class LightevalTaskGroup(FrameworkTaskGroup):
     """Lighteval task group (host-side API/endpoint evaluation)."""
@@ -106,6 +111,11 @@ class OpencompassTaskGroup(FrameworkTaskGroup):
         include_image=False,
         include_python=True,
     )
+
+    def _prepare_native(self, *, candidate_kind: str, execution: str, native: dict[str, object],
+                        lease: dict[str, object]) -> None:
+        if execution == "compute" and not native.get("api_key_env"):
+            native.setdefault("allow_unauthenticated_endpoint", True)
 
 
 class InspectAiTaskGroup(FrameworkTaskGroup):

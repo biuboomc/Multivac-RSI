@@ -88,6 +88,7 @@ evaluation.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -102,6 +103,11 @@ from typing import Mapping
 from multivac_rsi.adapters import EvaluationReceipt
 from multivac_rsi.config_snapshot import freeze_json, thaw_json
 from multivac_rsi.monitor import payload_digest
+from multivac_rsi_evals_frameworks._candidate_binding import (
+    read_endpoint_candidate,
+    read_prompt_candidate,
+    validate_endpoint_url,
+)
 
 
 class EvalscopeRuntimeError(RuntimeError):
@@ -126,7 +132,7 @@ _RUNTIME_FIELDS = frozenset({
     "fingerprint", "image", "python", "model", "model_id", "api_url", "api_key_env",
     "datasets", "dataset_args", "dataset_dir", "generation_config", "eval_batch_size",
     "limit", "repeats", "seed", "timeout_s", "env", "version", "dependencies", "command",
-    "collect_perf", "ignore_errors", "analysis_report"})
+    "collect_perf", "ignore_errors", "analysis_report", "allow_unauthenticated_endpoint"})
 
 #: Options this bridge does not offer, and why.
 _REFUSED = {
@@ -162,7 +168,7 @@ def _pairs_option(value, label: str) -> str:
     return render_pair_option(value, label, error=EvalscopeRuntimeError)
 
 
-def _native_options(runtime: Mapping) -> None:
+def _native_options(runtime: Mapping, *, candidate_kind: str = "") -> None:
     for name, why in _REFUSED.items():
         if name in runtime:
             raise EvalscopeRuntimeError(name + " is not offered: " + why)
@@ -175,11 +181,24 @@ def _native_options(runtime: Mapping) -> None:
     if unknown:
         raise EvalscopeRuntimeError("unknown native evalscope runtime fields: "
                                     + ", ".join(sorted(unknown)))
-    for name in ("model", "api_url", "api_key_env"):
+    allow_unauth = runtime.get("allow_unauthenticated_endpoint", False)
+    if type(allow_unauth) is not bool:
+        raise EvalscopeRuntimeError("allow_unauthenticated_endpoint must be boolean")
+    is_endpoint_cand = candidate_kind == "endpoint"
+    required_fields = () if is_endpoint_cand else (
+        ("model", "api_url") if allow_unauth else ("model", "api_url", "api_key_env")
+    )
+    for name in required_fields:
         if not isinstance(runtime.get(name), str) or not runtime[name].strip():
             raise EvalscopeRuntimeError(
                 name + " is required: an endpoint evaluation has to say which served model "
                 "answered and where")
+    for name in ("model", "api_url", "api_key_env"):
+        if name in runtime and runtime[name] is not None:
+            if not isinstance(runtime[name], str) or not runtime[name].strip():
+                raise EvalscopeRuntimeError(name + " must be a nonempty string")
+    if isinstance(runtime.get("api_url"), str) and runtime["api_url"].strip():
+        validate_endpoint_url(runtime["api_url"].strip(), error=EvalscopeRuntimeError)
     for name in ("model_id", "dataset_dir", "python"):
         if name in runtime and (not isinstance(runtime[name], str) or not runtime[name].strip()):
             raise EvalscopeRuntimeError(name + " must be a nonempty string")
@@ -377,6 +396,9 @@ class EvalscopeAdapter:
     served_model: Mapping[str, object] = field(default_factory=dict)
     api_key_env: str | None = None
     benchmarks: tuple[str, ...] = ()
+    candidate_kind: str = ""
+    allow_unauthenticated_endpoint: bool = False
+    dataset_args: Mapping[str, object] | None = None
     _last_receipt: EvaluationReceipt | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -392,6 +414,8 @@ class EvalscopeAdapter:
                 for name, version in self.expected_versions.items()):
             raise ValueError("evalscope dependency versions must be explicit package/version strings")
         object.__setattr__(self, "served_model", freeze_json(self.served_model))
+        if self.dataset_args is not None:
+            object.__setattr__(self, "dataset_args", freeze_json(self.dataset_args))
 
     @classmethod
     def from_target(cls, target: Mapping[str, object]) -> "EvalscopeAdapter":
@@ -412,19 +436,24 @@ class EvalscopeAdapter:
             raise EvalscopeRuntimeError(
                 KEY_VARIABLE + " is set by this bridge from api_key_env, not by configuration: "
                 "a key written into env would be a key in the target on disk")
+        candidate_kind = str(target.get("candidate_kind") or "")
         benchmarks: tuple[str, ...] = ()
+        raw_dataset_args = None
         if native_cli:
-            _native_options(runtime)
+            _native_options(runtime, candidate_kind=candidate_kind)
             benchmarks = tuple(str(item) for item in runtime["datasets"])
+            raw_dataset_args = runtime.get("dataset_args")
             # NOT "-m evalscope": the distribution ships no evalscope/__main__.py
             # and python refuses a package without one. Its console script is
             # evalscope.cli.cli:run_cmd, and that module carries its own
             # __main__ guard, so -m on the module is the library's own entry
             # point reached through the interpreter this configuration chose.
+            static_model = str(runtime["model"]).strip() if runtime.get("model") else "{model}"
+            static_api_url = str(runtime["api_url"]).strip() if runtime.get("api_url") else "{api_url}"
             command = [str(runtime.get("python") or sys.executable),
                        "-m", "evalscope.cli.cli", "eval",
-                       "--model", str(runtime["model"]),
-                       "--api-url", str(runtime["api_url"]),
+                       "--model", static_model,
+                       "--api-url", static_api_url,
                        # Empty on purpose: a truthy api_key beats the
                        # EVALSCOPE_API_KEY environment path inside the library.
                        "--api-key", "",
@@ -478,10 +507,13 @@ class EvalscopeAdapter:
             env={str(k): str(v) for k, v in environment.items()},
             native_cli=native_cli,
             expected_versions=pins,
-            served_model=({"model": runtime["model"], "api_url": runtime["api_url"],
+            served_model=({"model": runtime.get("model"), "api_url": runtime.get("api_url"),
                            "model_id": runtime.get("model_id")} if native_cli else {}),
             api_key_env=(str(runtime["api_key_env"]) if runtime.get("api_key_env") else None),
             benchmarks=benchmarks,
+            candidate_kind=candidate_kind,
+            allow_unauthenticated_endpoint=bool(runtime.get("allow_unauthenticated_endpoint", False)),
+            dataset_args=raw_dataset_args,
         )
 
     # -------------------------------------------------------------- internals
@@ -518,7 +550,9 @@ class EvalscopeAdapter:
         return path
 
     def _argv(self, *, candidate: object, target_path: Path, run_dir: Path,
-              target: Mapping[str, object], results_dir: Path) -> list[str]:
+              target: Mapping[str, object], results_dir: Path,
+              endpoint_override: tuple[str, str] | None = None,
+              dataset_args_override: Mapping[str, object] | None = None) -> list[str]:
         replacements = {
             "{candidate}": str(candidate), "{target}": str(target_path),
             "{results_dir}": str(results_dir), "{run_dir}": str(run_dir),
@@ -526,16 +560,26 @@ class EvalscopeAdapter:
             "{split}": str(target.get("split") or ""),
         }
         argv: list[str] = []
+        replaced_dataset_args = False
         for index, token in enumerate(self.command):
             if self.native_cli:
-                # Only the generated work-dir value is a template; benchmark
-                # names, URLs and JSON documents stay literal.
-                argv.append(replacements["{results_dir}"]
-                            if token == "{results_dir}"
-                            and self.command[index - 1] == "--work-dir" else token)
+                prev = self.command[index - 1] if index > 0 else ""
+                if token == "{results_dir}" and prev == "--work-dir":
+                    argv.append(replacements["{results_dir}"])
+                elif endpoint_override is not None and prev == "--model":
+                    argv.append(endpoint_override[0])
+                elif endpoint_override is not None and prev == "--api-url":
+                    argv.append(endpoint_override[1])
+                elif dataset_args_override is not None and prev == "--dataset-args":
+                    argv.append(_json_option(dataset_args_override, "dataset_args"))
+                    replaced_dataset_args = True
+                else:
+                    argv.append(token)
                 continue
             argv.append(re.sub(r"\{(?:candidate|target|results_dir|run_dir|suite|split)\}",
                                lambda match: replacements[match.group()], token))
+        if self.native_cli and dataset_args_override is not None and not replaced_dataset_args:
+            argv.extend(["--dataset-args", _json_option(dataset_args_override, "dataset_args")])
         return argv
 
     def _report_files(self, results_dir: Path) -> list[Path]:
@@ -560,6 +604,34 @@ class EvalscopeAdapter:
                 and context.get("candidate_sha256") is not None
                 and context["candidate_sha256"] != candidate_digest):
             raise EvalscopeRuntimeError("evalscope candidate differs from frozen submission")
+        effective_served = dict(thaw_json(self.served_model)) if self.native_cli else {}
+        endpoint_override: tuple[str, str] | None = None
+        dataset_args_override: dict[str, object] | None = None
+        prompt_sha256: str | None = None
+        if self.native_cli:
+            if self.candidate_kind == "endpoint":
+                if candidate is not None:
+                    endpoint_override = read_endpoint_candidate(candidate, error=EvalscopeRuntimeError)
+                    effective_served["model"] = endpoint_override[0]
+                    effective_served["api_url"] = endpoint_override[1]
+                elif not effective_served.get("model") or not effective_served.get("api_url"):
+                    raise EvalscopeRuntimeError(
+                        "evalscope endpoint evaluation requires a candidate JSON with model and base_url "
+                        "when runtime omits static model/api_url")
+            elif self.candidate_kind == "code":
+                prompt_text = read_prompt_candidate(candidate, error=EvalscopeRuntimeError)
+                prompt_sha256 = hashlib.sha256(prompt_text.encode("utf-8")).hexdigest()
+                merged_ds_args = dict(thaw_json(self.dataset_args)) if self.dataset_args is not None else {}
+                for ds_name in self.benchmarks:
+                    existing = merged_ds_args.get(ds_name)
+                    if existing is None:
+                        merged_ds_args[ds_name] = {"system_prompt": prompt_text}
+                    elif isinstance(existing, Mapping):
+                        merged_ds_args[ds_name] = {**existing, "system_prompt": prompt_text}
+                    else:
+                        raise EvalscopeRuntimeError(
+                            f"evalscope dataset_args.{ds_name} must be an object to bind system_prompt")
+                dataset_args_override = merged_ds_args
         key = ""
         if self.api_key_env:
             key = os.environ.get(self.api_key_env, "").strip()
@@ -575,11 +647,16 @@ class EvalscopeAdapter:
             # The one place the key is handled, and it is a child environment
             # rather than an argv element or anything written to disk.
             env[KEY_VARIABLE] = key
+        elif self.native_cli and (self.allow_unauthenticated_endpoint or self.candidate_kind == "endpoint"):
+            env[KEY_VARIABLE] = "EMPTY"
+            env["OPENAI_API_KEY"] = "EMPTY"
         observed_versions = self._verify_versions(run, env)
         try:
             proc = subprocess.run(
                 self._argv(candidate=candidate, target_path=target_path, run_dir=run,
-                           target=target, results_dir=results_dir),
+                           target=target, results_dir=results_dir,
+                           endpoint_override=endpoint_override,
+                           dataset_args_override=dataset_args_override),
                 cwd=str(run), env=env, capture_output=True, text=True,
                 timeout=self.timeout_s, check=False)
         except subprocess.TimeoutExpired as exc:
@@ -623,7 +700,7 @@ class EvalscopeAdapter:
             raise EvalscopeRuntimeError("evalscope dependency versions changed during scoring")
         metadata: dict[str, object] = {
             "library": "evalscope", "returncode": proc.returncode,
-            "served_model": thaw_json(self.served_model),
+            "served_model": effective_served if self.native_cli else thaw_json(self.served_model),
             "benchmarks_requested": list(self.benchmarks),
             "reports": bodies,
         }
@@ -635,6 +712,8 @@ class EvalscopeAdapter:
                                          for name, body in sorted(failed.items())}
         if observed_versions:
             metadata["dependency_versions"] = observed_versions
+        if prompt_sha256 is not None:
+            metadata["candidate_system_prompt_sha256"] = prompt_sha256
         receipt_path = run / "receipt.json"
         receipt_path.write_text(json.dumps({
             "schema": "multivac_rsi.evaluator_receipt.v1",

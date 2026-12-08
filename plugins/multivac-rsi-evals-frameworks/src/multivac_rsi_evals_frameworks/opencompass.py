@@ -95,6 +95,11 @@ from typing import Mapping
 from multivac_rsi.config_snapshot import freeze_json, thaw_json
 from multivac_rsi.evaluation_runtime import EvaluationReceipt
 from multivac_rsi.monitor import payload_digest
+from multivac_rsi_evals_frameworks._candidate_binding import (
+    read_endpoint_candidate,
+    read_prompt_candidate,
+    validate_endpoint_url,
+)
 
 #: The distribution name pip knows.
 DISTRIBUTION = "opencompass"
@@ -114,7 +119,7 @@ _RUNTIME_FIELDS = frozenset({
     "model", "model_abbr", "api_base", "api_key_env", "dataset_path", "dataset_abbr",
     "input_columns", "output_column", "prompt", "think_re_pattern", "max_seq_len",
     "max_out_len", "query_per_second", "retry", "temperature", "max_num_workers",
-    "dump_eval_details"})
+    "dump_eval_details", "allow_unauthenticated_endpoint"})
 
 _REFUSED = {
     "key": "the endpoint key is named by api_key_env and reaches the library through "
@@ -192,7 +197,13 @@ datasets = [
         infer_cfg=dict(
             prompt_template=dict(
                 type=PromptTemplate,
-                template=dict(round=[dict(role="HUMAN", prompt=_dataset["prompt"])]),
+                template=dict(
+                    round=(
+                        ([dict(role="SYSTEM", prompt=_dataset["system_prompt"])]
+                         if "system_prompt" in _dataset else [])
+                        + [dict(role="HUMAN", prompt=_dataset["prompt"])]
+                    )
+                ),
             ),
             retriever=dict(type=ZeroRetriever),
             inferencer=dict(type=GenInferencer, max_out_len=_model["max_out_len"]),
@@ -296,7 +307,7 @@ class OpencompassConfigurationError(ValueError):
     """The configuration cannot be executed as written."""
 
 
-def _native_options(runtime: Mapping) -> None:
+def _native_options(runtime: Mapping, *, candidate_kind: str = "") -> None:
     for name, why in _REFUSED.items():
         if name in runtime:
             raise OpencompassConfigurationError(name + " is not offered: " + why)
@@ -304,10 +315,22 @@ def _native_options(runtime: Mapping) -> None:
     if unknown:
         raise OpencompassConfigurationError(
             "unknown native opencompass runtime fields: " + ", ".join(sorted(unknown)))
-    for name in ("model", "api_base", "api_key_env", "dataset_path", "output_column",
-                 "prompt", "think_re_pattern"):
+    allow_unauth = runtime.get("allow_unauthenticated_endpoint", False)
+    if type(allow_unauth) is not bool:
+        raise OpencompassConfigurationError("allow_unauthenticated_endpoint must be boolean")
+    is_endpoint_cand = candidate_kind == "endpoint"
+    req_names = ["dataset_path", "output_column", "prompt", "think_re_pattern"]
+    if not is_endpoint_cand:
+        req_names = ["model", "api_base"] + ([] if allow_unauth else ["api_key_env"]) + req_names
+    for name in req_names:
         if not isinstance(runtime.get(name), str) or not runtime[name].strip():
             raise OpencompassConfigurationError(name + " is required")
+    for name in ("model", "api_base", "api_key_env"):
+        if name in runtime and runtime[name] is not None:
+            if not isinstance(runtime[name], str) or not runtime[name].strip():
+                raise OpencompassConfigurationError(name + " must be a nonempty string")
+    if isinstance(runtime.get("api_base"), str) and runtime["api_base"].strip():
+        validate_endpoint_url(runtime["api_base"].strip(), error=OpencompassConfigurationError)
     suffix = Path(runtime["dataset_path"]).suffix.lower()
     if suffix not in DATASET_SUFFIXES:
         raise OpencompassConfigurationError(
@@ -431,7 +454,8 @@ class OpencompassAdapter:
     def __init__(self, *, evaluator_fingerprint: str, command: tuple, name: str = "opencompass",
                  timeout_s: int = 7200, env: Mapping = None, native_cli: bool = False,
                  expected_versions: Mapping = None, spec: Mapping = None,
-                 api_key_env: str = None, python: str = None) -> None:
+                 api_key_env: str = None, python: str = None,
+                 candidate_kind: str = "", allow_unauthenticated_endpoint: bool = False) -> None:
         if "@sha256:" not in str(evaluator_fingerprint):
             raise ValueError("opencompass evaluator_fingerprint must be digest-pinned")
         if not command:
@@ -448,6 +472,8 @@ class OpencompassAdapter:
         self.spec = freeze_json(spec or {})
         self.api_key_env = api_key_env
         self.python = str(python or self.command[0])
+        self.candidate_kind = str(candidate_kind or "")
+        self.allow_unauthenticated_endpoint = bool(allow_unauthenticated_endpoint)
         self._config_sha256 = None
         self._last_receipt = None
 
@@ -471,14 +497,17 @@ class OpencompassAdapter:
                 KEY_VARIABLE + " is set by this bridge from api_key_env, not by configuration: "
                 "a key written into env would be a key in the target on disk")
         python = str(runtime.get("python") or sys.executable)
+        candidate_kind = str(target.get("candidate_kind") or "")
         spec = {}
         if native_cli:
-            _native_options(runtime)
+            _native_options(runtime, candidate_kind=candidate_kind)
+            static_model = str(runtime.get("model") or "").strip()
+            static_api_base = str(runtime.get("api_base") or "").strip()
             spec = {
                 "model": {
-                    "abbr": str(runtime.get("model_abbr") or runtime["model"]),
-                    "path": str(runtime["model"]),
-                    "api_base": str(runtime["api_base"]),
+                    "abbr": str(runtime.get("model_abbr") or static_model),
+                    "path": static_model,
+                    "api_base": static_api_base,
                     "max_seq_len": int(runtime.get("max_seq_len", 16384)),
                     "max_out_len": int(runtime.get("max_out_len", 2048)),
                     "query_per_second": int(runtime.get("query_per_second", 1)),
@@ -534,6 +563,8 @@ class OpencompassAdapter:
             spec=spec,
             api_key_env=(str(runtime["api_key_env"]) if runtime.get("api_key_env") else None),
             python=python,
+            candidate_kind=candidate_kind,
+            allow_unauthenticated_endpoint=bool(runtime.get("allow_unauthenticated_endpoint", False)),
         )
 
     # -------------------------------------------------------------- internals
@@ -570,9 +601,9 @@ class OpencompassAdapter:
                         encoding="utf-8")
         return path
 
-    def _write_config(self, run: Path) -> Path:
+    def _write_config(self, run: Path, *, spec_override: Mapping | None = None) -> Path:
         """The rendered config. It holds the spec and never the key."""
-        spec = thaw_json(self.spec)
+        spec = thaw_json(spec_override if spec_override is not None else self.spec)
         if not spec:
             raise OpencompassRuntimeError(
                 "opencompass config can only be written for the native CLI path")
@@ -614,8 +645,26 @@ class OpencompassAdapter:
                 raise OpencompassRuntimeError(
                     "the endpoint key environment variable " + self.api_key_env
                     + " is not set on the Host")
+        effective_spec = thaw_json(self.spec) if self.native_cli else {}
+        prompt_sha256: str | None = None
+        if self.native_cli:
+            if self.candidate_kind == "endpoint":
+                if candidate is not None:
+                    cand_model, cand_url = read_endpoint_candidate(candidate, error=OpencompassRuntimeError)
+                    effective_spec["model"]["path"] = cand_model
+                    effective_spec["model"]["api_base"] = cand_url
+                    if not effective_spec["model"].get("abbr"):
+                        effective_spec["model"]["abbr"] = "candidate"
+                elif not effective_spec["model"].get("path") or not effective_spec["model"].get("api_base"):
+                    raise OpencompassRuntimeError(
+                        "opencompass endpoint evaluation requires a candidate JSON with model and base_url "
+                        "when runtime omits static model/api_base")
+            elif self.candidate_kind == "code":
+                prompt_text = read_prompt_candidate(candidate, error=OpencompassRuntimeError)
+                prompt_sha256 = hashlib.sha256(prompt_text.encode("utf-8")).hexdigest()
+                effective_spec["dataset"]["system_prompt"] = prompt_text
         target_path = self.prepare(target, run_dir=run)
-        config_path = self._write_config(run) if self.native_cli else run
+        config_path = self._write_config(run, spec_override=effective_spec) if self.native_cli else run
         results_dir = run / "opencompass_work"
         results_dir.mkdir(parents=True, exist_ok=True)
         env = os.environ.copy()
@@ -624,6 +673,8 @@ class OpencompassAdapter:
             # The one place the key is handled: a child environment, which is
             # also the only place OpenAISDK's key='ENV' sentinel looks.
             env[KEY_VARIABLE] = key
+        elif self.native_cli and (self.allow_unauthenticated_endpoint or self.candidate_kind == "endpoint"):
+            env[KEY_VARIABLE] = "EMPTY"
         observed_versions = self._verify_versions(run, env)
         try:
             proc = subprocess.run(
@@ -647,7 +698,7 @@ class OpencompassAdapter:
                 tail = tail.replace(key, "<redacted>")
             raise OpencompassRuntimeError(f"OpenCompass exited {proc.returncode}: {tail}")
         summary = _summary_file(results_dir)
-        spec = thaw_json(self.spec)
+        spec = effective_spec if self.native_cli else thaw_json(self.spec)
         prefix = str((spec.get("dataset") or {}).get("abbr") or "")
         merged = _summary_metrics(summary, prefix=prefix)
         results_path = run / "results.json"
@@ -672,6 +723,8 @@ class OpencompassAdapter:
         }
         if observed_versions:
             metadata["dependency_versions"] = observed_versions
+        if prompt_sha256 is not None:
+            metadata["candidate_system_prompt_sha256"] = prompt_sha256
         receipt_path = run / "receipt.json"
         receipt_path.write_text(json.dumps({
             "schema": "multivac_rsi.evaluator_receipt.v1",
