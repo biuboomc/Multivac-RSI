@@ -379,6 +379,112 @@ def _lineage_parent_id(source_root: Path, src_layer: Path, index: int) -> str:
     return f"{source_root.name}/{rel}"
 
 
+def _trim_forked_layer_state(
+    layer_dir: Path,
+    *,
+    after_attempt: str,
+    cutoff_ts: float | None,
+    parse_ts,
+) -> None:
+    """Trim upper-layer ``control/layer/`` records to ``after_attempt`` on fork.
+
+    Removes post-``after_attempt`` rounds (such as trailing ``fin-*`` held-out
+    finalization rounds or dropped later attempts) from ``history.json``,
+    clamps ``handled_round``, resets terminal fields (``finished``, ``lower``,
+    ``open_activation``), and filters ``activations.jsonl`` / ``laps.jsonl`` so
+    forked upper layers and Runs UI ``lap`` counts align cleanly with the fork
+    anchor.
+    """
+    if layer_dir.is_symlink() or not layer_dir.is_dir():
+        return
+    max_round: int | None = None
+    hist_path = layer_dir / "history.json"
+    if hist_path.is_file() and not hist_path.is_symlink():
+        try:
+            doc = json.loads(hist_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            doc = None
+        if isinstance(doc, dict):
+            rounds = doc.get("rounds")
+            if isinstance(rounds, list):
+                anchor_idx = next(
+                    (
+                        i
+                        for i, item in enumerate(rounds)
+                        if isinstance(item, dict) and item.get("attempt_id") == after_attempt
+                    ),
+                    None,
+                )
+                if anchor_idx is not None:
+                    kept_rounds = list(rounds[: anchor_idx + 1])
+                elif cutoff_ts is not None:
+                    kept_rounds = []
+                    for item in rounds:
+                        if not isinstance(item, dict):
+                            continue
+                        r_ts = parse_ts(item.get("at") or item.get("ts"))
+                        if r_ts is not None and r_ts > cutoff_ts:
+                            continue
+                        kept_rounds.append(item)
+                else:
+                    kept_rounds = list(rounds)
+                doc["rounds"] = kept_rounds
+                int_rounds = [
+                    int(item["round"])
+                    for item in kept_rounds
+                    if isinstance(item, dict) and type(item.get("round")) is int
+                ]
+                max_round = max(int_rounds, default=0)
+            if max_round is not None:
+                if type(doc.get("handled_round")) is int and int(doc["handled_round"]) > max_round:
+                    doc["handled_round"] = max_round
+                acts = doc.get("activations")
+                if isinstance(acts, list):
+                    kept_acts = []
+                    for act in acts:
+                        if not isinstance(act, dict):
+                            continue
+                        if type(act.get("round")) is int and int(act["round"]) > max_round:
+                            continue
+                        if cutoff_ts is not None:
+                            a_ts = parse_ts(act.get("closed_at") or act.get("opened_at"))
+                            if a_ts is not None and a_ts > cutoff_ts:
+                                continue
+                        kept_acts.append(act)
+                    doc["activations"] = kept_acts
+            doc["finished"] = False
+            doc["lower"] = None
+            doc["open_activation"] = None
+            _write_json_atomic(hist_path, doc)
+
+    for jsonl_name, check_ts in (("activations.jsonl", True), ("laps.jsonl", False)):
+        fp = layer_dir / jsonl_name
+        if not fp.is_file() or fp.is_symlink():
+            continue
+        kept_lines: list[str] = []
+        for raw_line in fp.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not raw_line.strip():
+                continue
+            try:
+                row = json.loads(raw_line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            if max_round is not None and type(row.get("round")) is int and int(row["round"]) > max_round:
+                continue
+            if check_ts and cutoff_ts is not None:
+                r_ts = parse_ts(row.get("closed_at") or row.get("opened_at"))
+                if r_ts is not None and r_ts > cutoff_ts:
+                    continue
+            kept_lines.append(raw_line)
+        with fp.open("w", encoding="utf-8") as stream:
+            for raw_line in kept_lines:
+                stream.write(raw_line + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+
+
 def fork_layer_chain(
     source_root: Path,
     *,
@@ -582,6 +688,12 @@ def fork_layer_chain(
         _copy_tree_safe(source_root, src_layer / "control" / "references", dst_layer / "control" / "references")
         _copy_tree_safe(source_root, src_layer / "control" / "layer", dst_layer / "control" / "layer",
                         rewrite_json_replacements=replacements)
+        _trim_forked_layer_state(
+            dst_layer / "control" / "layer",
+            after_attempt=after_attempt,
+            cutoff_ts=cutoff_ts,
+            parse_ts=_parse_event_ts,
+        )
         _copy_tree_safe(source_root, src_layer / "heval", dst_layer / "heval",
                         rewrite_json_replacements=replacements)
         _copy_tree_safe(source_root, src_layer / "loop", dst_layer / "loop",
