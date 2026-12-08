@@ -273,6 +273,7 @@ def make_platform_worker(
                         )
                         continue
                     raise
+                last_error = None
                 writes = payload.get("writes")
                 deletes = payload.get("deletes")
                 if writes is None:

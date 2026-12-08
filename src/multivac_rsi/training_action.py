@@ -1109,6 +1109,187 @@ class TrainingAction:
                     'adapter_input':metadata.get('adapter_input'),
                     'base_job_id':entry['parent'].id if entry.get('parent') else None}
 
+    def _authorize_fork_inherited_artifact(self,provenance,digest,*,require_gpu):
+        """Cryptographically verify a pre-fork training artifact along control/fork_lineage.json.
+
+        Fail-closed: walks at most 16 non-symlink ancestors, verifies the artifact is
+        bound to an attempt kept at or before each fork cutoff, validates the ancestor's
+        manifest/state/terminal SHA-256 seals against the same base model and a permitted
+        recipe policy, and enforces the released GPU training receipt when required.
+        """
+        from multivac_rsi.operation_evidence import _digest as _ev_digest
+        from multivac_rsi import legacy_identifiers
+        if provenance.get('source')!='training':
+            raise ValueError('retained handoff is not a completed owned training candidate')
+        job_id=provenance.get('job_id')
+        cand_id=provenance.get('candidate_id')
+        plan_sha=provenance.get('training_plan_sha256')
+        if not all(isinstance(v,str) and v for v in (job_id,cand_id,plan_sha)):
+            raise ValueError('retained handoff is not a completed owned training candidate')
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}',job_id):
+            raise ValueError('retained handoff is not a completed owned training candidate')
+
+        cur_dir=self.root.parent.parent
+        # Require that this run's own broker_state keeps an attempt carrying this exact digest.
+        broker_path=cur_dir/'heval'/'broker_state.json'
+        if broker_path.is_symlink() or not broker_path.is_file():
+            raise ValueError('retained handoff is not a completed owned training candidate')
+        try:
+            cur_broker=json.loads(broker_path.read_text(encoding='utf-8'))
+        except (OSError,ValueError):
+            raise ValueError('retained handoff is not a completed owned training candidate')
+        kept_attempt_ids=set()
+        for item in (cur_broker.get('history') or ()):
+            if not isinstance(item,dict):continue
+            cref=item.get('candidate_ref')
+            art=cref.get('artifact') if isinstance(cref,dict) else None
+            if isinstance(art,dict) and art.get('sha256')==digest and isinstance(item.get('attempt_id'),str):
+                kept_attempt_ids.add(item['attempt_id'])
+        if not kept_attempt_ids:
+            raise ValueError('retained handoff is not a completed owned training candidate')
+
+        visited={cur_dir.resolve()}
+        probe_dir=cur_dir
+        for _ in range(16):
+            lineage_path=probe_dir/'control'/'fork_lineage.json'
+            if lineage_path.is_symlink() or not lineage_path.is_file():
+                break
+            try:
+                lineage=json.loads(lineage_path.read_text(encoding='utf-8'))
+            except (OSError,ValueError):
+                break
+            parent_raw=lineage.get('parent_run_dir') if isinstance(lineage,dict) else None
+            cutoff=lineage.get('forked_after_attempt') if isinstance(lineage,dict) else None
+            if not isinstance(parent_raw,str) or not parent_raw.strip():
+                break
+            anc_dir=Path(parent_raw)
+            if anc_dir.is_symlink() or not anc_dir.is_dir():
+                break
+            anc_resolved=anc_dir.resolve()
+            if anc_resolved in visited:
+                break
+            visited.add(anc_resolved)
+
+            # Restrict kept_attempt_ids to those strictly at or before this fork's cutoff in anc_dir.
+            anc_broker_path=anc_dir/'heval'/'broker_state.json'
+            if anc_broker_path.is_symlink() or not anc_broker_path.is_file():
+                break
+            try:
+                anc_broker=json.loads(anc_broker_path.read_text(encoding='utf-8'))
+            except (OSError,ValueError):
+                break
+            anc_prefix_ids=set()
+            cutoff_seen=False
+            for item in (anc_broker.get('history') or ()):
+                if not isinstance(item,dict):continue
+                aid=item.get('attempt_id')
+                if isinstance(aid,str):
+                    anc_prefix_ids.add(aid)
+                    if aid==cutoff:
+                        cutoff_seen=True
+                        break
+            if not cutoff_seen:
+                break
+            kept_attempt_ids=kept_attempt_ids&anc_prefix_ids
+            if not kept_attempt_ids:
+                break
+
+            job_dir=anc_dir/'control'/'training'/job_id
+            if not job_dir.is_symlink() and job_dir.is_dir():
+                # Verify handoff in ancestor binds one of kept_attempt_ids to this job & digest.
+                handoff_ok=False
+                for aid in sorted(kept_attempt_ids):
+                    hm_path=anc_dir/'control'/'training_handoffs'/aid/'manifest.json'
+                    if hm_path.is_symlink() or not hm_path.is_file():
+                        continue
+                    try:
+                        hm_env=json.loads(hm_path.read_text(encoding='utf-8'))
+                        hm_body=hm_env.get('manifest')
+                        hm_sha=hm_env.get('manifest_sha256')
+                        if (not isinstance(hm_body,dict) or not isinstance(hm_sha,str)
+                                or _ev_digest(hm_body)!=hm_sha):
+                            continue
+                        h_payload=hm_body.get('payload') or {}
+                        h_prov=h_payload.get('provenance') or {}
+                        if (h_payload.get('artifact_sha256')==digest
+                                and h_prov.get('source')=='training'
+                                and h_prov.get('job_id')==job_id
+                                and h_prov.get('candidate_id')==cand_id
+                                and h_prov.get('training_plan_sha256')==plan_sha):
+                            handoff_ok=True
+                            break
+                    except (OSError,ValueError):
+                        continue
+                if not handoff_ok:
+                    raise ValueError('retained handoff is not a completed owned training candidate')
+
+                mf_path=job_dir/'manifest.json'
+                st_path=job_dir/'state.json'
+                tm_path=job_dir/'terminal.json'
+                if any(p.is_symlink() or not p.is_file() for p in (mf_path,st_path,tm_path)):
+                    raise ValueError('retained handoff is not a completed owned training candidate')
+                try:
+                    mf_env=json.loads(mf_path.read_text(encoding='utf-8'))
+                    state=json.loads(st_path.read_text(encoding='utf-8'))
+                    tm_env=json.loads(tm_path.read_text(encoding='utf-8'))
+                except (OSError,ValueError):
+                    raise ValueError('retained handoff is not a completed owned training candidate')
+
+                mf_body=mf_env.get('manifest') if isinstance(mf_env,dict) else None
+                mf_sha=mf_env.get('manifest_sha256') if isinstance(mf_env,dict) else None
+                tm_body=tm_env.get('terminal') if isinstance(tm_env,dict) else None
+                tm_sha=tm_env.get('terminal_sha256') if isinstance(tm_env,dict) else None
+                if (not isinstance(mf_body,dict) or not isinstance(mf_sha,str) or _ev_digest(mf_body)!=mf_sha
+                        or legacy_identifiers.current(mf_body.get('schema_version'))!='multivac_rsi.operation_manifest.v1'
+                        or mf_body.get('kind')!='training' or mf_body.get('request_id')!=job_id):
+                    raise ValueError('retained handoff is not a completed owned training candidate')
+                if (not isinstance(tm_body,dict) or not isinstance(tm_sha,str) or _ev_digest(tm_body)!=tm_sha
+                        or legacy_identifiers.current(tm_body.get('schema_version'))!='multivac_rsi.operation_terminal.v1'
+                        or tm_body.get('kind')!='training' or tm_body.get('request_id')!=job_id
+                        or tm_body.get('manifest_sha256')!=mf_sha):
+                    raise ValueError('retained handoff is not a completed owned training candidate')
+                result=tm_body.get('result')
+                if (not isinstance(state,dict) or not isinstance(result,dict)
+                        or state.get('state')!='completed' or result.get('state')!='completed'
+                        or state.get('job_id')!=job_id or result.get('job_id')!=job_id
+                        or state.get('manifest_sha256')!=mf_sha or result.get('manifest_sha256')!=mf_sha
+                        or state.get('terminal_sha256')!=tm_sha
+                        or result!={k:v for k,v in state.items() if k!='terminal_sha256'}):
+                    raise ValueError('retained handoff is not a completed owned training candidate')
+                # Verify same base model and permitted adapter/recipe policy.
+                inputs=mf_body.get('inputs') or {}
+                plan_model=inputs.get('plan.model') if isinstance(inputs,dict) else None
+                if not isinstance(plan_model,dict) or plan_model.get('sha256')!=self.model.sha256:
+                    raise ValueError('retained handoff is not a completed owned training candidate')
+                plan_doc=(mf_body.get('payload') or {}).get('plan')
+                if not isinstance(plan_doc,dict):
+                    raise ValueError('retained handoff is not a completed owned training candidate')
+                plan_adapter=plan_doc.get('adapter')
+                plan_meta=plan_doc.get('metadata') if isinstance(plan_doc.get('metadata'),dict) else {}
+                expected_policy=self.policies.get(plan_adapter,self.policy if plan_adapter==self.adapter.capabilities().name else None)
+                if (_ev_digest(plan_doc)!=plan_sha or state.get('plan_sha256')!=plan_sha
+                        or expected_policy is None or plan_meta.get('recipe_policy_sha256')!=expected_policy.sha256
+                        or plan_adapter not in self.adapters):
+                    raise ValueError('retained handoff is not a completed owned training candidate')
+                cand_doc=result.get('candidate')
+                outputs=tm_body.get('outputs')
+                if (not isinstance(cand_doc,dict) or cand_doc.get('id')!=cand_id
+                        or not isinstance(outputs,list) or len(outputs)!=1
+                        or outputs[0].get('sha256')!=digest
+                        or cand_doc.get('artifacts')!=outputs):
+                    raise ValueError('retained handoff is not a completed owned training candidate')
+                receipts=result.get('resource_receipts') or []
+                if require_gpu and not any(isinstance(r,dict) and r.get('role')=='train' and r.get('gpu_count',0)>0
+                                           and r.get('final_state')=='RELEASED' for r in receipts):
+                    raise TaskActionError('training artifact has no released GPU training receipt')
+                return {'job_id':job_id,'candidate_id':cand_id,
+                        'training_plan_sha256':plan_sha,'artifact_sha256':digest,
+                        'terminal_sha256':tm_sha}
+
+            probe_dir=anc_dir
+
+        raise ValueError('retained handoff is not a completed owned training candidate')
+
     def authorize_artifact(self,provenance,path,*,require_gpu=False):
         """Host-only validation of a frozen copy against a completed owned job.
 
@@ -1120,6 +1301,8 @@ class TrainingAction:
         if not isinstance(provenance,dict):raise TaskActionError('training artifact provenance is missing')
         digest=path_identity(Path(path))['sha256']
         with self._lock:
+            if provenance.get('job_id') not in self._jobs:
+                return self._authorize_fork_inherited_artifact(provenance,digest,require_gpu=require_gpu)
             self.validate_handoff_source({'provenance':provenance,'artifact_sha256':digest},self._jobs)
             entry=self._jobs[provenance['job_id']]
             if entry['state']!='completed' or not entry.get('terminal_sha256'):

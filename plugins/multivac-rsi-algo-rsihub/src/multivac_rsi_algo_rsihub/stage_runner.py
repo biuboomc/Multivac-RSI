@@ -264,6 +264,7 @@ def _run_validate(
         objective=session.objective,
         score_transform=session.score_transform,
         expected_task_ids=expected_train_ids if expected_train_ids else None,
+        metric=session.metric,
     )
 
     if op == "minibatch_improvement":
@@ -366,6 +367,7 @@ def run_recipe_lap(
         train_base_row,
         objective=session.objective,
         score_transform=session.score_transform,
+        metric=session.metric,
     )
     if requires_per_task and not train_base_tasks:
         raise AlgorithmLibraryError(
@@ -388,7 +390,8 @@ def run_recipe_lap(
             dev_base_row,
             objective=session.objective,
             score_transform=session.score_transform,
-        )
+            metric=session.metric,
+    )
         if requires_per_task and not dev_base_tasks:
             raise AlgorithmLibraryError(
                 f"recipe {recipe.name!r} requires per_task probe rows, "
@@ -531,14 +534,16 @@ def run_recipe_lap(
                 objective=session.objective,
                 score_transform=session.score_transform,
                 expected_task_ids=expected_cmp_ids,
-            )
+                metric=session.metric,
+    )
         if session.dev_level is None:
             cand_train_tasks = extract_per_task_scores(
                 cand_compare_row,
                 objective=session.objective,
                 score_transform=session.score_transform,
                 expected_task_ids=expected_train_ids if expected_train_ids else None,
-            )
+                metric=session.metric,
+    )
         else:
             train_cached = session.cache.get((session.train_level, candidate_snapshot.id))
             if train_cached is not None:
@@ -547,7 +552,8 @@ def run_recipe_lap(
                     objective=session.objective,
                     score_transform=session.score_transform,
                     expected_task_ids=expected_train_ids if expected_train_ids else None,
-                )
+                    metric=session.metric,
+    )
         beats_baseline = cand_compare_norm > compare_base_norm
         gate_info = _evaluate_gate(
             recipe=recipe,

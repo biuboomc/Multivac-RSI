@@ -255,7 +255,7 @@ _REPLICA_RE = re.compile(
     re.IGNORECASE,
 )
 _JOB_STATE_RE = re.compile(
-    r"rjob\s+(?P<name>[A-Za-z0-9._-]+)\s*:\s*(?P<state>[A-Za-z]+)",
+    r"rjob\s+(?P<name>[A-Za-z0-9._-]+)(?:\s*\([^)]*\))?\s*:\s*(?P<state>[A-Za-z]+)",
     re.IGNORECASE,
 )
 _CREATED_NAME_RE = re.compile(

@@ -17,6 +17,80 @@ from multivac_rsi_algo_flashrsi.snapshot_bridge import write_snapshot_to_workspa
 OBJECTIVES = frozenset({"minimize", "maximize"})
 SCORE_TRANSFORMS = frozenset({"negate", "inverse_unit"})
 
+NON_SCORED_OUTCOMES = frozenset({"rejected", "timeout", "no_submission", "error"})
+
+
+def _is_infeasible_per_task_row(
+    row: Mapping[str, Any],
+    tid: str,
+    pt_row: Mapping[str, Any],
+) -> bool:
+    """Return True when *pt_row* explicitly signals an infeasible/non-scored task."""
+    if pt_row.get("feasible") is False:
+        return True
+    outcome = str(pt_row.get("outcome") or "").strip().lower()
+    if outcome in NON_SCORED_OUTCOMES:
+        return True
+    outcomes = row.get("outcomes")
+    if isinstance(outcomes, Mapping):
+        classes = outcomes.get("classes")
+        if isinstance(classes, Mapping):
+            cls_val = str(classes.get(tid) or "").strip().lower()
+            if cls_val in NON_SCORED_OUTCOMES:
+                return True
+    return False
+
+
+def resolve_per_task_raw_value(
+    row: Mapping[str, Any],
+    tid: str,
+    pt_row: Any,
+    *,
+    metric: str,
+) -> float:
+    """Extract a finite per-task raw value, solving infeasible penalties from the aggregate metric."""
+    if not isinstance(pt_row, Mapping):
+        raise AlgorithmLibraryError(f"per_task row for {tid!r} is missing measured_value")
+    if "measured_value" in pt_row and pt_row["measured_value"] is not None:
+        raw = pt_row["measured_value"]
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(float(raw)):
+            return float(raw)
+        raise AlgorithmLibraryError(f"per_task row for {tid!r} has non-finite measured_value {raw!r}")
+    if not _is_infeasible_per_task_row(row, tid, pt_row):
+        raise AlgorithmLibraryError(f"per_task row for {tid!r} is missing measured_value")
+    for key in ("score", "value"):
+        raw = pt_row.get(key)
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(float(raw)):
+            return float(raw)
+    metrics_map = row.get("metrics")
+    agg = metrics_map.get(metric) if isinstance(metrics_map, Mapping) and metric else None
+    per_task = row.get("per_task")
+    if (
+        isinstance(agg, (int, float))
+        and not isinstance(agg, bool)
+        and math.isfinite(float(agg))
+        and isinstance(per_task, Mapping)
+        and per_task
+    ):
+        measured_vals: list[float] = []
+        missing_count = 0
+        for other_tid, other_row in per_task.items():
+            if not isinstance(other_row, Mapping):
+                raise AlgorithmLibraryError(f"per_task row for {other_tid!r} is missing measured_value")
+            mv = other_row.get("measured_value")
+            if isinstance(mv, (int, float)) and not isinstance(mv, bool) and math.isfinite(float(mv)):
+                measured_vals.append(float(mv))
+            elif _is_infeasible_per_task_row(row, str(other_tid), other_row):
+                missing_count += 1
+            else:
+                raise AlgorithmLibraryError(f"per_task row for {other_tid!r} is missing measured_value")
+        if missing_count > 0:
+            total_n = len(measured_vals) + missing_count
+            implied = (float(agg) * total_n - sum(measured_vals)) / missing_count
+            if math.isfinite(implied):
+                return float(implied)
+    raise AlgorithmLibraryError(f"per_task row for {tid!r} is missing measured_value")
+
 
 def normalize_objective_score(
     value: float,
@@ -325,11 +399,12 @@ def make_platform_target_and_benchmark(
                             f"probe result is missing per_task row for task {raw_tid!r}"
                         )
                     pt_row = per_task[raw_tid]
-                    if not isinstance(pt_row, Mapping) or "measured_value" not in pt_row:
-                        raise AlgorithmLibraryError(
-                            f"per_task row for {raw_tid!r} is missing measured_value"
-                        )
-                    raw_val = pt_row["measured_value"]
+                    raw_val = resolve_per_task_raw_value(
+                        row,
+                        str(raw_tid),
+                        pt_row,
+                        metric=session.metric,
+                    )
                 else:
                     metrics_map = row.get("metrics") or {}
                     if session.metric not in metrics_map:

@@ -794,6 +794,16 @@ def run_owned_session(
                     (stop.wall_s, f", or {stop.wall_s} s of research pass")) if value is not None)
                 current = SCORE_STOP_NOTICE.format(target=stop.target_text(), caps=caps)
                 continue
+            elif stop.min_attempts > 0 and completed < stop.min_attempts and not capped and early_stops < score_stop_retries:
+                early_stops += 1
+                _record_retry(workdir, "min_attempts_stop_continue", session_id, turn, early_stops, None)
+                current = (
+                    f"[platform notice] The stop policy in .rsi/inventory.json (iteration_stop, mode {stop.mode}) "
+                    f"requires at least {stop.min_attempts} completed evaluations before stopping or selecting "
+                    f"(currently {completed}/{stop.min_attempts}). Continue researching: write "
+                    '.rsi/agent_next.json with {"prompt": "<your next step>"} and keep improving the candidate.'
+                )
+                continue
             elif completed > 0 and not state.get("selected_attempt_id"):
                 return {"stop": "selection_missing", "turns": turn, "completed_attempts": completed}
             else:
