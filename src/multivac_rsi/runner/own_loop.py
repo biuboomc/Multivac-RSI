@@ -428,6 +428,8 @@ def run_owned_session(
     layer_hold: Callable[..., str | Mapping[str, Any] | None] | None = None,
     after_turn: Callable[[int], None] | None = None,
     empty_turn_backoff: EmptyTurnBackoff | None = None,
+    finish_poll_s: float | None = 15.0,
+    _finish_stopper=None,
 ) -> dict[str, Any]:
     """Follow Agent-authored continuation under the configured stop policy.
 
@@ -581,12 +583,54 @@ def run_owned_session(
             report: dict[str, Any] = {"stop": "max_turns", "turns": turn}
             report["completed_attempts"] = int(progress().get("completed_attempts") or 0)
             return report
+        from multivac_rsi.runner.turn_deadline import FinishGraceWatch, TurnDeadline
         turn_started = clock()
-        result = harness.run_turn(current, session_id=session_id)
+        finish_watch = (
+            FinishGraceWatch(
+                progress,
+                finish_at=finish_at,
+                clock=clock,
+                poll_s=finish_poll_s,
+                stopper=_finish_stopper,
+            )
+            if progress_reader is not None and finish_poll_s is not None and finish_poll_s > 0
+            else None
+        )
+        interrupted_by_finish = False
+        result = None
+        if finish_watch is not None:
+            try:
+                with finish_watch:
+                    result = harness.run_turn(current, session_id=session_id)
+            except TurnDeadline:
+                if not finish_watch.fired:
+                    raise
+                interrupted_by_finish = True
+            if finish_watch.deadline_at is not None:
+                finish_at = (
+                    finish_watch.deadline_at
+                    if finish_at is None
+                    else min(finish_at, finish_watch.deadline_at)
+                )
+            if finish_watch.fired:
+                interrupted_by_finish = True
+        else:
+            result = harness.run_turn(current, session_id=session_id)
         turn_s = clock() - turn_started
         turn += 1
         if after_turn is not None:
             after_turn(turn)
+        if interrupted_by_finish:
+            try:
+                completed_now = int(progress().get("completed_attempts") or 0)
+            except Exception:
+                completed_now = None
+            return {
+                "stop": "operator_finish",
+                "turns": turn,
+                "completed_attempts": completed_now,
+                "turn_error": getattr(result, "error", None) or "turn interrupted at operator finish grace deadline",
+            }
 
         if getattr(result, "error_kind", None) == "provider_refusal":
             if consecutive_refusals < provider_refusal_retries and refusals_retried < max_total_refusals:

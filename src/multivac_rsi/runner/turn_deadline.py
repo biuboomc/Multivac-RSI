@@ -216,3 +216,139 @@ def _alive(pid: int) -> bool:
             return handle.read().rsplit(")", 1)[-1].split()[0] != "Z"
     except (OSError, IndexError):
         return False
+
+
+class FinishGraceWatch:
+    """Interrupt an in-flight turn once a dynamic finish_request grace deadline passes.
+
+    Unlike ``RSI_SESSION_DEADLINE_AT`` (known at turn start), an operator or
+    upper-layer ``control/finish_request.json`` can arrive *during* a long
+    single turn. Without an in-turn watch, ``own_loop`` only sees
+    ``finish_requested`` after ``run_turn`` returns, letting a multi-hour
+    tool loop keep burning tokens long past ``grace_s``.
+
+    The watch waits ``poll_s`` before its first ``progress()`` read so fast
+    turns (and unit tests with finite mock iterators) never incur extra reads.
+    Once ``clock() >= finish_deadline_at``, it stops descendant processes
+    (SIGTERM -> ``kill_wait_s`` -> SIGKILL) and, when no descendants exist on
+    the main thread, raises :class:`TurnDeadline` via ``SIGALRM`` so
+    in-process engines also unwind.
+    """
+
+    def __init__(
+        self,
+        progress,
+        *,
+        finish_at: float | None = None,
+        clock=time.time,
+        poll_s: float = 15.0,
+        kill_wait_s: float = KILL_WAIT_S,
+        root: int | None = None,
+        stopper=None,
+    ):
+        self._progress = progress
+        self.deadline_at: float | None = _finite(finish_at)
+        self._clock = clock
+        self._poll_s = float(poll_s)
+        self._kill_wait_s = float(kill_wait_s)
+        self._root = os.getpid() if root is None else root
+        self._stopper = stopper
+        self._done = threading.Event()
+        self._sig_lock = threading.Lock()
+        self._thread = None
+        self._prev_sigalrm = None
+        self._installed_sigalrm = False
+        self.fired = False
+        self.stopped: tuple[int, ...] = ()
+
+    def __enter__(self):
+        if self._progress is None or self._poll_s <= 0:
+            return self
+        if (
+            self._stopper is None
+            and hasattr(signal, "SIGALRM")
+            and threading.current_thread() is threading.main_thread()
+        ):
+            def _on_alarm(signum, frame):
+                if self.fired and not self._done.is_set():
+                    raise TurnDeadline("turn interrupted at operator finish grace deadline")
+                if callable(self._prev_sigalrm):
+                    self._prev_sigalrm(signum, frame)
+            with self._sig_lock:
+                self._prev_sigalrm = signal.signal(signal.SIGALRM, _on_alarm)
+                self._installed_sigalrm = True
+        self._thread = threading.Thread(target=self._watch, name="finish-grace-watch", daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._done.set()
+        try:
+            if self._thread is not None:
+                self._thread.join(timeout=2)
+        finally:
+            with self._sig_lock:
+                if self._installed_sigalrm:
+                    try:
+                        signal.signal(signal.SIGALRM, self._prev_sigalrm)
+                    except Exception:
+                        pass
+                    self._installed_sigalrm = False
+        return False
+
+    def _poll_deadline(self) -> None:
+        try:
+            state = self._progress()
+        except Exception:
+            return
+        if not isinstance(state, dict):
+            return
+        raw = state.get("finish_deadline_at")
+        val = _finite(raw) if not isinstance(raw, bool) else None
+        if val is not None:
+            self.deadline_at = val if self.deadline_at is None else min(self.deadline_at, val)
+
+    def _watch(self) -> None:
+        while not self._done.is_set():
+            now = self._clock()
+            if self.deadline_at is not None:
+                remaining = self.deadline_at - now
+                if remaining <= 0:
+                    self._trigger()
+                    return
+                wait_s = min(self._poll_s, remaining)
+            else:
+                wait_s = self._poll_s
+            if self._done.wait(max(0.0, wait_s)):
+                return
+            self._poll_deadline()
+            if self.deadline_at is not None and self._clock() >= self.deadline_at:
+                self._trigger()
+                return
+
+    def _trigger(self) -> None:
+        self.fired = True
+        if self._stopper is not None:
+            try:
+                self._stopper()
+            except Exception:
+                pass
+            return
+        from multivac_rsi.runner.turn_watch import descendants
+        targets = sorted(descendants(self._root))
+        if targets:
+            self.stopped = tuple(targets)
+            ProcessStop._signal(targets, signal.SIGTERM)
+            until = time.monotonic() + self._kill_wait_s
+            while time.monotonic() < until and not self._done.is_set():
+                if not any(_alive(pid) for pid in targets):
+                    break
+                time.sleep(0.1)
+            if not self._done.is_set():
+                ProcessStop._signal([pid for pid in targets if _alive(pid)], signal.SIGKILL)
+        with self._sig_lock:
+            if self._installed_sigalrm and not self._done.is_set():
+                try:
+                    os.kill(os.getpid(), signal.SIGALRM)
+                except OSError:
+                    pass

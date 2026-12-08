@@ -192,7 +192,7 @@ def validate_request_identity(header,namespace):
 class DriverStreamProxy:
     def __init__(self, driver, *, host='127.0.0.1',port=0,max_body_bytes=16777216,
                  request_identity_header=None,request_identity_namespace=None,on_failure=None,
-                 on_request_edit=None):
+                 on_request_edit=None,stop_reason=None):
         validate_request_identity(request_identity_header,request_identity_namespace)
         if driver.request_budget_owner is None:
             raise ValueError('driver proxy requires a metered upstream transport')
@@ -205,6 +205,7 @@ class DriverStreamProxy:
         self.on_failure=on_failure
         # Receives the shape of a request block this proxy removed, never its text.
         self.on_request_edit=on_request_edit
+        self.stop_reason=stop_reason
         owner=self
         class Handler(BaseHTTPRequestHandler):
             protocol_version='HTTP/1.1'
@@ -294,6 +295,13 @@ class DriverStreamProxy:
             def do_POST(self):
                 if not self.authorized():self.error(401,'unauthorized');return
                 if self.operation_path()!='/v1'+owner.driver.spec.operation:self.error(404,'unsupported_operation');return
+                if owner.stop_reason is not None:
+                    try:
+                        stopped=owner.stop_reason()
+                    except Exception:
+                        stopped=None
+                    if stopped:
+                        self.error(403,str(stopped));return
                 if self.headers.get('Transfer-Encoding') is not None:
                     self.error(400,'unsupported_request_encoding');return
                 lengths=self.headers.get_all('Content-Length',[])

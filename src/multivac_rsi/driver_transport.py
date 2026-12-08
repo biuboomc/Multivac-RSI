@@ -1,4 +1,8 @@
 """Configured Host-owned driver transport and transient worker credentials."""
+import json
+import math
+import time
+from pathlib import Path
 from contextlib import contextmanager,nullcontext
 from dataclasses import dataclass,field,replace
 from collections.abc import Callable,Mapping
@@ -132,6 +136,35 @@ def configured_model_client(host,driver_spec,transport,*,opener=None,purpose=Non
         if close is not None:close()
 
 
+def _finish_grace_expired_reason(run_dir, *, clock=None):
+    """Return a refusal code once control/finish_request.json grace has elapsed."""
+    if run_dir is None:
+        return None
+    run_root = Path(run_dir)
+    ctrl_dir = run_root / 'control'
+    req = ctrl_dir / 'finish_request.json'
+    if run_root.is_symlink() or ctrl_dir.is_symlink() or req.is_symlink() or not req.is_file():
+        return None
+    try:
+        raw = json.loads(req.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    at = raw.get('at')
+    grace = raw.get('grace_s', 0.0)
+    if (
+        isinstance(at, bool) or not isinstance(at, (int, float)) or not math.isfinite(float(at))
+        or isinstance(grace, bool) or not isinstance(grace, (int, float))
+        or not math.isfinite(float(grace)) or float(grace) < 0
+    ):
+        return None
+    now = time.time() if clock is None else float(clock())
+    if now >= float(at) + float(grace):
+        return 'operator_finish_grace_expired'
+    return None
+
+
 @contextmanager
 def configured_driver_transport(host,spec,*,worker=None):
     config=validate_transport(spec.driver_transport)
@@ -161,7 +194,8 @@ def configured_driver_transport(host,spec,*,worker=None):
                 request_identity_namespace=config.get('request_identity_namespace'),
                 on_failure=lambda **fields:host.trajectory_journal().append(failure_event(fields),purpose='agent',**fields),
                 on_request_edit=lambda **fields:host.trajectory_journal().append(
-                    'driver_unsigned_thinking_block',purpose='agent',**fields)).start()
+                    'driver_unsigned_thinking_block',purpose='agent',**fields),
+                stop_reason=lambda:_finish_grace_expired_reason(getattr(host,'run_dir',None))).start()
             host_name=config.get('advertise_host') or urlsplit(proxy.base_url).hostname
             host_part='['+host_name+']' if ':' in host_name else host_name
             endpoint=f'http://{host_part}:{proxy.server.server_port}/v1'
