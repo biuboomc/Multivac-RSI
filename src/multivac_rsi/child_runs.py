@@ -431,6 +431,10 @@ def fork_layer_chain(
             replacement_map[str(src_dir.parent.resolve())] = str(dst_dir.parent)
     replacements = sorted(replacement_map.items(), key=lambda pair: len(pair[0]), reverse=True)
 
+    # Determine the leaf attempt cutoff timestamp so upper layers roll back cleanly to after_attempt.
+    from multivac_rsi.run_fork import _attempt_cutoff_ts, _parse_event_ts
+    cutoff_ts = _attempt_cutoff_ts(chain[-1], after_attempt)
+
     # Copy upper layers (0 .. len(chain) - 2) without mutating source_root.
     stack_depth = len(chain)
     for idx in range(stack_depth - 1):
@@ -468,10 +472,44 @@ def fork_layer_chain(
         }
         _write_json_atomic(dst_layer / FORK_LINEAGE_REL, lineage_doc)
 
-        _copy_file_safe(source_root, src_layer / "ledger.jsonl", dst_layer / "ledger.jsonl")
-        # Append a downtime-exclusion budget.resume note on upper-layer ledgers so wall_s excludes outage gaps.
+        active_child_id = chain[idx + 1].parent.name
+        active_child_ref = f"child:{active_child_id}"
+        src_upper_ledger = src_layer / "ledger.jsonl"
         dst_upper_ledger = dst_layer / "ledger.jsonl"
-        if dst_upper_ledger.is_file() and not dst_upper_ledger.is_symlink():
+        if _no_symlink_components(source_root, src_upper_ledger) and src_upper_ledger.is_file():
+            kept_ledger: list[str] = []
+            for raw_line in src_upper_ledger.read_text(encoding="utf-8", errors="replace").splitlines():
+                if not raw_line.strip():
+                    continue
+                try:
+                    entry = json.loads(raw_line)
+                except ValueError:
+                    break
+                if not isinstance(entry, dict) or "kind" not in entry or "ts" not in entry:
+                    continue
+                if (
+                    entry.get("kind") == "child_run"
+                    and str(entry.get("ref") or "").split(":ep:", 1)[0] == active_child_ref
+                ):
+                    # Fork re-opens the active child layer live; drop its prior terminal/episode rollup
+                    # while preserving earlier completed sibling child rollups (<= cutoff_ts).
+                    continue
+                e_ts = _parse_event_ts(entry.get("ts"))
+                if e_ts is None:
+                    continue
+                if (
+                    cutoff_ts is not None
+                    and e_ts > cutoff_ts
+                    and not (entry.get("kind") == "note" and entry.get("ref") == "budget.start")
+                ):
+                    continue
+                kept_ledger.append(raw_line)
+            dst_upper_ledger.parent.mkdir(parents=True, exist_ok=True)
+            with dst_upper_ledger.open("w", encoding="utf-8") as stream:
+                for raw_line in kept_ledger:
+                    stream.write(raw_line + "\n")
+                stream.flush()
+                os.fsync(stream.fileno())
             try:
                 from multivac_rsi.budget import Ledger, LedgerKind
                 upper_ledger = Ledger(dst_upper_ledger, load_existing=True)
@@ -490,7 +528,36 @@ def fork_layer_chain(
                 )
             except (OSError, ValueError):
                 pass
-        _copy_file_safe(source_root, src_layer / "monitor_trajectory.jsonl", dst_layer / "monitor_trajectory.jsonl")
+        src_upper_traj = src_layer / "monitor_trajectory.jsonl"
+        dst_upper_traj = dst_layer / "monitor_trajectory.jsonl"
+        if _no_symlink_components(source_root, src_upper_traj) and src_upper_traj.is_file():
+            kept_traj: list[str] = []
+            for raw_line in src_upper_traj.read_text(encoding="utf-8", errors="replace").splitlines():
+                if not raw_line.strip():
+                    continue
+                try:
+                    row = json.loads(raw_line)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                ev_name = row.get("event")
+                if ev_name in {"layer_upper_exhausted", "research_closed"}:
+                    continue
+                if ev_name == "child_run_finished" and row.get("child_id") == active_child_id:
+                    continue
+                if ev_name == "agent_session_end" and row.get("stop_reason") == "upper_graceful_finish":
+                    continue
+                r_ts = _parse_event_ts(row.get("ts") or row.get("at_wall"))
+                if cutoff_ts is not None and r_ts is not None and r_ts > cutoff_ts:
+                    continue
+                kept_traj.append(raw_line)
+            dst_upper_traj.parent.mkdir(parents=True, exist_ok=True)
+            with dst_upper_traj.open("w", encoding="utf-8") as stream:
+                for raw_line in kept_traj:
+                    stream.write(raw_line + "\n")
+                stream.flush()
+                os.fsync(stream.fileno())
         _copy_file_safe(source_root, src_layer / "task_spec.json", dst_layer / "task_spec.json")
         # Copy upper-layer startup authority & retained private control state required by Host.create(resume=True).
         src_auth_doc = _safe_load_json_dict(source_root, src_layer / "control" / "authority.json")
@@ -521,7 +588,8 @@ def fork_layer_chain(
                         rewrite_json_replacements=replacements)
         _copy_tree_safe(source_root, src_layer / "workspace" / ".rsi", dst_layer / "workspace" / ".rsi")
         _copy_tree_safe(source_root, src_layer / "agent_stage", dst_layer / "agent_stage")
-        _copy_tree_safe(source_root, src_layer / "agent_process", dst_layer / "agent_process")
+        # Do not carry stale post-exit report/session artifacts from a prior run into forked upper layers.
+        (dst_layer / "agent_process").mkdir(parents=True, exist_ok=True)
 
         # Copy next child's wrapper metadata (harness/, child.json, source.json, overlay.json)
         # while leaving dst_dirs[idx + 1] untouched for the next iteration or fork_leaf_fn.

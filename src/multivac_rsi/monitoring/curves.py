@@ -104,10 +104,35 @@ def runs_under(root: Path) -> list[Path]:
     return found
 
 
-def _usage(run: Path):
-    """Times of a run's charged ledger entries with cumulative tokens and GPU seconds."""
-    rows = sorted((_ts(e["ts"]), int(e.get("tokens") or 0), float(e.get("gpu_s") or 0))
-                  for e in _jsonl(run / "ledger.jsonl", byte_filter=_has_charged) if e.get("charged") and "ts" in e)
+def _covered_child_refs(run: Path, run_set: set[Path]) -> set[str]:
+    """Child ledger refs whose own run directories are already counted in ``run_set``."""
+    children_dir = run / "children"
+    return {
+        f"child:{candidate.parent.name}"
+        for candidate in run_set
+        if candidate.name == "run" and candidate.parent.parent == children_dir
+    }
+
+
+def _usage(run: Path, *, skip_child_refs: set[str] | frozenset[str] = frozenset()):
+    """Times of a run's charged ledger entries with cumulative tokens and GPU seconds.
+
+    ``skip_child_refs`` excludes ``kind == "child_run"`` rollup rows for child
+    runs whose own ``ledger.jsonl`` is already included in the stack walk,
+    preventing double/triple counting when a finished or forked multi-layer
+    stack settles its child totals onto parent ledgers.
+    """
+    rows = sorted(
+        (_ts(e["ts"]), int(e.get("tokens") or 0), float(e.get("gpu_s") or 0))
+        for e in _jsonl(run / "ledger.jsonl", byte_filter=_has_charged)
+        if e.get("charged")
+        and "ts" in e
+        and not (
+            skip_child_refs
+            and e.get("kind") == "child_run"
+            and str(e.get("ref") or "").split(":ep:", 1)[0] in skip_child_refs
+        )
+    )
     times, tokens, gpu, total_tokens, total_gpu = [], [], [], 0, 0.0
     for moment, used, gpu_s in rows:
         total_tokens += used
@@ -209,7 +234,8 @@ def curves(root: Path) -> list[dict]:
         raise ValueError(f"expected one base run with evaluations under {root}, found {len(bases)}")
     base = bases[0]
     state = _json(base / "heval/broker_state.json")
-    return _rows(runs, base, {run: _usage(run) for run in runs}, state, _primary(base, state)[0])
+    run_set = set(runs)
+    return _rows(runs, base, {run: _usage(run, skip_child_refs=_covered_child_refs(run, run_set)) for run in runs}, state, _primary(base, state)[0])
 
 
 def headline(text, limit: int = 120) -> str | None:
@@ -271,7 +297,8 @@ def step_chart(root: Path, *, metrics: dict | None = None) -> dict:
     if len(bases) != 1:
         return {"status": "ambiguous" if bases else "no_scores", "base_runs": len(bases)}
     base = bases[0]
-    usage = {run: _usage(run) for run in runs}
+    run_set = set(runs)
+    usage = {run: _usage(run, skip_child_refs=_covered_child_refs(run, run_set)) for run in runs}
     state = _json(base / "heval/broker_state.json")
     primary, direction = _primary(base, state)
     direction = _dict(_dict(metrics).get(primary)).get("direction") or direction

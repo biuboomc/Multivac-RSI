@@ -158,7 +158,17 @@ class GodelSolverEvaluation:
         else:
             run_cap = self.policy_model["max_total_tokens"]
         task = replace(package.task_spec, budget=replace(package.task_spec.budget, llm_tokens=run_cap))
-        self.eval_host = Host.create(task, self.backend, host.run_dir / "evaluator_host")
+        eval_dir = host.run_dir / "evaluator_host"
+        eval_control = eval_dir / "control"
+        eval_auth = eval_control / "authority.json"
+        eval_resume = (
+            bool(getattr(host, "resumed", False))
+            and not eval_dir.is_symlink()
+            and not eval_control.is_symlink()
+            and eval_auth.is_file()
+            and not eval_auth.is_symlink()
+        )
+        self.eval_host = Host.create(task, self.backend, eval_dir, resume=eval_resume)
         from multivac_rsi.execution_accounting import record_private_scope
         # Its own budget, so its leases are in its ledger; the root's says where.
         record_private_scope(host, self.eval_host, purpose="evaluator_host")

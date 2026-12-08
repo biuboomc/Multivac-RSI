@@ -1064,6 +1064,24 @@ def stage_upper_layer_resume_checkpoint(
     }
 
 
+def _parse_event_ts(value: Any) -> float | None:
+    """Parse a numeric epoch or ISO-8601 UTC timestamp into epoch seconds."""
+    if type(value) in (int, float) and math.isfinite(value) and value > 0:
+        return float(value)
+    if isinstance(value, str) and value.strip():
+        from datetime import datetime, timezone
+        try:
+            dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        parsed = dt.timestamp()
+        if math.isfinite(parsed) and parsed > 0:
+            return float(parsed)
+    return None
+
+
 def _attempt_cutoff_ts(source_run_dir: Path, after_attempt: str) -> float | None:
     """Find the completion timestamp of ``after_attempt`` from evaluation receipts or trajectory."""
     backend_state = source_run_dir / "heval" / "evaluation_runs" / after_attempt / "backend_state.json"
@@ -1071,9 +1089,9 @@ def _attempt_cutoff_ts(source_run_dir: Path, after_attempt: str) -> float | None
         try:
             doc = json.loads(backend_state.read_text(encoding="utf-8"))
             if isinstance(doc, Mapping):
-                ended = doc.get("ended_at")
-                if type(ended) in (int, float) and math.isfinite(ended) and ended > 0:
-                    return float(ended)
+                ended = _parse_event_ts(doc.get("ended_at"))
+                if ended is not None:
+                    return ended
         except (OSError, ValueError):
             pass
     traj = source_run_dir / "monitor_trajectory.jsonl"
@@ -1091,9 +1109,9 @@ def _attempt_cutoff_ts(source_run_dir: Path, after_attempt: str) -> float | None
                     and row.get("event") == "submit"
                     and row.get("attempt_id") == after_attempt
                 ):
-                    ts = row.get("ts") or row.get("at_wall")
-                    if type(ts) in (int, float) and math.isfinite(ts) and ts > 0:
-                        return float(ts)
+                    ts = _parse_event_ts(row.get("ts") or row.get("at_wall"))
+                    if ts is not None:
+                        return ts
         except (OSError, UnicodeError):
             pass
     return None
@@ -1114,7 +1132,7 @@ def _copy_ledger_prefix(
     src_ledger = source_run_dir / "ledger.jsonl"
     if not src_ledger.is_file() or src_ledger.is_symlink():
         return None
-    cutoff_ts = None if is_latest else _attempt_cutoff_ts(source_run_dir, after_attempt)
+    cutoff_ts = _attempt_cutoff_ts(source_run_dir, after_attempt)
     kept_lines: list[str] = []
     last_ts: float | None = None
     raw_lines = src_ledger.read_text(encoding="utf-8").splitlines()
@@ -1179,6 +1197,11 @@ def _copy_trajectory_prefix(
         except ValueError:
             break  # drop torn tail
         if not isinstance(row, Mapping):
+            continue
+        ev_name = row.get("event")
+        if ev_name in {"layer_upper_exhausted", "research_closed"}:
+            continue
+        if ev_name == "agent_session_end" and row.get("stop_reason") == "upper_graceful_finish":
             continue
         aid = row.get("attempt_id")
         if isinstance(aid, str) and aid in dropped_set:

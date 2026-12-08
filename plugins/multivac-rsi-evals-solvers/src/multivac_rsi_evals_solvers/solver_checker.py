@@ -887,7 +887,17 @@ class SolverCheckerEvaluation:
         task = context.package.task_spec
         task = replace(task, budget=replace(task.budget, lease_count=self.limits["max_evaluator_leases"],
             max_concurrent_leases=max(task.budget.max_concurrent_leases, self.shards)))
-        self.eval_host = Host.create(task, self.backend, context.host.run_dir / "evaluator_host")
+        eval_dir = context.host.run_dir / "evaluator_host"
+        eval_control = eval_dir / "control"
+        eval_auth = eval_control / "authority.json"
+        eval_resume = (
+            bool(getattr(context.host, "resumed", False))
+            and not eval_dir.is_symlink()
+            and not eval_control.is_symlink()
+            and eval_auth.is_file()
+            and not eval_auth.is_symlink()
+        )
+        self.eval_host = Host.create(task, self.backend, eval_dir, resume=eval_resume)
         from multivac_rsi.execution_accounting import record_private_scope
         # Its own budget, so its leases are in its ledger; the root's says where.
         record_private_scope(context.host, self.eval_host, purpose="evaluator_host")
