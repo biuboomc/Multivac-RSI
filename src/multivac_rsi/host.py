@@ -294,6 +294,7 @@ class Host:
     _inference_action: object | None = field(default=None, repr=False)
     _storage_guard: object | None = field(default=None, repr=False)
     _layer_action: object | None = field(default=None, repr=False)
+    _pending_job_policy: str = field(default="async", repr=False)
     #: This run's observation writer, so that losing the directory stops it too.
     _runtime_observer: object | None = field(default=None, repr=False)
     _loop_action: object | None = field(default=None, repr=False)
@@ -683,6 +684,7 @@ class Host:
         if self._storage_guard is not None:gate.set_storage_guard(self._storage_guard)
         if self._layer_action is not None:
             gate.set_layer_action(self._layer_action)
+        gate.set_pending_job_policy(self._pending_job_policy)
         if self._loop_action is not None:
             gate.set_loop_action(self._loop_action)
         if self._observation_action is not None:
@@ -727,6 +729,14 @@ class Host:
         if self._agent_gate is not None:
             self._agent_gate.set_task_actions(actions)
         return actions
+
+    def bind_pending_job_policy(self, policy: str) -> None:
+        normalized = str(policy or "async").strip().lower() or "async"
+        if normalized not in {"async", "wait"}:
+            raise ValueError("pending_job_policy must be 'async' or 'wait'")
+        self._pending_job_policy = normalized
+        if self._agent_gate is not None:
+            self._agent_gate.set_pending_job_policy(normalized)
 
     def bind_training_action(self,action):
         """Trusted startup binds training; no Agent reconfiguration operation."""

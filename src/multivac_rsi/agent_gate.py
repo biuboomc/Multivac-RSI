@@ -17,6 +17,7 @@ from __future__ import annotations
 import enum
 import hmac
 import json
+import math
 import logging
 from datetime import datetime, timezone
 import os
@@ -162,6 +163,9 @@ class AgentGateHandler:
         self._observation_action = None
         self._storage_guard = None
         self._as_host = False
+        self._pending_job_policy: str = "async"
+        self._serial_poll_lock = threading.Lock()
+        self._serial_poll_counts: dict[tuple[str, str], int] = {}
 
     def set_eval_broker(self, broker: Any | None) -> None:
         self._eval_broker = broker
@@ -185,6 +189,105 @@ class AgentGateHandler:
 
     def set_observation_action(self, action) -> None:
         self._observation_action = action
+
+    def set_pending_job_policy(self, policy: str) -> None:
+        normalized = str(policy or "async").strip().lower() or "async"
+        if normalized not in {"async", "wait"}:
+            raise ValueError("pending_job_policy must be 'async' or 'wait'")
+        self._pending_job_policy = normalized
+
+    _READONLY_PROBE_OPS = frozenset({"eval.attempt_status", "train.status", "infer.status", "lease.state"})
+
+    @staticmethod
+    def _clamp_serial_wait_timeout(value: Any, cap_s: float = 5.0) -> float:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            val = float(value)
+            if math.isfinite(val) and val > 0:
+                return min(val, cap_s)
+        return cap_s
+
+    def _is_agent_serial_wait(self, req: Mapping[str, Any]) -> bool:
+        if self._pending_job_policy != "wait" or self._as_host or req.get("requester") == RUNNER_REQUESTER:
+            return False
+        if req.get(PROBE_FIELD) and req.get("op") in self._READONLY_PROBE_OPS:
+            return False
+        return True
+
+    @staticmethod
+    def _is_non_terminal_handle(kind: str, result: Any) -> bool:
+        if not isinstance(result, Mapping):
+            return False
+        if kind == "eval":
+            if result.get("submission_absent") is True or result.get("terminal") is True:
+                return False
+            st = str(result.get("status") or "").strip().lower()
+            return bool(st) and st not in {"completed", "failed", "cancelled", "canceled", "error"}
+        if kind in {"train", "infer"}:
+            if result.get("abandoned") is True:
+                return False
+            st = str(result.get("state") or result.get("status") or "").strip().lower()
+            return bool(st) and st not in {"completed", "failed", "cancelled", "canceled", "unresolved", "abandoned", "error"}
+        if kind == "lease":
+            st = str(result.get("state") or "").strip().lower()
+            return st in {"requested", "queued", "provisioning"}
+        return False
+
+    def _serial_next_step(self, kind: str, ident: str, *, verb: str) -> str:
+        handle = f"{kind}:{ident}"
+        return (
+            f"Strict serial wait mode (pending_job_policy=wait): {handle} is queued/running. "
+            f"Do NOT {verb} in a shell loop inside this turn. Write .rsi/agent_next.json with "
+            f'{{"wait_for": ["{handle}"], "prompt": "Inspect the completed job and continue."}} '
+            "and END YOUR TURN NOW so the runner parks at zero token cost until it completes."
+        )
+
+    def _serial_annotate_submit(self, kind: str, ident: str, result: Any) -> Any:
+        if not ident or not isinstance(result, Mapping):
+            return result
+        key = (kind, ident)
+        if not self._is_non_terminal_handle(kind, result):
+            with self._serial_poll_lock:
+                self._serial_poll_counts.pop(key, None)
+            return result
+        with self._serial_poll_lock:
+            self._serial_poll_counts[key] = 0
+        return {
+            **result,
+            "pending_job_policy": "wait",
+            "wait_for": [f"{kind}:{ident}"],
+            "next_step": self._serial_next_step(kind, ident, verb="poll wait/status"),
+        }
+
+    def _serial_observe_or_refuse(self, kind: str, ident: str, result: Any) -> Any:
+        if not ident or not isinstance(result, Mapping):
+            return result
+        key = (kind, ident)
+        if not self._is_non_terminal_handle(kind, result):
+            with self._serial_poll_lock:
+                self._serial_poll_counts.pop(key, None)
+            return result
+        with self._serial_poll_lock:
+            count = self._serial_poll_counts.get(key, 0) + 1
+            self._serial_poll_counts[key] = count
+        if count >= 2:
+            handle = f"{kind}:{ident}"
+            raise LeaseRejected(
+                f"strict serial wait mode refused repeated in-turn polling for still-pending {handle}; "
+                f'write .rsi/agent_next.json with {{"wait_for": ["{handle}"], '
+                '"prompt": "Inspect the completed job and continue."} and end your turn immediately '
+                "so the runner waits at zero token cost",
+                "policy",
+            )
+        return {
+            **result,
+            "pending_job_policy": "wait",
+            "wait_for": [f"{kind}:{ident}"],
+            "next_step": self._serial_next_step(kind, ident, verb="call wait/status again"),
+        }
+
+    def _serial_poll_count(self, kind: str, ident: str) -> int:
+        with self._serial_poll_lock:
+            return self._serial_poll_counts.get((kind, ident), 0)
 
     def host_handle(self, req: Mapping[str, Any]) -> dict[str, Any]:
         """Host enters through this gate. Sealed roles such as HEVAL are allowed.
@@ -262,7 +365,7 @@ class AgentGateHandler:
             # relay stamps; the relay strips it.
             idle = (self._layer_action if self._layer_action is not None and not self._as_host
                     and req.get("requester") != RUNNER_REQUESTER
-                    and not (op == "eval.status" and req.get(PROBE_FIELD))
+                    and not (op in {"eval.status", "eval.attempt_status"} and req.get(PROBE_FIELD))
                     and callable(getattr(self._layer_action, "after_eval", None)) else None)
             try:
                 if idle is not None:
@@ -288,14 +391,47 @@ class AgentGateHandler:
             if op.startswith(('train.','infer.')):
                 from multivac_rsi.task_actions import TaskActionError
                 if self._as_host:raise PermissionError('research operation requires an Agent request')
-                selected=self._training_action if op.startswith('train.') else self._inference_action
+                kind, action_op = op.split('.', 1)
+                selected=self._training_action if kind=='train' else self._inference_action
                 if selected is None:raise TaskActionError('research operation is not configured')
-                if self._storage_guard is not None and op.endswith('.submit'):self._storage_guard.check(op)
-                try:return _ok(selected.call(op.split('.',1)[1],{key:value for key,value in req.items() if key!='op'}))
+                if self._storage_guard is not None and action_op=='submit':self._storage_guard.check(op)
+                serial_wait = self._is_agent_serial_wait(req)
+                if serial_wait and action_op == 'submit':
+                    activity_fn = getattr(selected, 'activity', None)
+                    if callable(activity_fn):
+                        counts = activity_fn() or {}
+                        if int(counts.get('active') or 0) > 0:
+                            raise LeaseRejected(
+                                f"strict serial wait mode allows one active {kind} job at a time; "
+                                "wait for the active job to finish by ending your turn with .rsi/agent_next.json "
+                                "so the runner parks at zero token cost",
+                                "policy",
+                            )
+                clean_payload = {
+                    key: value for key, value in req.items()
+                    if key not in {'op', 'requester', PROBE_FIELD}
+                }
+                if serial_wait and action_op == 'wait':
+                    jid = str(clean_payload.get('job_id') or '')
+                    if jid and self._serial_poll_count(kind, jid) >= 1:
+                        # Already warned once for this handle: switch to status so it runs inside the sanitized try/except without sleeping.
+                        action_op = 'status'
+                        clean_payload = {'job_id': jid}
+                    else:
+                        clean_payload['timeout_s'] = self._clamp_serial_wait_timeout(clean_payload.get('timeout_s'))
+                try:
+                    res = selected.call(action_op, clean_payload)
                 except (TaskActionError,LeaseRejected):raise  # written for the Agent, e.g. evaluation policy
                 except Exception as error:
                     _LOG.error('research operation %s failed',op,exc_info=error)
                     raise TaskActionError('research operation failed; private diagnostics retained') from error
+                if serial_wait and isinstance(res, Mapping):
+                    jid = str(res.get('job_id') or clean_payload.get('job_id') or '')
+                    if action_op == 'submit':
+                        res = self._serial_annotate_submit(kind, jid, res)
+                    elif action_op in {'status', 'wait'}:
+                        res = self._serial_observe_or_refuse(kind, jid, res)
+                return _ok(res)
             if op.startswith("layer."):
                 from multivac_rsi.child_runs import ChildRunError
                 if self._as_host:
@@ -439,8 +575,19 @@ class AgentGateHandler:
                 answer = {**answer, "next_step": "this attempt identity holds a submission that is "
                                                  "not the one your training handoff recorded; "
                                                  "evaluate the candidate under a new attempt_id"}
+            elif self._is_agent_serial_wait(req) and isinstance(identifier, str) and identifier:
+                answer = self._serial_observe_or_refuse("eval", identifier, answer)
             return _ok(answer)
         if op == "eval.wait":
+            aid = req.get("attempt_id")
+            if self._is_agent_serial_wait(req) and isinstance(aid, str) and aid:
+                if self._serial_poll_count("eval", aid) >= 1:
+                    st_ans = broker.attempt_status(req)
+                    return _ok(self._serial_observe_or_refuse("eval", aid, st_ans))
+                capped_req = dict(req)
+                capped_req["timeout_s"] = self._clamp_serial_wait_timeout(capped_req.get("timeout_s"))
+                ans = broker.wait_attempt(capped_req)
+                return _ok(self._serial_observe_or_refuse("eval", aid, ans))
             return _ok(broker.wait_attempt(req))
         if op == "eval.cancel":
             return _ok(broker.cancel_attempt(req))
@@ -455,7 +602,11 @@ class AgentGateHandler:
                 raise LeaseRejected(
                     "attempt_id " + str(identifier) + " belongs to a training evaluation handoff; "
                     "observe it with eval.attempt_status, or submit a candidate under a new attempt_id", "policy")
-            return _ok(broker.submit_attempt(req, requester=Requester.HOST if self._as_host else Requester.AGENT))
+            submitted = broker.submit_attempt(req, requester=Requester.HOST if self._as_host else Requester.AGENT)
+            if self._is_agent_serial_wait(req) and isinstance(submitted, Mapping):
+                aid = str(submitted.get("attempt_id") or "")
+                submitted = self._serial_annotate_submit("eval", aid, submitted)
+            return _ok(submitted)
         if op == "eval.submit_reference":
             return _ok(broker.submit_reference(req, requester=Requester.HOST if self._as_host else Requester.AGENT))
         if op == "eval.last_result":
@@ -883,6 +1034,9 @@ class AgentGateServer:
 
     def set_observation_action(self, action) -> None:
         self._handler.set_observation_action(action)
+
+    def set_pending_job_policy(self, policy: str) -> None:
+        self._handler.set_pending_job_policy(policy)
 
     def set_trajectory(self, journal: Any | None) -> None:
         """Attach the Host Monitor journal. Gate audit JSONL stays argv-free."""

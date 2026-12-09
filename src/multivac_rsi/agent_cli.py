@@ -1127,7 +1127,7 @@ def build_parser() -> argparse.ArgumentParser:
             operation.add_argument('--path',required=True,help='request JSON file relative to submission workspace, not the probe-items file')
             operation.add_argument('--request-id',required=True,help='stable ID: 1-128 letters/digits/underscore/dot/hyphen, starting with a letter or digit; not JSON')
         if command in {'status','wait'}:operation.add_argument('job_id')
-        operation.add_argument('--timeout',type=float,default=30)
+        operation.add_argument('--timeout',type=float,default=120)
         operation.set_defaults(func=cmd_training,operation_namespace='infer')
     train=sub.add_parser('train',help='configured Agent-requested training')
     train_sub=train.add_subparsers(dest='train_cmd',required=True)
@@ -1141,7 +1141,7 @@ def build_parser() -> argparse.ArgumentParser:
             operation.add_argument('--attempt-id',required=True)
             operation.add_argument('--rationale',required=True)
             operation.add_argument('--changed-surface',required=True)
-        operation.add_argument('--timeout',type=float,default=30)
+        operation.add_argument('--timeout',type=float,default=120)
         operation.set_defaults(func=cmd_training)
     layer = sub.add_parser("layer", help="this layer's place in a layer stack: observe the layers below, "
                            "decide at an activation")

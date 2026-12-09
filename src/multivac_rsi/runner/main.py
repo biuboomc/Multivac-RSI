@@ -384,15 +384,17 @@ def _runner_handle_probe(*, gate=None):
         return None
     active_gate = gate or RunnerGate()
 
+    from multivac_rsi.agent_gate import PROBE_FIELD
+
     def probe(kind: str, identifier: str) -> dict:
         if kind == "eval":
-            req = {"op": "eval.attempt_status", "attempt_id": identifier}
+            req = {"op": "eval.attempt_status", "attempt_id": identifier, PROBE_FIELD: True}
         elif kind == "train":
-            req = {"op": "train.status", "job_id": identifier}
+            req = {"op": "train.status", "job_id": identifier, PROBE_FIELD: True}
         elif kind == "infer":
-            req = {"op": "infer.status", "job_id": identifier}
+            req = {"op": "infer.status", "job_id": identifier, PROBE_FIELD: True}
         elif kind == "lease":
-            req = {"op": "lease.state", "id": identifier}
+            req = {"op": "lease.state", "id": identifier, PROBE_FIELD: True}
         else:
             return {"ok": False, "error": {"type": "ValueError", "code": "invalid", "message": f"unsupported handle kind: {kind}"}}
         try:
@@ -863,6 +865,22 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
                     raise ValueError('native continuation requires its original recorded input')
         else:
             prompt = prepare_turn_prompt(workdir, raw_prompt, engine_id=args.harness)
+        pending_job_policy = _pending_job_policy(
+            start_cfg.get(
+                "pending_job_policy",
+                inventory.get("pending_job_policy") if isinstance(inventory, dict) else None,
+            )
+        )
+        if pending_job_policy == "wait" and layer_role != "layer":
+            serial_notice = (
+                "[platform notice] Strict serial wait mode (pending_job_policy=wait) is active. "
+                "After submitting a train, infer, or async eval job, do NOT poll wait/status in a "
+                "shell loop inside your turn. Immediately write .rsi/agent_next.json with "
+                '{"wait_for": ["train:<job_id>"], "prompt": "<your next step>"} '
+                "(or eval:<attempt_id> / infer:<job_id> / lease:<lease_id>) and end your turn "
+                "so the runner waits at zero token cost until the job finishes."
+            )
+            prompt = (prompt + "\n\n" + serial_notice) if prompt else serial_notice
         if layer_role == "layer":
             from multivac_rsi.runner.own_loop import (
                 layer_fresh_session_recovery_notice,
@@ -947,12 +965,7 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
                     empty_turn_backoff=empty_turn_backoff_for(stop),
                     handle_probe=_runner_handle_probe(),
                     handle_poll_s=_seconds("RSI_HANDLE_POLL_S", 15.0) or 15.0,
-                    pending_job_policy=_pending_job_policy(
-                        start_cfg.get(
-                            "pending_job_policy",
-                            inventory.get("pending_job_policy") if isinstance(inventory, dict) else None,
-                        )
-                    ),
+                    pending_job_policy=pending_job_policy,
                 )
                 if loop_part is not None:
                     report = {**report, "loop_positions": dict(loop_part)}

@@ -673,6 +673,8 @@ def _run_agent_process(host: object, spec: AgentProcessSpec, *, credential_overr
     bind_agent_runtime_authority(host, env)
     # Linux Unix sockets have a short pathname limit; shared-storage run roots
     # commonly exceed it. This local transport uses a short ephemeral address.
+    if (env.get("RSI_PENDING_JOB_POLICY") or "").strip():
+        host.bind_pending_job_policy(env["RSI_PENDING_JOB_POLICY"])
     gate = host.agent_gate_path or host.start_agent_gate(Path(tempfile.gettempdir()) / ("multivac-rsi-" + uuid.uuid4().hex + ".sock"), listen_tcp="")
     env["RSI_AGENT_GATE"] = str(gate)
     # No image here: the runner's refusals name a PATH to fix, not an image to rebuild.

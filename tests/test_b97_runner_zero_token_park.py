@@ -491,10 +491,10 @@ def test_runner_main_pending_job_policy_and_handle_probe(monkeypatch):
     assert probe("infer", "inf-2")["ok"] is True
     assert probe("lease", "l-3")["ok"] is True
     assert seen_calls == [
-        {"op": "eval.attempt_status", "attempt_id": "att-9"},
-        {"op": "train.status", "job_id": "tr-1"},
-        {"op": "infer.status", "job_id": "inf-2"},
-        {"op": "lease.state", "id": "l-3"},
+        {"op": "eval.attempt_status", "attempt_id": "att-9", "_runner_probe": True},
+        {"op": "train.status", "job_id": "tr-1", "_runner_probe": True},
+        {"op": "infer.status", "job_id": "inf-2", "_runner_probe": True},
+        {"op": "lease.state", "id": "l-3", "_runner_probe": True},
     ]
     transient = probe("infer", "net-err")
     assert transient["ok"] is False and transient["error"]["code"] == "transient"
