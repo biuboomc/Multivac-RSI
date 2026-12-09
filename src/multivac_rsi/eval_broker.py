@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+from collections import OrderedDict
 import json
 import math
 import re
@@ -636,6 +637,9 @@ class EvalBroker:
     evaluation_adapter: Any = None
     evaluation_backend: Any = None
     _evaluation_capabilities: Any = field(default=None, init=False, repr=False)
+    _pool_designation_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+    _pool_designation_cache: OrderedDict = field(default_factory=OrderedDict, init=False, repr=False)
+    _pool_designation_inflight: dict = field(default_factory=dict, init=False, repr=False)
     evaluation_target: Mapping[str, object] = field(default_factory=dict)
     # Optional Host-owned object for artifact types whose scorer needs the
     # submitted path (for example PostTrainBench final_model).  Keeping the
@@ -4068,20 +4072,74 @@ class EvalBroker:
             "base_revision": base_revision,
         }
 
+    _POOL_DESIGNATION_CACHE_LIMIT = 16
+
     def _pool_designation(self, pool, *, baseline_contends=False):
         """The bound ``pool_ranker``'s designation over ``pool``, or None when none is bound.
 
         A ranker that fails is reported as ``{"error": ...}`` rather than
         raised: the order is advice to readers of the run, and a scored round
         must not be lost to it.
+
+        Successful designations are cached per immutable pool snapshot and
+        coalesced via singleflight so periodic ``eval.status`` polls (e.g.
+        every 15 s) do not repeatedly re-rank large pools or trigger LRU
+        thrashing when pool size exceeds backend attempt-cache capacity.
         """
-        if self.pool_ranker is None or not pool:
+        ranker = self.pool_ranker
+        if ranker is None or not pool:
             return None
+        pool_tuple = tuple(pool)
+        cache_key = (
+            id(ranker),
+            bool(baseline_contends),
+            tuple(
+                (
+                    str((item or {}).get("attempt_id") or ""),
+                    str((item or {}).get("evaluation_run_dir") or ""),
+                    (item or {}).get("score"),
+                )
+                for item in pool_tuple
+            ),
+        )
+        with self._pool_designation_lock:
+            hit = self._pool_designation_cache.get(cache_key)
+            if hit is not None:
+                self._pool_designation_cache.move_to_end(cache_key)
+                return copy.deepcopy(hit)
+            inflight = self._pool_designation_inflight.get(cache_key)
+            if inflight is None:
+                inflight = {"event": threading.Event(), "result": None}
+                self._pool_designation_inflight[cache_key] = inflight
+                leader = True
+            else:
+                leader = False
+
+        if not leader:
+            inflight["event"].wait()
+            return copy.deepcopy(inflight["result"])
+
+        outcome: dict[str, Any] | None = None
         try:
-            ranked = self.pool_ranker(tuple(pool), baseline_contends=baseline_contends)
-        except Exception as error:  # noqa: BLE001 -- recorded on the result, never raised
-            return {"error": "%s: %s" % (type(error).__name__, error)}
-        return dict(ranked) if isinstance(ranked, Mapping) else None
+            try:
+                ranked = ranker(pool_tuple, baseline_contends=baseline_contends)
+                outcome = dict(ranked) if isinstance(ranked, Mapping) else None
+            except Exception as error:  # noqa: BLE001 -- recorded on the result, never raised
+                outcome = {"error": "%s: %s" % (type(error).__name__, error)}
+            if outcome is not None and "error" not in outcome:
+                stored = copy.deepcopy(outcome)
+                with self._pool_designation_lock:
+                    self._pool_designation_cache[cache_key] = stored
+                    self._pool_designation_cache.move_to_end(cache_key)
+                    while len(self._pool_designation_cache) > self._POOL_DESIGNATION_CACHE_LIMIT:
+                        self._pool_designation_cache.popitem(last=False)
+            inflight["result"] = outcome
+            return copy.deepcopy(outcome)
+        finally:
+            with self._pool_designation_lock:
+                if self._pool_designation_inflight.get(cache_key) is inflight:
+                    del self._pool_designation_inflight[cache_key]
+            inflight["event"].set()
 
     def _pool_improved(self, attempt_id, aggregate):
         """``improved`` under a pool score, and what the Agent is told beside it.
