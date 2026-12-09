@@ -367,6 +367,42 @@ def _score_stop_retries() -> int:
     return _retry_bound("RSI_SCORE_STOP_RETRIES" if configured else "RSI_AGENT_CONTINUATION_RETRIES")
 
 
+def _pending_job_policy(raw: object = None) -> str:
+    """How the runner handles pending background jobs between turns: 'async' or 'wait'."""
+    value = raw if raw is not None else os.environ.get("RSI_PENDING_JOB_POLICY", "").strip()
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return "async"
+    if not isinstance(value, str) or value.strip().lower() not in {"async", "wait"}:
+        raise ValueError("pending_job_policy / RSI_PENDING_JOB_POLICY must be 'async' or 'wait'")
+    return value.strip().lower()
+
+
+def _runner_handle_probe(*, gate=None):
+    """Build a RunnerGate-backed handle status probe for zero-token waits."""
+    from multivac_rsi.runner.gate_wait import RunnerGate, gate_configured
+    if gate is None and not gate_configured():
+        return None
+    active_gate = gate or RunnerGate()
+
+    def probe(kind: str, identifier: str) -> dict:
+        if kind == "eval":
+            req = {"op": "eval.attempt_status", "attempt_id": identifier}
+        elif kind == "train":
+            req = {"op": "train.status", "job_id": identifier}
+        elif kind == "infer":
+            req = {"op": "infer.status", "job_id": identifier}
+        elif kind == "lease":
+            req = {"op": "lease.state", "id": identifier}
+        else:
+            return {"ok": False, "error": {"type": "ValueError", "code": "invalid", "message": f"unsupported handle kind: {kind}"}}
+        try:
+            return active_gate.call(req, wait_s=30.0, label=req["op"])
+        except (RuntimeError, OSError) as error:
+            return {"ok": False, "error": {"type": type(error).__name__, "code": "transient", "message": str(error)}}
+
+    return probe
+
+
 def _gate_call(request, gate=None):
     """One runner call on the gate; a lost connection is an answer, the session deadline is not."""
     from multivac_rsi.runner.gate_wait import RunnerGate
@@ -746,6 +782,8 @@ def _start_config(args, *, workdir: Path | None = None) -> dict:
                 and not start_cfg.get("fresh_session")
             ):
                 start_cfg["resume_checkpoint"] = str(staged_doc["resume_checkpoint"])
+            if staged_doc.get("pending_job_policy") is not None and "pending_job_policy" not in start_cfg:
+                start_cfg["pending_job_policy"] = staged_doc["pending_job_policy"]
     cli_resume_ckpt = getattr(args, "resume_checkpoint", None) or os.environ.get("RSI_RESUME_CHECKPOINT")
     if cli_resume_ckpt and "resume_checkpoint" not in start_cfg and not start_cfg.get("fresh_session"):
         start_cfg["resume_checkpoint"] = str(cli_resume_ckpt)
@@ -907,6 +945,14 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
                     layer_hold=_layer_hold(session_deadline_at=_session_deadline_at()),
                     after_turn=_trace_snapshot,
                     empty_turn_backoff=empty_turn_backoff_for(stop),
+                    handle_probe=_runner_handle_probe(),
+                    handle_poll_s=_seconds("RSI_HANDLE_POLL_S", 15.0) or 15.0,
+                    pending_job_policy=_pending_job_policy(
+                        start_cfg.get(
+                            "pending_job_policy",
+                            inventory.get("pending_job_policy") if isinstance(inventory, dict) else None,
+                        )
+                    ),
                 )
                 if loop_part is not None:
                     report = {**report, "loop_positions": dict(loop_part)}

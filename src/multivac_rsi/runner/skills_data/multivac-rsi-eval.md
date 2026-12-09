@@ -16,7 +16,7 @@ multivac-rsi eval last-result
 multivac-rsi eval submit-attempt --kind final_model --path artifacts/model-002 --async \
   --rationale "my chosen revision" --changed-surface weights
 multivac-rsi eval attempt-status <attempt-id>
-multivac-rsi eval wait <attempt-id> --timeout 30
+multivac-rsi eval wait <attempt-id> --timeout 120
 multivac-rsi eval last-result
 multivac-rsi eval request-final --attempt-id <attempt-id>
 ```
@@ -33,6 +33,18 @@ multivac-rsi eval request-final --attempt-id <attempt-id>
 An async submission returns a handle. Wait/status observes that same job;
 an observation timeout does not cancel it or start another evaluation.
 Read projected feedback yourself before choosing the next experiment.
+
+When an evaluation, training, inference, or lease job may queue or run for
+several minutes:
+- **Parallel development (async)**: keep preparing the next hypothesis or code
+  changes in subsequent turns. When a background job finishes during your turn,
+  the runner pushes a `[platform notice]` completion update at the turn boundary.
+- **Zero-token wait (parking)**: if you have no parallel work left, do **not**
+  loop short `wait` calls in your shell across turns. Write `.rsi/agent_next.json`
+  with `{"wait_for": ["eval:<attempt-id>"], "wake_on": "any", "prompt": "<next step>"}`
+  (also supports `train:<job-id>`, `infer:<job-id>`, `lease:<lease-id>`,
+  `"wake_on": "all"`, and optional `"wait_timeout_s"`). The runner parks at zero
+  token cost until the handle(s) complete and wakes your session with their status.
 
 Final selection requires an explicit completed attempt ID; there is no latest
 candidate default. The attempt cap rejects more evaluations, but you can still

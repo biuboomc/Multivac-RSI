@@ -203,11 +203,259 @@ def _is_empty_max_tokens_turn(result: Any) -> tuple[bool, str | None]:
     return False, None
 
 
+WAIT_HANDLE_KINDS = frozenset({"eval", "train", "infer", "lease"})
+WAKE_ON_MODES = frozenset({"any", "all"})
+PENDING_JOB_POLICIES = frozenset({"async", "wait"})
+MAX_WAIT_HANDLES = 32
+MAX_WAIT_HANDLE_ID_LEN = 256
+DEFAULT_WAIT_RESUME_PROMPT = (
+    "The awaited background job(s) updated. Inspect the status notice above and continue."
+)
+_EVAL_TERMINAL_STATES = frozenset({"completed", "failed", "cancelled", "canceled", "error"})
+_JOB_TERMINAL_STATES = frozenset({"completed", "failed", "cancelled", "canceled", "unresolved", "abandoned", "error"})
+_LEASE_READY_OR_TERMINAL_STATES = frozenset({
+    "ready", "running", "collecting", "released", "rejected", "timeout", "failed", "killed",
+    "completed", "cancelled", "canceled", "expired", "error",
+})
+_PERMANENT_PROBE_CODES = frozenset({"policy", "invalid", "not_configured", "not_found"})
+_PERMANENT_PROBE_TYPES = frozenset({"TaskActionError", "EvalBrokerError", "LeaseRejected", "KeyError", "ValueError"})
+
+
 @dataclass(frozen=True)
 class AgentContinuation:
     state: str
     prompt: str | None = None
     error: str | None = None
+    wait_for: tuple[str, ...] = ()
+    wake_on: str = "any"
+    wait_timeout_s: float | None = None
+
+
+def _split_handle(spec: str) -> tuple[str, str]:
+    kind, _, identifier = spec.partition(":")
+    return kind, identifier
+
+
+def _parse_wait_spec(raw: Mapping[str, Any]) -> tuple[tuple[str, ...], str, float | None, str | None]:
+    """Validate optional zero-token wait fields in ``.rsi/agent_next.json``."""
+    raw_handles = raw.get("wait_for")
+    if raw_handles is None:
+        if "wake_on" in raw or "wait_timeout_s" in raw:
+            return (), "any", None, "wake_on and wait_timeout_s require wait_for"
+        return (), "any", None, None
+    if not isinstance(raw_handles, list) or not raw_handles:
+        return (), "any", None, "wait_for must be a non-empty list of '<kind>:<id>' handles"
+    if len(raw_handles) > MAX_WAIT_HANDLES:
+        return (), "any", None, f"wait_for may list at most {MAX_WAIT_HANDLES} handles"
+    handles: list[str] = []
+    seen: set[str] = set()
+    for item in raw_handles:
+        if not isinstance(item, str):
+            return (), "any", None, "wait_for entries must be strings of form '<kind>:<id>'"
+        spec = item.strip()
+        kind, sep, identifier = spec.partition(":")
+        if (
+            not sep
+            or kind not in WAIT_HANDLE_KINDS
+            or not identifier
+            or len(identifier) > MAX_WAIT_HANDLE_ID_LEN
+            or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in identifier)
+        ):
+            return (), "any", None, (
+                f"invalid wait_for handle {item!r}; expected '<kind>:<id>' with kind in "
+                "eval, train, infer, lease"
+            )
+        normalized = f"{kind}:{identifier}"
+        if normalized not in seen:
+            seen.add(normalized)
+            handles.append(normalized)
+    raw_wake = raw.get("wake_on", "any")
+    if not isinstance(raw_wake, str) or raw_wake.strip().lower() not in WAKE_ON_MODES:
+        return (), "any", None, "wake_on must be 'any' or 'all'"
+    wake_on = raw_wake.strip().lower()
+    raw_timeout = raw.get("wait_timeout_s")
+    wait_timeout_s: float | None = None
+    if raw_timeout is not None:
+        if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, (int, float)):
+            return (), "any", None, "wait_timeout_s must be a positive finite number of seconds"
+        wait_timeout_s = float(raw_timeout)
+        if not math.isfinite(wait_timeout_s) or wait_timeout_s <= 0:
+            return (), "any", None, "wait_timeout_s must be a positive finite number of seconds"
+    return tuple(handles), wake_on, wait_timeout_s, None
+
+
+def _handle_ready(kind: str, response: Mapping[str, Any] | None) -> tuple[bool, str, dict[str, Any]]:
+    """Return ``(ready, status_label, summary_dict)`` for one Gate status probe."""
+    if not isinstance(response, Mapping):
+        return False, "probe_unavailable", {}
+    if not response.get("ok"):
+        err = response.get("error") if isinstance(response.get("error"), Mapping) else {}
+        code = str(err.get("code") or "").strip().lower()
+        typ = str(err.get("type") or "").strip()
+        msg = str(err.get("message") or err.get("error") or typ or code or "error").strip()
+        if code in _PERMANENT_PROBE_CODES or typ in _PERMANENT_PROBE_TYPES:
+            return True, "error", {"error": msg[:240], **({"code": code} if code else {})}
+        return False, "probe_retry", {"error": msg[:120]}
+    res = response.get("result")
+    if not isinstance(res, Mapping):
+        return False, "unknown", {}
+    if kind == "eval":
+        if res.get("submission_absent") is True:
+            return True, "absent", {"submission_absent": True}
+        status = str(res.get("status") or "").strip().lower() or "unknown"
+        ready = res.get("terminal") is True or status in _EVAL_TERMINAL_STATES
+        info: dict[str, Any] = {"status": status}
+        if res.get("score") is not None:
+            info["score"] = res.get("score")
+        if res.get("failure"):
+            info["failure"] = res.get("failure")
+        return ready, status, info
+    if kind in {"train", "infer"}:
+        if res.get("abandoned") is True:
+            return True, "abandoned", {"state": "abandoned", "abandoned": True}
+        state = str(res.get("state") or res.get("status") or "").strip().lower() or "unknown"
+        ready = state in _JOB_TERMINAL_STATES
+        info = {"state": state}
+        if isinstance(res.get("failure"), Mapping) and res["failure"].get("code"):
+            info["failure_code"] = str(res["failure"]["code"])
+        return ready, state, info
+    if kind == "lease":
+        state = str(res.get("state") or "").strip().lower() or "unknown"
+        ready = state in _LEASE_READY_OR_TERMINAL_STATES
+        return ready, state, {"state": state}
+    return False, "unknown", {}
+
+
+def _format_handle_wait_notice(
+    *,
+    woke: str,
+    waited_s: float,
+    wake_on: str,
+    states: Mapping[str, Mapping[str, Any]],
+    mode: str = "explicit",
+) -> str:
+    """Concise platform status notice injected when a zero-token wait wakes."""
+    header = (
+        f"[platform notice] Pending background work updated ({woke}, waited {round(waited_s)}s):"
+        if mode == "auto_pending"
+        else f"[platform notice] Zero-token wait woke ({woke}, waited {round(waited_s)}s, wake_on={wake_on}):"
+    )
+    lines = [header]
+    for handle, info in states.items():
+        label = str(info.get("label") or info.get("status") or info.get("state") or "unknown")
+        extras: list[str] = []
+        if info.get("score") is not None:
+            extras.append(f"score={info['score']}")
+        if info.get("failure_code"):
+            extras.append(f"failure={info['failure_code']}")
+        elif info.get("error"):
+            extras.append(f"error={info['error']}")
+        suffix = f" ({', '.join(extras)})" if extras else ""
+        lines.append(f"- {handle}: {label}{suffix}")
+    return "\n".join(lines)
+
+
+def _record_handle_wait(
+    workdir: Path,
+    session_id: str,
+    turn: int,
+    *,
+    handles: Sequence[str],
+    wake_on: str,
+    waited_s: float,
+    woke: str,
+    states: Mapping[str, Any],
+    mode: str = "explicit",
+) -> None:
+    """Append one ``handle_wait`` audit record; failure never alters control flow."""
+    try:
+        trace = Path(workdir) / ".rsi" / "harness_trajectory.jsonl"
+        trace.parent.mkdir(exist_ok=True)
+        with trace.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps({
+                "event": "handle_wait",
+                "mode": mode,
+                "session_id": session_id,
+                "turn": turn,
+                "handles": list(handles),
+                "wake_on": wake_on,
+                "waited_s": round(waited_s),
+                "woke": woke,
+                "states": {k: (v.get("label") if isinstance(v, Mapping) else str(v)) for k, v in states.items()},
+            }) + "\n")
+    except OSError:
+        pass
+
+
+def _extract_pending_snapshot(state: Mapping[str, Any]) -> tuple[dict[str, str], int, int, int]:
+    """Extract ``(pending_eval_statuses, active_jobs, finished_jobs, completed_attempts)``."""
+    pending: dict[str, str] = {}
+    raw_evals = state.get("evaluations")
+    if isinstance(raw_evals, list):
+        for item in raw_evals:
+            if not isinstance(item, Mapping):
+                continue
+            aid = item.get("attempt_id")
+            if not isinstance(aid, str) or not aid:
+                continue
+            status = str(item.get("status") or "").strip().lower() or "unknown"
+            is_terminal = item.get("terminal") is True or status in _EVAL_TERMINAL_STATES
+            if not is_terminal:
+                pending[aid] = status
+    jobs = state.get("agent_jobs") if isinstance(state.get("agent_jobs"), Mapping) else {}
+    active_jobs = int(jobs.get("active") or 0)
+    finished_jobs = int(jobs.get("finished") or 0)
+    completed = int(state.get("completed_attempts") or 0)
+    return pending, active_jobs, finished_jobs, completed
+
+
+def _background_completion_notice(
+    prev_pending: Mapping[str, str] | None,
+    prev_active_jobs: int | None,
+    prev_finished_jobs: int | None,
+    prev_completed: int | None,
+    state: Mapping[str, Any],
+    *,
+    skip_handles: frozenset[str] = frozenset(),
+) -> str | None:
+    """Detect async background evaluations/jobs that finished while the Agent developed in parallel."""
+    if prev_pending is None or prev_active_jobs is None or prev_finished_jobs is None or prev_completed is None:
+        return None
+    cur_evals: dict[str, Mapping[str, Any]] = {}
+    raw_evals = state.get("evaluations")
+    if isinstance(raw_evals, list):
+        for item in raw_evals:
+            if isinstance(item, Mapping) and isinstance(item.get("attempt_id"), str) and item["attempt_id"]:
+                cur_evals[item["attempt_id"]] = item
+    completed_evals: list[str] = []
+    cur_completed = int(state.get("completed_attempts") or 0)
+    for aid in sorted(prev_pending):
+        if f"eval:{aid}" in skip_handles:
+            continue
+        item = cur_evals.get(aid)
+        if item is not None:
+            status = str(item.get("status") or "").strip().lower() or "unknown"
+            if item.get("terminal") is True or status in _EVAL_TERMINAL_STATES:
+                score = item.get("score")
+                detail = f"{status}, score={score}" if score is not None else status
+                completed_evals.append(f"{aid} ({detail})")
+        elif cur_completed > prev_completed:
+            completed_evals.append(f"{aid} (completed)")
+    jobs = state.get("agent_jobs") if isinstance(state.get("agent_jobs"), Mapping) else {}
+    cur_finished_jobs = int(jobs.get("finished") or 0)
+    jobs_delta = cur_finished_jobs - prev_finished_jobs if prev_active_jobs > 0 and cur_finished_jobs > prev_finished_jobs else 0
+    if not completed_evals and jobs_delta <= 0:
+        return None
+    parts: list[str] = []
+    if completed_evals:
+        parts.append("evaluations finished: " + ", ".join(completed_evals))
+    if jobs_delta > 0:
+        parts.append(f"background train/infer jobs finished: +{jobs_delta} (total finished={cur_finished_jobs})")
+    return (
+        "[platform notice] Background work completed during your turn — "
+        + "; ".join(parts)
+        + ". Inspect results before deciding your next step."
+    )
 
 
 def continuation_from_turn(result: Any, workdir: Path) -> AgentContinuation:
@@ -226,7 +474,18 @@ def continuation_from_turn(result: Any, workdir: Path) -> AgentContinuation:
             return AgentContinuation("invalid", error="Agent continuation must be an object")
         if raw.get("stop") is True:
             return AgentContinuation("stop")
+        wait_for, wake_on, wait_timeout_s, wait_error = _parse_wait_spec(raw)
+        if wait_error is not None:
+            return AgentContinuation("invalid", error=wait_error)
         prompt = _text(raw.get("prompt"))
+        if wait_for:
+            return AgentContinuation(
+                "continue",
+                prompt if prompt is not None else DEFAULT_WAIT_RESUME_PROMPT,
+                wait_for=wait_for,
+                wake_on=wake_on,
+                wait_timeout_s=wait_timeout_s,
+            )
         return AgentContinuation("continue", prompt) if prompt is not None else AgentContinuation("invalid", error="Agent continuation requires prompt or stop=true")
     for msg in getattr(result, "messages", ()) or ():
         meta = getattr(msg, "meta", None) or {}
@@ -429,6 +688,9 @@ def run_owned_session(
     after_turn: Callable[[int], None] | None = None,
     empty_turn_backoff: EmptyTurnBackoff | None = None,
     finish_poll_s: float | None = 15.0,
+    handle_probe: Callable[[str, str], Mapping[str, Any]] | None = None,
+    handle_poll_s: float = 15.0,
+    pending_job_policy: str = "async",
     _finish_stopper=None,
 ) -> dict[str, Any]:
     """Follow Agent-authored continuation under the configured stop policy.
@@ -483,6 +745,10 @@ def run_owned_session(
         raise ValueError('score stop retries must be a non-negative integer')
     if type(driver_retries) is not int or driver_retries < 0:
         raise ValueError('driver retries must be a non-negative integer')
+    if isinstance(handle_poll_s, bool) or not isinstance(handle_poll_s, (int, float)) or not math.isfinite(handle_poll_s) or handle_poll_s <= 0:
+        raise ValueError("handle_poll_s must be a positive finite number of seconds")
+    if pending_job_policy not in PENDING_JOB_POLICIES:
+        raise ValueError("pending_job_policy must be 'async' or 'wait'")
 
     def progress() -> dict[str, Any]:
         if progress_reader is not None:
@@ -556,6 +822,10 @@ def run_owned_session(
     #: turn gets (``None``: the first rung). See :class:`EmptyTurnBackoff`.
     baseline = None
     empty_wait = None
+    prev_pending_evals: dict[str, str] | None = None
+    prev_active_jobs: int | None = None
+    prev_finished_jobs: int | None = None
+    prev_completed: int | None = None
     #: A score stop with no target and no cap: only the operator, the wall or the
     #: platform ends it, never the Agent's asking (see the stop branch below).
     open_ended = (stop.mode == "score" and stop.threshold is None
@@ -777,6 +1047,7 @@ def run_owned_session(
                     "Read the current evaluation status and continue by writing .rsi/agent_next.json "
                     "with {\"prompt\": \"<your next step>\"}."
                 )
+            prev_pending_evals, prev_active_jobs, prev_finished_jobs, prev_completed = _extract_pending_snapshot(state)
             continue
         empty_max_tokens, max_tokens_finish = _is_empty_max_tokens_turn(result)
         if (
@@ -858,7 +1129,298 @@ def run_owned_session(
         if decision.prompt is not None:
             early_stops = 0
         current = next_prompt
-        if empty_turn_backoff is not None:
+        async_notice = _background_completion_notice(
+            prev_pending_evals,
+            prev_active_jobs,
+            prev_finished_jobs,
+            prev_completed,
+            state,
+            skip_handles=frozenset(decision.wait_for),
+        )
+        parked_wait = False
+        if decision.wait_for:
+            if handle_probe is None:
+                current = (
+                    "[platform notice] Zero-token wait was requested for "
+                    + ", ".join(decision.wait_for)
+                    + ", but no Gate handle probe is configured in this runner; continuing immediately."
+                    + "\n\n[your own continuation]\n"
+                    + current
+                )
+            else:
+                waited_s = 0.0
+                handle_states: dict[str, dict[str, Any]] = {}
+                ready_flags: dict[str, bool] = {}
+
+                def _probe_all() -> None:
+                    for spec in decision.wait_for:
+                        if ready_flags.get(spec):
+                            continue
+                        kind, ident = _split_handle(spec)
+                        resp = handle_probe(kind, ident)
+                        is_ready, label, info = _handle_ready(kind, resp)
+                        ready_flags[spec] = is_ready
+                        handle_states[spec] = {"label": label, **info}
+
+                def _wait_satisfied() -> bool:
+                    if decision.wake_on == "all":
+                        return all(ready_flags.get(spec, False) for spec in decision.wait_for)
+                    return any(ready_flags.get(spec, False) for spec in decision.wait_for)
+
+                _probe_all()
+                woke = "handles_ready" if _wait_satisfied() else "elapsed"
+                while not _wait_satisfied():
+                    if time_stop(finish_at):
+                        woke = "deadline"
+                        break
+                    if decision.wait_timeout_s is not None and waited_s >= decision.wait_timeout_s:
+                        woke = "timeout"
+                        break
+                    step = float(handle_poll_s)
+                    if decision.wait_timeout_s is not None:
+                        step = min(step, max(0.0, decision.wait_timeout_s - waited_s))
+                    left = min_remaining_s(finish_at)
+                    if left is not None:
+                        if left <= 0:
+                            woke = "deadline"
+                            break
+                        step = min(step, left)
+                    if step <= 0:
+                        woke = "timeout" if decision.wait_timeout_s is not None else "deadline"
+                        break
+                    sleep(step)
+                    waited_s += step
+                    if after_turn is not None:
+                        after_turn(turn)
+                    if time_stop(finish_at):
+                        woke = "deadline"
+                        break
+                    try:
+                        latest = progress()
+                    except Exception:
+                        latest = None
+                    if isinstance(latest, Mapping):
+                        state = latest
+                        completed = int(state.get("completed_attempts") or 0)
+                        if isinstance(state.get("finish_deadline_at"), (int, float)) and not isinstance(
+                                state.get("finish_deadline_at"), bool):
+                            finish_at = float(state["finish_deadline_at"])
+                        if bool(state.get("finish_requested")) or finish_at is not None:
+                            finish_requested = True
+                            woke = "finish_requested"
+                            break
+                        stopped_now = state.get("research_stopped")
+                        if isinstance(stopped_now, Mapping) and stopped_now.get("stop") == "reference_failed_repeatedly":
+                            woke = "research_stopped"
+                            break
+                        if (
+                            layer_hold is not None
+                            and isinstance(state.get("layer_above"), Mapping)
+                            and state["layer_above"].get("state") == "reviewing"
+                        ):
+                            woke = "layer_review"
+                            break
+                    _probe_all()
+                    if _wait_satisfied():
+                        woke = "handles_ready"
+                        break
+                # Only genuine non-timeout waits suppress empty-turn backoff / idle accounting.
+                # Short wait_timeout_s timeouts with zero progress must never bypass anti-spin guards.
+                parked_wait = waited_s > 0.0 and woke != "timeout"
+                _record_handle_wait(
+                    workdir,
+                    session_id,
+                    turn,
+                    handles=decision.wait_for,
+                    wake_on=decision.wake_on,
+                    waited_s=waited_s,
+                    woke=woke,
+                    states=handle_states,
+                    mode="explicit",
+                )
+                if woke == "deadline":
+                    reason = time_stop(finish_at)
+                    if reason:
+                        return {"stop": reason, "turns": turn, "completed_attempts": completed}
+                if woke == "research_stopped":
+                    stopped_now = state.get("research_stopped")
+                    if isinstance(stopped_now, Mapping) and stopped_now.get("stop") == "reference_failed_repeatedly":
+                        return {
+                            "stop": "reference_failed_repeatedly",
+                            "turns": turn,
+                            "completed_attempts": completed,
+                            "infrastructure_failure": {
+                                "stage": "evaluation",
+                                "kind": stopped_now.get("failure"),
+                                "reference_id": stopped_now.get("reference_id"),
+                                "failures": stopped_now.get("failures"),
+                            },
+                        }
+                try:
+                    refreshed = progress()
+                    if isinstance(refreshed, Mapping):
+                        state = refreshed
+                        completed = int(state.get("completed_attempts") or 0)
+                except Exception:
+                    pass
+                if state.get("selected_attempt_id"):
+                    return {"stop": "selected", "turns": turn, "completed_attempts": completed}
+                if woke == "finish_requested" and not state.get("selected_attempt_id"):
+                    if finish_notices < score_stop_retries:
+                        finish_notices += 1
+                        _record_retry(workdir, "operator_finish_notice", session_id, turn, finish_notices, None)
+                        prev_pending_evals, prev_active_jobs, prev_finished_jobs, prev_completed = _extract_pending_snapshot(state)
+                        current = FINISH_NOTICE
+                        continue
+                    return {"stop": "operator_finish", "turns": turn, "completed_attempts": completed,
+                            "finish_notices": finish_notices}
+                wait_notice = _format_handle_wait_notice(
+                    woke=woke,
+                    waited_s=waited_s,
+                    wake_on=decision.wake_on,
+                    states=handle_states,
+                    mode="explicit",
+                )
+                notice_block = wait_notice if not async_notice else wait_notice + "\n\n" + async_notice
+                current = notice_block + "\n\n[your own continuation]\n" + current
+                if parked_wait:
+                    empty_wait = None
+                    baseline = progress_fingerprint(state)
+        elif pending_job_policy == "wait":
+            pending_now, active_jobs_now, finished_jobs_now, completed_now = _extract_pending_snapshot(state)
+            if pending_now or active_jobs_now > 0:
+                waited_s = 0.0
+                tracked_handles = tuple(
+                    [f"eval:{aid}" for aid in sorted(pending_now)]
+                    + ([f"jobs:active={active_jobs_now}"] if active_jobs_now > 0 else [])
+                )
+                woke = "progress"
+                while True:
+                    if time_stop(finish_at):
+                        woke = "deadline"
+                        break
+                    left = min_remaining_s(finish_at)
+                    step = float(handle_poll_s)
+                    if left is not None:
+                        if left <= 0:
+                            woke = "deadline"
+                            break
+                        step = min(step, left)
+                    sleep(step)
+                    waited_s += step
+                    if after_turn is not None:
+                        after_turn(turn)
+                    if time_stop(finish_at):
+                        woke = "deadline"
+                        break
+                    try:
+                        latest = progress()
+                    except Exception:
+                        continue
+                    if not isinstance(latest, Mapping):
+                        continue
+                    state = latest
+                    completed = int(state.get("completed_attempts") or 0)
+                    if isinstance(state.get("finish_deadline_at"), (int, float)) and not isinstance(
+                            state.get("finish_deadline_at"), bool):
+                        finish_at = float(state["finish_deadline_at"])
+                    if bool(state.get("finish_requested")) or finish_at is not None:
+                        finish_requested = True
+                        woke = "finish_requested"
+                        break
+                    stopped_now = state.get("research_stopped")
+                    if isinstance(stopped_now, Mapping) and stopped_now.get("stop") == "reference_failed_repeatedly":
+                        woke = "research_stopped"
+                        break
+                    if (
+                        layer_hold is not None
+                        and isinstance(state.get("layer_above"), Mapping)
+                        and state["layer_above"].get("state") == "reviewing"
+                    ):
+                        woke = "layer_review"
+                        break
+                    cur_pending, cur_active, cur_finished, cur_completed = _extract_pending_snapshot(state)
+                    eval_changed = any(aid not in cur_pending for aid in pending_now) or cur_completed > completed_now
+                    jobs_changed = active_jobs_now > 0 and (cur_finished > finished_jobs_now or cur_active < active_jobs_now)
+                    if eval_changed or jobs_changed:
+                        woke = "handles_ready"
+                        break
+                parked_wait = waited_s > 0.0
+                cur_eval_map = {
+                    item["attempt_id"]: item
+                    for item in (state.get("evaluations") or [])
+                    if isinstance(item, Mapping) and isinstance(item.get("attempt_id"), str)
+                }
+                summary_states: dict[str, dict[str, Any]] = {}
+                for aid in sorted(pending_now):
+                    item = cur_eval_map.get(aid)
+                    if item is not None:
+                        summary_states[f"eval:{aid}"] = {
+                            "label": str(item.get("status") or "unknown"),
+                            **({"score": item["score"]} if item.get("score") is not None else {}),
+                        }
+                    else:
+                        summary_states[f"eval:{aid}"] = {"label": "completed"}
+                if active_jobs_now > 0:
+                    cur_jobs = state.get("agent_jobs") if isinstance(state.get("agent_jobs"), Mapping) else {}
+                    summary_states["agent_jobs"] = {
+                        "label": f"active={int(cur_jobs.get('active') or 0)}, finished={int(cur_jobs.get('finished') or 0)}",
+                    }
+                _record_handle_wait(
+                    workdir,
+                    session_id,
+                    turn,
+                    handles=tracked_handles,
+                    wake_on="any",
+                    waited_s=waited_s,
+                    woke=woke,
+                    states=summary_states,
+                    mode="auto_pending",
+                )
+                if woke == "deadline":
+                    reason = time_stop(finish_at)
+                    if reason:
+                        return {"stop": reason, "turns": turn, "completed_attempts": completed}
+                if woke == "research_stopped":
+                    stopped_now = state.get("research_stopped")
+                    if isinstance(stopped_now, Mapping) and stopped_now.get("stop") == "reference_failed_repeatedly":
+                        return {
+                            "stop": "reference_failed_repeatedly",
+                            "turns": turn,
+                            "completed_attempts": completed,
+                            "infrastructure_failure": {
+                                "stage": "evaluation",
+                                "kind": stopped_now.get("failure"),
+                                "reference_id": stopped_now.get("reference_id"),
+                                "failures": stopped_now.get("failures"),
+                            },
+                        }
+                if state.get("selected_attempt_id"):
+                    return {"stop": "selected", "turns": turn, "completed_attempts": completed}
+                if woke == "finish_requested" and not state.get("selected_attempt_id"):
+                    if finish_notices < score_stop_retries:
+                        finish_notices += 1
+                        _record_retry(workdir, "operator_finish_notice", session_id, turn, finish_notices, None)
+                        prev_pending_evals, prev_active_jobs, prev_finished_jobs, prev_completed = _extract_pending_snapshot(state)
+                        current = FINISH_NOTICE
+                        continue
+                    return {"stop": "operator_finish", "turns": turn, "completed_attempts": completed,
+                            "finish_notices": finish_notices}
+                wait_notice = _format_handle_wait_notice(
+                    woke=woke,
+                    waited_s=waited_s,
+                    wake_on="any",
+                    states=summary_states,
+                    mode="auto_pending",
+                )
+                notice_block = wait_notice if not async_notice else wait_notice + "\n\n" + async_notice
+                current = notice_block + "\n\n[your own continuation]\n" + current
+                empty_wait = None
+                baseline = progress_fingerprint(state)
+        if not parked_wait and async_notice:
+            current = async_notice + "\n\n[your own continuation]\n" + current
+            empty_wait = None
+        if not parked_wait and empty_turn_backoff is not None:
             seen = progress_fingerprint(state)
             if baseline is not None and seen == baseline and turn_s < empty_turn_backoff.short_turn_s:
                 empty_wait = (empty_turn_backoff.first_s if empty_wait is None
@@ -884,7 +1446,7 @@ def run_owned_session(
             else:
                 empty_wait = None
             baseline = seen
-        if own_idle is not None and not finish_requested:
+        if not parked_wait and own_idle is not None and not finish_requested:
             verdict = own_idle.observe(state)
             if verdict["verdict"] == "plateau":
                 _record_retry(workdir, "idle_plateau", session_id, turn, own_idle.reports, None)
@@ -898,6 +1460,7 @@ def run_owned_session(
                         if own_idle.bound.ends else
                         IDLE_CONTINUE_NOTICE.format(seconds=facts["idle_seconds"], report=facts["reports"]))
                 current = text + "\n\n[your own continuation]\n" + current
+        prev_pending_evals, prev_active_jobs, prev_finished_jobs, prev_completed = _extract_pending_snapshot(state)
         if layer_hold is not None:
             notice = layer_hold(stated=current) if hold_takes_reason else layer_hold()
             if isinstance(notice, Mapping) and notice.get("stop"):

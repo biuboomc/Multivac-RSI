@@ -20,7 +20,10 @@ your research continuation.
 
 Within a Harness turn, continue using tools as needed. At a turn boundary,
 the current runtime uses `.rsi/agent_next.json`: write
-`{"prompt":"your next action"}` to continue or `{"stop":true}` to stop.
+`{"prompt":"your next action"}` to continue,
+`{"wait_for":["eval:<id>"],"wake_on":"any","prompt":"<next step>"}` to park
+at zero token cost until queued/running `eval`, `train`, `infer`, or `lease`
+handles update (instead of polling in shell loops), or `{"stop":true}` to stop.
 This is a session protocol, not a requirement to end after each experiment.
 Respect the declared minimum/maximum attempts and run time. Do not invent a
 Host-authored next prompt or count allocations and dry runs as results.

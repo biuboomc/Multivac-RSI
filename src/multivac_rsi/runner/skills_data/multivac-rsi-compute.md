@@ -30,7 +30,10 @@ it does not mean your command has run. Execute resource-dependent commands
 through `connect`, rather than in the Agent's own shell.
 
 A wait timeout only ends the observation. Inspect the same lease instead of
-allocating a replacement. A quota refusal does not imply the cluster lacks
+allocating a replacement. If a lease stays queued (`REQUESTED`/`QUEUED`/`PROVISIONING`),
+avoid repeated shell polling turns: write `.rsi/agent_next.json` with
+`{"wait_for": ["lease:<lease-id>"], "prompt": "<next step>"}` so the runner
+parks at zero token cost until the lease becomes `READY` or terminal. A quota refusal does not imply the cluster lacks
 resources: inspect existing leases, reuse a suitable one or release a lease
 whose work has finished. Do not raise limits or change images to bypass policy.
 
