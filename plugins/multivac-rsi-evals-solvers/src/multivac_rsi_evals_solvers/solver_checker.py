@@ -26,6 +26,7 @@ never values; which fields identify an instance is the task's to say.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any
@@ -33,6 +34,7 @@ import hashlib
 import json
 import math
 from pathlib import Path, PurePosixPath
+import threading
 import re
 import shutil
 
@@ -268,6 +270,18 @@ def _argv(raw, label):
         if "{" in rest or "}" in rest:
             raise ValueError(label + " uses an unknown placeholder: " + token)
     return list(raw)
+
+
+# Bounded scalar-only result cache for chart_pool_scores (retains zero RLE vectors / raw refs).
+_CHART_POOL_RESULT_CACHE_LIMIT = 256
+_CHART_POOL_RESULT_LOCK = threading.Lock()
+_CHART_POOL_RESULT_CACHE: OrderedDict[tuple, dict[str, Any]] = OrderedDict()
+_CHART_POOL_INFLIGHT: dict[tuple, dict[str, Any]] = {}
+
+
+def _clear_chart_pool_result_cache() -> None:
+    with _CHART_POOL_RESULT_LOCK:
+        _CHART_POOL_RESULT_CACHE.clear()
 
 
 class SolverCheckerEvaluation:
@@ -643,39 +657,96 @@ class SolverCheckerEvaluation:
 
         if not pool_entries:
             return None
+
+        pool_sig: list[tuple[str, str, int, int, int]] = []
+        for entry in pool_entries:
+            rpath = Path(entry["evaluation_run_dir"]) / "private_instance_results.json"
+            try:
+                st = rpath.stat()
+            except OSError:
+                return None
+            pool_sig.append((entry["attempt_id"], str(rpath), st.st_ino, st.st_mtime_ns, st.st_size))
         try:
-            res = rescore_pool_fast(
-                pool_entries,
-                metric,
-                baseline_contends=True,
-                include_head_to_head=False,
-                use_cache=False,
-            )
-        except SolverCheckerError:
-            return None
+            metric_key = json.dumps(dict(metric), sort_keys=True, separators=(",", ":"))
+        except (TypeError, ValueError):
+            metric_key = repr(sorted((str(k), repr(v)) for k, v in metric.items()))
+        cache_key = (str(heval_real), metric_key, id(rescore_pool_fast), tuple(pool_sig))
+
+        def _copy_chart_result(payload: Mapping[str, Any] | None) -> dict[str, Any] | None:
+            if payload is None:
+                return None
+            return {
+                "points": dict(payload["points"]),
+                "baseline": payload["baseline"],
+                "designated_attempt": payload["designated_attempt"],
+                "ranks": dict(payload["ranks"]),
+                "pool_size": int(payload["pool_size"]),
+            }
+
+        with _CHART_POOL_RESULT_LOCK:
+            hit = _CHART_POOL_RESULT_CACHE.get(cache_key)
+            if hit is not None:
+                _CHART_POOL_RESULT_CACHE.move_to_end(cache_key)
+                return _copy_chart_result(hit)
+            inflight = _CHART_POOL_INFLIGHT.get(cache_key)
+            if inflight is None:
+                inflight = {"event": threading.Event(), "result": None, "done": False}
+                _CHART_POOL_INFLIGHT[cache_key] = inflight
+                leader = True
+            else:
+                leader = False
+
+        if not leader:
+            inflight["event"].wait()
+            return _copy_chart_result(inflight["result"])
+
+        computed: dict[str, Any] | None = None
+        try:
+            try:
+                res = rescore_pool_fast(
+                    pool_entries,
+                    metric,
+                    baseline_contends=True,
+                    include_head_to_head=False,
+                    use_cache=False,
+                )
+            except SolverCheckerError:
+                res = None
+            finally:
+                _reclaim_memory()
+            if isinstance(res, Mapping):
+                pool_share = res.get("pool_share_by_attempt") or {}
+                ranks = res.get("rank_by_attempt") or {}
+                scored_aids = [entry["attempt_id"] for entry in pool_entries]
+                points = {aid: float(pool_share[aid]) for aid in scored_aids if aid in pool_share}
+                if points:
+                    cand_raw_ranks = [int(ranks[aid]) for aid in scored_aids if aid in ranks]
+                    rank_lookup = {
+                        raw_r: 1 + sum(1 for other in cand_raw_ranks if other < raw_r)
+                        for raw_r in set(cand_raw_ranks)
+                    }
+                    candidate_ranks = {aid: rank_lookup[int(ranks[aid])] for aid in scored_aids if aid in ranks}
+                    computed = {
+                        "points": points,
+                        "baseline": float(pool_share[BASELINE]) if BASELINE in pool_share else None,
+                        "designated_attempt": res.get("attempt_id"),
+                        "ranks": candidate_ranks,
+                        "pool_size": len(pool_entries),
+                    }
+            if computed is not None:
+                with _CHART_POOL_RESULT_LOCK:
+                    _CHART_POOL_RESULT_CACHE[cache_key] = computed
+                    _CHART_POOL_RESULT_CACHE.move_to_end(cache_key)
+                    while len(_CHART_POOL_RESULT_CACHE) > _CHART_POOL_RESULT_CACHE_LIMIT:
+                        _CHART_POOL_RESULT_CACHE.popitem(last=False)
+            inflight["result"] = computed
+            inflight["done"] = True
+            return _copy_chart_result(computed)
         finally:
-            _reclaim_memory()
-        if not isinstance(res, Mapping):
-            return None
-        pool_share = res.get("pool_share_by_attempt") or {}
-        ranks = res.get("rank_by_attempt") or {}
-        scored_aids = [entry["attempt_id"] for entry in pool_entries]
-        points = {aid: float(pool_share[aid]) for aid in scored_aids if aid in pool_share}
-        if not points:
-            return None
-        cand_raw_ranks = [int(ranks[aid]) for aid in scored_aids if aid in ranks]
-        rank_lookup = {
-            raw_r: 1 + sum(1 for other in cand_raw_ranks if other < raw_r)
-            for raw_r in set(cand_raw_ranks)
-        }
-        candidate_ranks = {aid: rank_lookup[int(ranks[aid])] for aid in scored_aids if aid in ranks}
-        return {
-            "points": points,
-            "baseline": float(pool_share[BASELINE]) if BASELINE in pool_share else None,
-            "designated_attempt": res.get("attempt_id"),
-            "ranks": candidate_ranks,
-            "pool_size": len(pool_entries),
-        }
+            with _CHART_POOL_RESULT_LOCK:
+                if _CHART_POOL_INFLIGHT.get(cache_key) is inflight:
+                    del _CHART_POOL_INFLIGHT[cache_key]
+            inflight["event"].set()
 
     def final_arm_scores(self, arms):
         """The final protocol's arms, each scored against the others (order-free)."""

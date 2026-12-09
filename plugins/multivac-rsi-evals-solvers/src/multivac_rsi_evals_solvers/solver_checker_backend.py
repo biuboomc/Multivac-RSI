@@ -1097,6 +1097,7 @@ def _extract_pool_attempt(
     *,
     use_cache: bool = True,
     local_intern: dict[bytes, _RleVector] | None = None,
+    local_raw_ref: dict[str, tuple[dict, _RleVector]] | None = None,
 ) -> dict[str, tuple]:
     """Load and validate one attempt's compact RLE per-instance data, optionally cached by file identity."""
     want = metric.get("decimal_places")
@@ -1136,9 +1137,17 @@ def _extract_pool_attempt(
             extracted[name] = (None, None, None, None)
             continue
         raw_ref = entry.get("reference")
-        ref_vec = _cached_reference_vec(
-            raw_ref, metric, use_cache=use_cache, local_intern=local_intern,
-        )
+        ref_vec = None
+        if local_raw_ref is not None and isinstance(raw_ref, dict):
+            prev_ref = local_raw_ref.get(name)
+            if prev_ref is not None and prev_ref[0] == raw_ref:
+                ref_vec = prev_ref[1]
+        if ref_vec is None:
+            ref_vec = _cached_reference_vec(
+                raw_ref, metric, use_cache=use_cache, local_intern=local_intern,
+            )
+            if local_raw_ref is not None and ref_vec is not None and isinstance(raw_ref, dict):
+                local_raw_ref[name] = (raw_ref, ref_vec)
         ref_obj = reference_objective(raw_ref) if ref_vec is not None else None
         measured = _is_measured(entry, _POOL_MODE)
         vec = _RleVector(_arrays=_rle_at_arrays(entry, metric)) if measured else None
@@ -1236,6 +1245,7 @@ def rescore_pool_fast(
         return None
     cap = _points_cap(metric)
     local_intern: dict[bytes, _RleVector] | None = {} if not use_cache else None
+    local_raw_ref: dict[str, tuple[dict, _RleVector]] = {}
     details = {}
     order = {}
     for index, item in enumerate(entries):
@@ -1251,6 +1261,7 @@ def rescore_pool_fast(
             metric,
             use_cache=use_cache,
             local_intern=local_intern,
+            local_raw_ref=local_raw_ref,
         )
         order[attempt_id] = index
 
