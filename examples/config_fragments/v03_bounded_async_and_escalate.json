@@ -1,0 +1,10 @@
+{
+  "description": "v03 opt-in fragment: bounded in-flight async eval cap and optional multilayer idle escalation knobs",
+  "agent": {
+    "max_inflight_jobs": 2
+  },
+  "layer": {
+    "escalate_after_absorptions": 4,
+    "max_unproductive_wall_s": 3600
+  }
+}

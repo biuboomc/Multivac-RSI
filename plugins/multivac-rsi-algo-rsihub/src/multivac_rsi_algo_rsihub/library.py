@@ -69,6 +69,7 @@ RSIHUB_UPSTREAM_OP_SCHEMA = OperationOptionSchema(
             "max_edit_bytes",
             "max_tokens",
             "max_context_chars",
+            "staged",
         }
     ),
     required_keys=frozenset(),
@@ -233,6 +234,12 @@ def _make_bridged_operation(recipe_name: str, compiled_options: Mapping[str, Any
             dev_level=dev_level,
             max_probe_evaluations=max_probe_evals,
         )
+        services_map = call.get("services") if isinstance(call.get("services"), Mapping) else {}
+        coding_agent_executor = (
+            services_map.get("coding_agent_executor")
+            if services_map.get("coding_agent_executor") is not None
+            else call.get("coding_agent_executor")
+        )
         worker = make_platform_worker(
             model=call["model"],
             recipe_name=recipe_name,
@@ -242,6 +249,7 @@ def _make_bridged_operation(recipe_name: str, compiled_options: Mapping[str, Any
             max_edit_bytes=max_edit_bytes,
             max_tokens=max_tokens,
             max_context_chars=max_context_chars,
+            coding_agent_executor=coding_agent_executor,
             writable_predicate=baseline_snapshot.writable,
             readable_predicate=baseline_snapshot.readable,
         )
@@ -260,6 +268,97 @@ def _make_bridged_operation(recipe_name: str, compiled_options: Mapping[str, Any
         )
 
     return _run_recipe
+
+
+
+def _make_staged_operations(
+    recipe_name: str,
+    compiled_options: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Build 6-position decomposed stage ops for rsihub_upstream.<recipe_name>."""
+    base_prefix = f"{OP_PREFIX}{recipe_name}"
+    evolve_fn = _make_bridged_operation(recipe_name, compiled_options)
+    state_key = f"rsihub_upstream_staged:{recipe_name}"
+
+    def _observe(call: Mapping[str, Any]) -> dict[str, Any]:
+        merged_opts = {**dict(compiled_options), **dict(call.get("options") or {})}
+        train_level, dev_level = resolve_probe_levels(call, merged_opts)
+        _decl, part, _source, baseline_snapshot, target_file = build_initial_snapshot(
+            call, merged_opts
+        )
+        state = call.get("state")
+        history = list(state.get(state_key, {}).get("history", [])) if isinstance(state, dict) else []
+        population = {
+            "performed": True,
+            "recipe": recipe_name,
+            "part": part.name,
+            "part_role": part.role.value,
+            "target_file": target_file,
+            "level": train_level,
+            "dev_level": dev_level,
+            "baseline_snapshot_id": str(baseline_snapshot.id),
+            "prior_laps": len(history),
+            "last_verdict": history[-1] if history else None,
+        }
+        if isinstance(state, dict):
+            slot = dict(state.get(state_key) or {})
+            slot["last_observe"] = population
+            state[state_key] = slot
+        return {"population": population}
+
+    def _change(call: Mapping[str, Any]) -> dict[str, Any]:
+        out = evolve_fn(call)
+        return {
+            "candidate": out.get("candidate"),
+            "probes": out.get("probes"),
+            "selection": out.get("selection"),
+        }
+
+    def _validate(call: Mapping[str, Any]) -> dict[str, Any]:
+        inputs = call.get("inputs") if isinstance(call.get("inputs"), Mapping) else {}
+        candidate = inputs.get("candidate")
+        selection = inputs.get("selection") if isinstance(inputs.get("selection"), Mapping) else {}
+        accepted = candidate is not None and bool(selection.get("accepted", True))
+        repeats = bool(selection.get("repeats_earlier", False))
+        beats = selection.get("beats_baseline")
+        passed = bool(accepted and not repeats)
+        return {
+            "validation": {
+                "passed": passed,
+                "has_candidate": candidate is not None,
+                "repeats_earlier": repeats,
+                "beats_baseline": beats,
+                "recipe": recipe_name,
+            }
+        }
+
+    def _reflect(call: Mapping[str, Any]) -> dict[str, Any]:
+        inputs = call.get("inputs") if isinstance(call.get("inputs"), Mapping) else {}
+        gate = inputs.get("gate")
+        selection = inputs.get("selection") if isinstance(inputs.get("selection"), Mapping) else {}
+        validation = inputs.get("validation") if isinstance(inputs.get("validation"), Mapping) else {}
+        verdict = {
+            "recipe": recipe_name,
+            "gate": gate,
+            "validation_passed": bool(validation.get("passed", False)),
+            "candidate_digest": selection.get("candidate_digest"),
+            "beats_baseline": selection.get("beats_baseline"),
+        }
+        state = call.get("state")
+        if isinstance(state, dict):
+            slot = dict(state.get(state_key) or {})
+            history = list(slot.get("history") or [])
+            history.append(verdict)
+            slot["history"] = history[-32:]
+            state[state_key] = slot
+        return {"verdict": verdict}
+
+    return {
+        f"{base_prefix}.observe": _observe,
+        f"{base_prefix}.change": _change,
+        f"{base_prefix}.validate": _validate,
+        f"{base_prefix}.reflect": _reflect,
+    }
 
 
 class RsiHubUpstreamLibrary:
@@ -339,7 +438,88 @@ class RsiHubUpstreamLibrary:
         if overrides:
             validate_position_overrides(overrides)
 
+        staged_raw = opts.get("staged", False)
+        if not isinstance(staged_raw, bool):
+            raise AlgorithmLibraryError(f"options.staged must be a boolean, got {staged_raw!r}")
+        staged = bool(staged_raw)
+
         op_plugin = f"{OP_PREFIX}{recipe_name}"
+        req_gran = (
+            "per_task"
+            if (
+                recipe.stage_operators.get("select") == "pareto"
+                or recipe.stage_operators.get("validate") == "minibatch_improvement"
+            )
+            else "aggregate"
+        )
+        if staged:
+            staged_ops = _make_staged_operations(recipe_name, opts)
+            schemas = {name: RSIHUB_UPSTREAM_OP_SCHEMA for name in staged_ops}
+            template = {
+                "positions": {
+                    "observe": [
+                        {
+                            "name": "observe",
+                            "plugin": f"{op_plugin}.observe",
+                            "outputs": ["population"],
+                        }
+                    ],
+                    "observe->change": {
+                        "nobody": "open strategy handoff between observe and change; override with an agent or op",
+                    },
+                    "change": [
+                        {
+                            "name": "change",
+                            "plugin": f"{op_plugin}.change",
+                            "inputs": ["population"],
+                            "outputs": ["candidate", "probes", "selection"],
+                        }
+                    ],
+                    "change->experiment": [
+                        {
+                            "name": "validate",
+                            "plugin": f"{op_plugin}.validate",
+                            "inputs": ["candidate", "selection"],
+                            "outputs": ["validation"],
+                        }
+                    ],
+                    "experiment": {
+                        "framework": "Platform-owned gate evaluation deposits gate for reflect.",
+                    },
+                    "experiment->observe": [
+                        {
+                            "name": "reflect",
+                            "plugin": f"{op_plugin}.reflect",
+                            "inputs": ["gate", "selection", "validation"],
+                            "outputs": ["verdict"],
+                        }
+                    ],
+                }
+            }
+            structure = _build_structure_from_template(
+                template,
+                stage_mapping=RSIHUB_STAGE_POSITIONS,
+                options=opts,
+                position_overrides=overrides,
+                schemas=schemas,
+            )
+            return CompiledAlgorithmLoop(
+                library_id=self.library_id,
+                algorithm=recipe_name,
+                structure=structure,
+                operations=staged_ops,
+                provenance={
+                    "mode": "upstream_bridge",
+                    "decomposition": "staged_6_positions",
+                    "library_id": self.library_id,
+                    "upstream_package": UPSTREAM_PACKAGE,
+                    "upstream_version": version,
+                    "algorithm": recipe_name,
+                    "recipe_stages": dict(recipe.stage_operators),
+                    "required_feedback_granularity": req_gran,
+                },
+            )
+
         schemas = {op_plugin: RSIHUB_UPSTREAM_OP_SCHEMA}
         template = {
             "positions": {
@@ -375,12 +555,29 @@ class RsiHubUpstreamLibrary:
             operations={op_plugin: bridged_fn},
             provenance={
                 "mode": "upstream_bridge",
+                "decomposition": "monolithic_compat",
                 "library_id": self.library_id,
                 "upstream_package": UPSTREAM_PACKAGE,
                 "upstream_version": version,
                 "algorithm": recipe_name,
                 "recipe_stages": dict(recipe.stage_operators),
+                "required_feedback_granularity": req_gran,
             },
+        )
+
+    def compile_staged_loop(
+        self,
+        algorithm: str,
+        *,
+        options: Mapping[str, Any] = MappingProxyType({}),
+        position_overrides: Mapping[str, Any] = MappingProxyType({}),
+    ) -> CompiledAlgorithmLoop:
+        """Compile an upstream RSIHub recipe decomposed across the platform's 6 positions."""
+        opts = {**dict(options or {}), "staged": True}
+        return self.compile_loop(
+            algorithm,
+            options=opts,
+            position_overrides=position_overrides,
         )
 
 

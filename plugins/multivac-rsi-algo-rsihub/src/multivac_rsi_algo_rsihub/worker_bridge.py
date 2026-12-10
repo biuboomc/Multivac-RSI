@@ -132,6 +132,88 @@ def _parse_edit_payload(reply_text: str) -> tuple[dict[str, Any], str]:
     return parsed, remainder
 
 
+
+def _snapshot_working_dir(working_dir: Path) -> dict[str, tuple[str, int]]:
+    """Hash all regular non-symlink files in working_dir for post-edit verification."""
+    import hashlib
+
+    snap: dict[str, tuple[str, int]] = {}
+    for root, dirs, names in os.walk(working_dir, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if d not in {"__pycache__", ".git"})
+        for name in sorted(names):
+            candidate = Path(root) / name
+            try:
+                st = candidate.lstat()
+            except OSError:
+                continue
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                continue
+            rel = candidate.relative_to(working_dir).as_posix()
+            digest = hashlib.sha256(candidate.read_bytes()).hexdigest()
+            snap[rel] = (digest, int(st.st_size))
+    return snap
+
+
+def _verify_post_edit_changes(
+    working_dir: Path,
+    before: Mapping[str, tuple[str, int]],
+    *,
+    writable_predicate: Callable[[str], bool] | None,
+    max_edited_files: int,
+    max_edit_bytes: int,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Audit workspace mutations performed by a coding_agent_executor against path/size caps."""
+    import hashlib
+
+    after: dict[str, tuple[str, int]] = {}
+    for root, dirs, names in os.walk(working_dir, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if d not in {"__pycache__", ".git"})
+        for name in sorted(names):
+            candidate = Path(root) / name
+            st = candidate.lstat()
+            rel = candidate.relative_to(working_dir).as_posix()
+            if stat.S_ISLNK(st.st_mode):
+                raise AlgorithmLibraryError(
+                    f"coding_agent_executor created forbidden symlink: {rel!r}"
+                )
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            digest = hashlib.sha256(candidate.read_bytes()).hexdigest()
+            after[rel] = (digest, int(st.st_size))
+
+    written: list[str] = []
+    written_bytes = 0
+    for rel, (digest, size) in sorted(after.items()):
+        prev = before.get(rel)
+        if prev is None or prev[0] != digest:
+            if writable_predicate is not None and not writable_predicate(rel):
+                raise AlgorithmLibraryError(
+                    f"coding_agent_executor modified non-writable path: {rel!r}"
+                )
+            written.append(rel)
+            written_bytes += size
+
+    deleted: list[str] = []
+    for rel in sorted(before):
+        if rel not in after:
+            if writable_predicate is not None and not writable_predicate(rel):
+                raise AlgorithmLibraryError(
+                    f"coding_agent_executor deleted non-writable path: {rel!r}"
+                )
+            deleted.append(rel)
+
+    total_touched = len(written) + len(deleted)
+    if total_touched > max_edited_files:
+        raise AlgorithmLibraryError(
+            f"coding_agent_executor touched {total_touched} files, exceeding max_edited_files={max_edited_files}"
+        )
+    if written_bytes > max_edit_bytes:
+        raise AlgorithmLibraryError(
+            f"coding_agent_executor wrote {written_bytes} bytes, exceeding max_edit_bytes={max_edit_bytes}"
+        )
+    return tuple(written), tuple(deleted)
+
+
 def make_platform_worker(
     *,
     model: Any,
@@ -143,6 +225,7 @@ def make_platform_worker(
     max_tokens: int,
     max_context_chars: int,
     edit_handler: Callable[..., Any] | None = None,
+    coding_agent_executor: Callable[..., Mapping[str, Any]] | None = None,
     writable_predicate: Callable[[str], bool] | None = None,
     readable_predicate: Callable[[str], bool] | None = None,
 ):
@@ -153,6 +236,8 @@ def make_platform_worker(
         raise AlgorithmLibraryError("max_edit_turns must be a positive integer")
     if edit_handler is not None and not callable(edit_handler):
         raise AlgorithmLibraryError("edit_handler must be callable when provided")
+    if coding_agent_executor is not None and not callable(coding_agent_executor):
+        raise AlgorithmLibraryError("coding_agent_executor must be callable when provided")
 
     session_slug = f"rsihub-{recipe_name}".replace("/", "-")
 
@@ -204,6 +289,45 @@ def make_platform_worker(
             step_usage: dict[str, int] = {}
             all_written: list[str] = []
             all_deleted: list[str] = []
+
+            if coding_agent_executor is not None:
+                if self.model_calls >= max_model_calls:
+                    raise AlgorithmLibraryError(
+                        f"worker model calls reached max_model_calls={max_model_calls}"
+                    )
+                before = _snapshot_working_dir(wdir)
+                raw_exec = coding_agent_executor(
+                    working_dir=wdir,
+                    prompt=prompt,
+                    system=system,
+                    recipe_name=recipe_name,
+                    max_turns=max_edit_turns,
+                    max_tokens=max_tokens,
+                    writable_predicate=writable_predicate,
+                    readable_predicate=readable_predicate,
+                )
+                exec_map = dict(raw_exec) if isinstance(raw_exec, Mapping) else {"output": str(raw_exec or "")}
+                calls_used = exec_map.get("model_calls", 1)
+                if isinstance(calls_used, bool) or not isinstance(calls_used, int) or calls_used < 1:
+                    calls_used = 1
+                self.model_calls += calls_used
+                written, deleted = _verify_post_edit_changes(
+                    wdir,
+                    before,
+                    writable_predicate=writable_predicate,
+                    max_edited_files=max_edited_files,
+                    max_edit_bytes=max_edit_bytes,
+                )
+                exec_usage = _extract_genuine_usage(exec_map.get("usage"))
+                _merge_usage(step_usage, exec_usage)
+                _merge_usage(self.total_usage, exec_usage)
+                return WorkerResult(
+                    status=str(exec_map.get("status") or "finished"),
+                    output=str(exec_map.get("output") or exec_map.get("response") or ""),
+                    usage=step_usage,
+                    written=written,
+                    deleted=deleted,
+                )
 
             if edit_handler is not None:
                 bounded_model = _BoundedModelProxy(self, step_usage)

@@ -65,7 +65,7 @@ def test_phase3_nested_parallel_obeys_root_global_concurrency_cap(tmp_path: Path
     assert res["completed"] == 2
     assert nested_pool.stats()["peak_in_use"] <= 4
     assert nested_pool.stats()["in_use"] == 0
-    assert peak_inner <= 2  # 2 outer slots held + at most 2 inner slots = 4 total!
+    assert peak_inner <= 3  # at least 1 outer slot held whenever any inner runs, so inner <= 4 - 1 = 3
 
 
 def test_phase3_wave_first_m_cascades_cancel_and_cleanup(tmp_path: Path):

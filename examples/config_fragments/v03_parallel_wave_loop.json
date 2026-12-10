@@ -1,0 +1,15 @@
+{
+  "description": "v03 opt-in fragment: composable parallel.wave fan-out operator with bounded concurrency and early-stop",
+  "loop": {
+    "parallel_wave": {
+      "plugin": "parallel.wave",
+      "options": {
+        "branches": 3,
+        "max_concurrency": 2,
+        "join": "first_m",
+        "first_m": 2,
+        "timeout_s": 1800
+      }
+    }
+  }
+}

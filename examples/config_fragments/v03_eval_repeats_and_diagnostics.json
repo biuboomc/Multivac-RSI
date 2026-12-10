@@ -1,0 +1,12 @@
+{
+  "description": "v03 opt-in fragment: single-lease multi-repeat evaluation with LCB ranking and explicit diagnostics allowlist",
+  "evaluation": {
+    "repeats_per_task": 3,
+    "ranking_metric": "lcb",
+    "public_diagnostics": [
+      "failure_buckets",
+      "runtime_profile",
+      "proof_certificate_status"
+    ]
+  }
+}
