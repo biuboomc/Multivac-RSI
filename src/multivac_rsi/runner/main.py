@@ -393,6 +393,29 @@ def _max_inflight_jobs(raw: object = None) -> int | None:
     return parsed
 
 
+
+def _runner_memory_core_reader(*, gate=None):
+    """Build a harness-agnostic RunnerGate-backed reader for compact core memory re-injection (#9)."""
+    from multivac_rsi.runner.gate_wait import RunnerGate, gate_configured
+    if gate is None and not gate_configured():
+        return None
+    active_gate = gate or RunnerGate()
+    from multivac_rsi.agent_gate import PROBE_FIELD
+
+    def read_core() -> str:
+        try:
+            resp = active_gate.call({"op": "mem.core", PROBE_FIELD: True}, wait_s=10.0, label="mem.core")
+        except Exception:
+            return ""
+        if isinstance(resp, dict) and resp.get("ok"):
+            res = resp.get("result")
+            if isinstance(res, dict):
+                return str(res.get("core_block") or "")
+        return ""
+
+    return read_core
+
+
 def _runner_handle_probe(*, gate=None):
     """Build a RunnerGate-backed handle status probe for zero-token waits."""
     from multivac_rsi.runner.gate_wait import RunnerGate, gate_configured
@@ -991,6 +1014,7 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
                     handle_poll_s=_seconds("RSI_HANDLE_POLL_S", 15.0) or 15.0,
                     pending_job_policy=pending_job_policy,
                     max_inflight_jobs=max_inflight_jobs,
+                    memory_core_reader=_runner_memory_core_reader(),
                 )
                 if loop_part is not None:
                     report = {**report, "loop_positions": dict(loop_part)}

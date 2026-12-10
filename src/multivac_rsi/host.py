@@ -689,6 +689,11 @@ class Host:
             gate.set_layer_action(self._layer_action)
         gate.set_pending_job_policy(self._pending_job_policy)
         gate.set_max_inflight_jobs(self._max_inflight_jobs)
+        if self._verify_action is None and self.gateway is not None:
+            from multivac_rsi.compute.client import ComputeClient
+            from multivac_rsi.verify import VerifyAction, VerifyService
+            _vsvc = VerifyService(ComputeClient(self.gateway), self.artifacts, self.task, self.ledger)
+            self._verify_action = VerifyAction(_vsvc, self.workspace, self.artifacts)
         if self._verify_action is not None:
             gate.set_verify_action(self._verify_action)
         if self._memory_action is None:
