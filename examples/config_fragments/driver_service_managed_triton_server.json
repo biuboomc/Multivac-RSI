@@ -1,0 +1,23 @@
+{
+  "driver_service": {
+    "plugin": "managed-triton-server",
+    "options": {
+      "image": "{site:project_images}@sha256:2d5c63386564712c5dbbadf3cb97820565da2474de03fa85dd048b1745a080b9",
+      "model_source": "{self_model}",
+      "runtime_source_root": "{config_dir}/../..",
+      "context": 2048,
+      "output_allowance": 256,
+      "ttl_s": 7200,
+      "ready_timeout_s": 1800,
+      "gpu": 0,
+      "cpu": 4,
+      "mem_gb": 16,
+      "python": "/usr/bin/python3",
+      "port": 8000,
+      "identity_profile": "lifecycle",
+      "environment": {
+        "PYTHONUNBUFFERED": "1"
+      }
+    }
+  }
+}

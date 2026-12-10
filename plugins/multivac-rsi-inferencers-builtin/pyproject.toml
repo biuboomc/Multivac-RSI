@@ -5,16 +5,18 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "multivac-rsi-inferencers-builtin"
 version = "0.1.0"
-description = "Built-in offline batch inference framework adapters (vLLM, SGLang, LMDeploy, MLX-LM, TGI) for multivac_rsi."
+description = "Built-in offline batch inference framework adapters (vLLM, SGLang, LMDeploy, MLX-LM, TGI, llama.cpp, TensorRT-LLM) for multivac_rsi."
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "biuboomc" }]
 dependencies = ["multivac-rsi"]
 
 [project.entry-points."multivac_rsi.inferencers"]
+llama_cpp = "multivac_rsi_inferencers_builtin.llama_cpp:registration"
 lmdeploy = "multivac_rsi_inferencers_builtin.lmdeploy:registration"
 mlx_lm = "multivac_rsi_inferencers_builtin.mlx_lm:registration"
 sglang = "multivac_rsi_inferencers_builtin.sglang:registration"
+tensorrt_llm = "multivac_rsi_inferencers_builtin.tensorrt_llm:registration"
 tgi = "multivac_rsi_inferencers_builtin.tgi:registration"
 vllm_batch = "multivac_rsi_inferencers_builtin.vllm:registration"
 

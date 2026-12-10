@@ -1,0 +1,24 @@
+{
+  "driver_service": {
+    "plugin": "managed-ollama",
+    "options": {
+      "image": "{site:user_images}@sha256:36efcbac7fbdeab117dece3a8869cdb812ff9afe858d6566055dfae18b3c39c2",
+      "model_source": "{self_model}",
+      "runtime_source_root": "{config_dir}/../..",
+      "context": 2048,
+      "output_allowance": 512,
+      "ttl_s": 7200,
+      "ready_timeout_s": 1800,
+      "gpu": 0,
+      "cpu": 4,
+      "mem_gb": 8,
+      "python": "/usr/local/bin/python",
+      "port": 11434,
+      "identity_profile": "lifecycle",
+      "environment": {
+        "LD_LIBRARY_PATH": "/opt/ollama/lib/ollama",
+        "OLLAMA_KEEP_ALIVE": "30m"
+      }
+    }
+  }
+}
