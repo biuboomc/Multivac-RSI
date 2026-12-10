@@ -13,6 +13,12 @@ rejection rather than a silent downgrade.
 
 镜像名建议：`multivac-rsi-agent-runner:<tag>`。
 
+> **多架构开源开箱目标（`--target oss-pi`）**：`--target full` 依赖离线预备的 `x86_64` vendor 二进制；在 Apple Silicon（`linux/arm64`）或无离线 vendor 包的 `linux/amd64` 宿主机上，可直接构建官方多架构开源目标：
+> ```bash
+> docker build -f docker/agent-runner/Dockerfile --target oss-pi -t multivac-rsi-agent-runner:oss-pi .
+> ```
+> 该目标基于 `base` 自动识别 `TARGETARCH`（`amd64`/`arm64`）安装对应架构的 Node.js 与开源 Pi harness，并直接遵循 Docker 预定义代理参数（`--build-arg http_proxy=... --build-arg https_proxy=...`）。
+
 这是 Phase 1 的**运行时底座**：在隔离工作容器里启动可插拔的**开源** agent harness。
 平台不绑定 DeepSeek Harness 或 Codex；通过环境变量选择适配器。
 

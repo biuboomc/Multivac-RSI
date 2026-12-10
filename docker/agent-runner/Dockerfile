@@ -1,7 +1,8 @@
 # RSI Agent Runner — lean (:dev) or multi-harness (:full).
 #
-#   docker build -f docker/agent-runner/Dockerfile --target lean -t multivac-rsi-agent-runner:dev .
-#   docker build -f docker/agent-runner/Dockerfile --target full -t multivac-rsi-agent-runner:full .
+#   docker build -f docker/agent-runner/Dockerfile --target lean   -t multivac-rsi-agent-runner:dev .
+#   docker build -f docker/agent-runner/Dockerfile --target oss-pi -t multivac-rsi-agent-runner:oss-pi .
+#   docker build -f docker/agent-runner/Dockerfile --target full   -t multivac-rsi-agent-runner:full .
 #
 # multivac_rsi always installs from docker/agent-runner/wheels/ (offline).
 # :full additionally COPY docker/agent-runner/vendor/{bin,pi,wheels}/ which
@@ -50,6 +51,56 @@ RUN chmod +x /usr/local/bin/entrypoint.sh
 FROM base AS lean
 USER rsi
 WORKDIR /workspace
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+CMD ["--health"]
+
+# ---------- oss-pi: multi-arch (linux/amd64, linux/arm64) open-source Pi runner ----------
+# Builds directly on both x86_64 and Apple Silicon / arm64 without vendored x86_64 binaries.
+# Honors Docker predefined proxy build args (--build-arg http_proxy=... --build-arg https_proxy=...).
+FROM base AS oss-pi
+
+ARG TARGETARCH
+ARG NODE_VERSION=v26.8.2
+ARG PI_VERSION=0.85.1
+
+USER root
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      ca-certificates \
+      curl \
+      libatomic1 \
+      xz-utils \
+ && rm -rf /var/lib/apt/lists/* \
+ && arch="${TARGETARCH:-$(uname -m)}" \
+ && case "${arch}" in \
+      amd64|x86_64)  node_arch="linux-x64" ;; \
+      arm64|aarch64) node_arch="linux-arm64" ;; \
+      *) echo "unsupported architecture: ${arch}" >&2; exit 1 ;; \
+    esac \
+ && curl -fsSL "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-${node_arch}.tar.xz" -o /tmp/node.tar.xz \
+ && mkdir -p /opt/node \
+ && tar -xJf /tmp/node.tar.xz --strip-components=1 -C /opt/node \
+ && rm -f /tmp/node.tar.xz \
+ && ln -sf /opt/node/bin/node /opt/harness/bin/node \
+ && ln -sf /opt/node/bin/npm  /opt/harness/bin/npm \
+ && ln -sf /opt/node/bin/npx  /opt/harness/bin/npx \
+ && mkdir -p /opt/harness/pi \
+ && /opt/harness/bin/npm install --prefix /opt/harness/pi --no-audit --no-fund --omit=dev \
+      "@earendil-works/pi-coding-agent@${PI_VERSION}" \
+      "@earendil-works/chord@${PI_VERSION}" \
+      "@earendil-works/pi-agent-core@${PI_VERSION}" \
+      "@earendil-works/pi-ai@${PI_VERSION}" \
+      "@earendil-works/pi-tui@${PI_VERSION}" \
+ && /opt/harness/bin/npm cache clean --force \
+ && printf '%s\n' '#!/bin/sh' 'exec /opt/harness/bin/node /opt/harness/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js "$@"' > /opt/harness/bin/pi \
+ && chmod +x /opt/harness/bin/pi \
+ && /opt/harness/bin/node --version \
+ && /opt/harness/bin/pi --version \
+ && chown -R rsi:rsi /opt/harness
+
+USER root
+WORKDIR /workspace
+ENV RSI_HARNESS=pi
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["--health"]
 

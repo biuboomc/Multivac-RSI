@@ -39,6 +39,8 @@ MIN_LENGTH = 8
 #: layout rather than anything that names a deployment.
 GENERIC_FIELDS = {"schema_version", "description", "tmp_root", "controller_profile",
                   "credential_files", "storage"}
+#: Standard container/loopback host-gateway aliases that never identify a private site.
+GENERIC_VALUES = frozenset({"host.docker.internal", "host.containers.internal", "host.lima.internal"})
 
 
 #: A checkout with no profile of its own names one here:
@@ -214,6 +216,7 @@ def identifying(site: dict) -> set[str]:
     # A path under the home directory is the operator's own layout, not a site name.
     return {value for value in found
             if len(value) >= MIN_LENGTH and not value.startswith("~")
+            and value.strip().lower() not in GENERIC_VALUES
             and any(separator in value for separator in "/.:-_")}
 
 

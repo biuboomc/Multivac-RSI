@@ -797,7 +797,8 @@ def storage_check(site: dict) -> dict:
     free = free_bytes(site["runs_root"])
     if limits["min_free_bytes"] is not None and free < limits["min_free_bytes"]:
         raise SystemExit(f"runs volume has {free} free bytes, below the site floor {limits['min_free_bytes']}; "
-                         "free space first (python -m multivac_rsi.storage status)")
+                         "free space first (python -m multivac_rsi.storage status) or lower "
+                         "storage.min_free_bytes / storage.warn_free_bytes in site.json for smaller local volumes")
     if limits["warn_free_bytes"] is not None and free < limits["warn_free_bytes"]:
         return {"storage_warning": f"runs volume has {free} free bytes, below {limits['warn_free_bytes']}"}
     return {}

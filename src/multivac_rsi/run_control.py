@@ -175,7 +175,8 @@ def plan_launch(site: dict, example: str | None, run_id: str, *, patches=(), par
         free, floor = free_bytes(site["runs_root"]), limits.get("min_free_bytes")
         if floor is not None and free < floor:
             raise ControlError(f"runs volume is below the site's free-space floor "
-                               f"({free} < {floor}); reclaim first")
+                               f"({free} < {floor}); reclaim first or override "
+                               "storage.min_free_bytes / storage.warn_free_bytes in site.json")
     return {"example": example, "config_path": str(config_path) if config_path else None,
             "run_id": run_id, "patches": list(patches),
             "parent_run": parent_run, "from_node": from_node,
