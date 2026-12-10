@@ -583,7 +583,7 @@ class GPTModel:
     def parameters(self):
         return [self._w]
     def state_dict(self):
-        return {"embedding.weight": self._w}
+        return {"embedding.weight": self._w, "decoder._extra_state": None}
     def load_state_dict(self, state, strict=False):
         return None
     def __call__(self, input_ids, position_ids, attention_mask, labels=None):

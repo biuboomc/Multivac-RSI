@@ -275,7 +275,7 @@ if dp_rank == 0:
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     torch.save({
         "iteration": final_iter,
-        "model": {k: v.detach().cpu() for k, v in model.state_dict().items()},
+        "model": {k: (v.detach().cpu() if hasattr(v, "detach") else v) for k, v in model.state_dict().items() if not k.endswith("_extra_state")},
         "parallel_state": {
             "tensor_model_parallel_size": tp,
             "pipeline_model_parallel_size": pp,
