@@ -223,6 +223,7 @@ def _run_core_rl(recipe, output):
         actor_kwargs = {
             "pretrain_or_model": recipe["model_path"],
             "bf16": use_bf16,
+            "param_dtype": "bf16" if use_bf16 else "fp32",
             "lora_rank": rank,
             "lora_alpha": alpha,
             "target_modules": targets,
