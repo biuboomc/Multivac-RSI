@@ -1,0 +1,35 @@
+{
+  "training": {
+    "adapter_config": {
+      "adapter": "unsloth",
+      "version": "2026.10.11",
+      "required_algorithms": [
+        "sft"
+      ],
+      "python": "/usr/bin/python3",
+      "lease": {
+        "image": "{site:user_images}@sha256:995c0f5ed8d0b48767778ed34065d0c6ae12133398676a4968e180f6fb266680",
+        "timeout_s": 3600,
+        "gpu": 1,
+        "cpu": 4,
+        "mem_gb": 64,
+        "disk_gb": 40
+      },
+      "dependencies": {
+        "unsloth": "2026.10.11",
+        "unsloth-zoo": "2026.11.1",
+        "peft": "0.21.2",
+        "trl": "1.15.0",
+        "torch": "2.10.0+cu130"
+      },
+      "env": {
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+        "HF_HUB_DISABLE_TELEMETRY": "1",
+        "UNSLOTH_DISABLE_STATISTICS": "1",
+        "OMP_NUM_THREADS": "4"
+      },
+      "triton_cache_manager": "same_directory"
+    }
+  }
+}

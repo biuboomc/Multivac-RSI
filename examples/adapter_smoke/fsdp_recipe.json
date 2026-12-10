@@ -1,0 +1,9 @@
+{
+  "max_steps": 6,
+  "per_device_train_batch_size": 2,
+  "max_length": 64,
+  "learning_rate": 0.0005,
+  "dtype": "bfloat16",
+  "sharding_strategy": "FULL_SHARD",
+  "seed": 42
+}

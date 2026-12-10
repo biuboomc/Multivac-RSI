@@ -1,0 +1,32 @@
+{
+  "training": {
+    "adapter_config": {
+      "adapter": "litgpt",
+      "version": "0.5.13",
+      "required_algorithms": [
+        "finetune_lora"
+      ],
+      "python": "/usr/bin/python3",
+      "lease": {
+        "image": "{site:user_images}@sha256:74cd258240e80eec0f320ac58b486fc4d7724ab6126cc5a089fb37ac9fd13580",
+        "timeout_s": 3600,
+        "gpu": 1,
+        "cpu": 4,
+        "mem_gb": 64,
+        "disk_gb": 40
+      },
+      "dependencies": {
+        "litgpt": "0.5.13",
+        "lightning": "2.6.6",
+        "torch": "2.10.0+cu130"
+      },
+      "env": {
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+        "HF_HUB_DISABLE_TELEMETRY": "1",
+        "OMP_NUM_THREADS": "4"
+      },
+      "triton_cache_manager": "same_directory"
+    }
+  }
+}
