@@ -82,6 +82,7 @@ from typing import Mapping
 from multivac_rsi.config_snapshot import freeze_json, thaw_json
 from multivac_rsi.evaluation_runtime import EvaluationReceipt
 from multivac_rsi.monitor import payload_digest
+from multivac_rsi_evals_frameworks._candidate_binding import read_endpoint_candidate
 
 #: The distribution name pip knows. The project is VLMEvalKit; the package is
 #: vlmeval, and its setup.py declares version 0.1.0 for every commit, so a
@@ -107,7 +108,7 @@ _RUNTIME_FIELDS = frozenset({
     "version", "commit", "dependencies", "python", "script", "command", "fingerprint",
     "timeout_s", "env", "datasets", "models", "judge", "judge_base_url", "judge_args",
     "judge_api_nproc", "judge_retry", "judge_timeout", "api_key_env", "api_nproc",
-    "retry", "mode", "reuse", "verbose", "lmudata"})
+    "retry", "mode", "reuse", "verbose", "lmudata", "allow_unauthenticated_judge"})
 
 _REFUSED = {
     "judge_key": "the judge key is named by api_key_env and handed over through the "
@@ -165,9 +166,18 @@ def protocol_fingerprint(target: Mapping) -> str:
     if unknown:
         raise VlmevalkitConfigurationError(
             "unknown vlmevalkit evaluator_runtime fields: " + ", ".join(sorted(unknown)))
-    for name in ("version", "commit", "script", "api_key_env", "judge", "judge_base_url"):
+    allow_unauth = runtime.get("allow_unauthenticated_judge", False)
+    if type(allow_unauth) is not bool:
+        raise VlmevalkitConfigurationError("allow_unauthenticated_judge must be boolean")
+    required = ("version", "commit", "script", "judge", "judge_base_url")
+    if not allow_unauth:
+        required = required + ("api_key_env",)
+    for name in required:
         if not isinstance(runtime.get(name), str) or not runtime[name].strip():
             raise VlmevalkitConfigurationError(name + " is required")
+    if "api_key_env" in runtime and runtime["api_key_env"] is not None:
+        if not isinstance(runtime["api_key_env"], str) or not runtime["api_key_env"].strip():
+            raise VlmevalkitConfigurationError("api_key_env is required")
     if runtime["judge"].strip() == RULE_BASED:
         raise VlmevalkitConfigurationError(
             "judge cannot be " + RULE_BASED + ": on an MCQ benchmark the library's rule-based "
@@ -180,7 +190,11 @@ def protocol_fingerprint(target: Mapping) -> str:
             "judge_base_url must be the API root: run.py appends /chat/completions itself, so a "
             "value that already ends in it becomes /chat/completions/chat/completions")
     datasets = _string_list(runtime.get("datasets"), "datasets")
-    models = _string_list(runtime.get("models"), "models")
+    is_endpoint_cand = target.get("candidate_kind") == "endpoint"
+    if is_endpoint_cand and runtime.get("models") is None:
+        models: tuple[str, ...] = ()
+    else:
+        models = _string_list(runtime.get("models"), "models")
     mode = runtime.get("mode", "all")
     if mode not in ("all", "infer", "eval"):
         raise VlmevalkitConfigurationError("mode must be all, infer or eval")
@@ -204,6 +218,8 @@ def protocol_fingerprint(target: Mapping) -> str:
     identity = {key: runtime.get(key) for key in
                 ("version", "commit", "dependencies", "judge", "judge_base_url", "judge_args",
                  "judge_timeout", "mode")}
+    if allow_unauth:
+        identity["allow_unauthenticated_judge"] = True
     identity.update({"datasets": list(datasets), "models": list(models),
                      "suite": target.get("suite"), "split": target.get("split"),
                      "bridge_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()})
@@ -284,6 +300,8 @@ class VlmevalkitAdapter:
                  expected_versions: Mapping[str, str] | None = None,
                  judge: Mapping[str, object] | None = None,
                  api_key_env: str | None = None,
+                 allow_unauthenticated_judge: bool = False,
+                 candidate_kind: str = "",
                  datasets: tuple[str, ...] = (), models: tuple[str, ...] = (),
                  lmudata: str | None = None) -> None:
         if "@sha256:" not in str(evaluator_fingerprint):
@@ -300,6 +318,8 @@ class VlmevalkitAdapter:
         self.expected_versions = dict(expected_versions or {})
         self.judge = freeze_json(judge or {})
         self.api_key_env = api_key_env
+        self.allow_unauthenticated_judge = bool(allow_unauthenticated_judge)
+        self.candidate_kind = str(candidate_kind or "")
         self.datasets = tuple(datasets)
         self.models = tuple(models)
         self.lmudata = lmudata
@@ -326,23 +346,29 @@ class VlmevalkitAdapter:
                 raise VlmevalkitRuntimeError(
                     reserved + " is set by this bridge, not by env: the judge key comes from "
                     "api_key_env and the data root from lmudata")
+        candidate_kind = str(target.get("candidate_kind") or "")
+        allow_unauth = bool(runtime.get("allow_unauthenticated_judge", False))
         datasets = _string_list(runtime.get("datasets"), "datasets")
-        models = _string_list(runtime.get("models"), "models")
+        if candidate_kind == "endpoint" and runtime.get("models") is None:
+            models: tuple[str, ...] = ()
+        else:
+            models = _string_list(runtime.get("models"), "models")
         command = runtime.get("command")
         if command is None:
             # run.py is a file in the source tree: setup.py packages only
             # vlmeval* and declares no console_scripts, so there is no command
             # to call and no -m runner either.
             command = [str(runtime.get("python") or sys.executable), str(runtime["script"]),
-                       "--data", *datasets,
-                       "--model", *models,
-                       "--work-dir", "{results_dir}",
+                       "--data", *datasets]
+            if models:
+                command.extend(["--model", *models])
+            command.extend(["--work-dir", "{results_dir}",
                        "--mode", str(runtime.get("mode", "all")),
                        "--judge", str(runtime["judge"]),
                        # run.py appends /chat/completions to this itself.
                        "--judge-base-url", str(runtime["judge_base_url"]),
                        # NOT --judge-key: the key goes through the environment.
-                       "--judge-timeout", str(runtime.get("judge_timeout", 600))]
+                       "--judge-timeout", str(runtime.get("judge_timeout", 600))])
             if runtime.get("judge_args"):
                 command.extend(["--judge-args", json.dumps(
                     thaw_json(freeze_json(runtime["judge_args"])),
@@ -373,7 +399,9 @@ class VlmevalkitAdapter:
             judge={"model": runtime["judge"], "base_url": runtime["judge_base_url"],
                    "args": thaw_json(freeze_json(runtime.get("judge_args", {}))),
                    "timeout_s": runtime.get("judge_timeout", 600)},
-            api_key_env=str(runtime["api_key_env"]),
+            api_key_env=(str(runtime["api_key_env"]).strip() if runtime.get("api_key_env") else None),
+            allow_unauthenticated_judge=allow_unauth,
+            candidate_kind=candidate_kind,
             datasets=datasets, models=models,
             lmudata=(str(runtime["lmudata"]) if runtime.get("lmudata") else None),
         )
@@ -412,12 +440,31 @@ class VlmevalkitAdapter:
                         encoding="utf-8")
         return path
 
-    def _argv(self, *, results_dir: Path) -> list[str]:
+    def _argv(self, *, results_dir: Path,
+              endpoint_override: tuple[str, str] | None = None) -> list[str]:
         argv: list[str] = []
         for index, token in enumerate(self.command):
             argv.append(str(results_dir)
-                        if token == "{results_dir}" and self.command[index - 1] == "--work-dir"
+                        if token == "{results_dir}" and index > 0 and self.command[index - 1] == "--work-dir"
                         else token)
+        if endpoint_override is not None:
+            cand_model, cand_base_url = endpoint_override
+            cleaned: list[str] = []
+            idx = 0
+            while idx < len(argv):
+                tok = argv[idx]
+                if tok == "--model":
+                    idx += 1
+                    while idx < len(argv) and not argv[idx].startswith("--"):
+                        idx += 1
+                    continue
+                if tok == "--base-url":
+                    idx += 2
+                    continue
+                cleaned.append(tok)
+                idx += 1
+            cleaned.extend(["--model", cand_model, "--base-url", cand_base_url])
+            argv = cleaned
         return argv
 
     def score(self, candidate: object, target: Mapping[str, object], *,
@@ -432,11 +479,34 @@ class VlmevalkitAdapter:
                 and context.get("candidate_sha256") is not None
                 and context["candidate_sha256"] != candidate_digest):
             raise VlmevalkitRuntimeError("vlmevalkit candidate differs from frozen submission")
-        key = os.environ.get(str(self.api_key_env), "").strip()
-        if not key:
-            raise VlmevalkitRuntimeError(
-                "the judge key environment variable " + str(self.api_key_env)
-                + " is not set on the Host")
+        endpoint_override: tuple[str, str] | None = None
+        if self.candidate_kind == "endpoint":
+            if candidate is not None:
+                cand_model, cand_base_url = read_endpoint_candidate(
+                    candidate, error=VlmevalkitRuntimeError)
+                if cand_base_url.rstrip("/").endswith("/chat/completions"):
+                    raise VlmevalkitRuntimeError(
+                        "endpoint candidate base_url must be the API root: run.py appends "
+                        "/chat/completions itself")
+                endpoint_override = (cand_model, cand_base_url)
+            elif not self.models:
+                raise VlmevalkitRuntimeError(
+                    "vlmevalkit endpoint evaluation requires a candidate JSON with model and "
+                    "base_url when runtime omits static models")
+        key = ""
+        if self.api_key_env:
+            key = os.environ.get(str(self.api_key_env), "").strip()
+            if not key:
+                raise VlmevalkitRuntimeError(
+                    "the judge key environment variable " + str(self.api_key_env)
+                    + " is not set on the Host")
+        elif not self.allow_unauthenticated_judge:
+            raise VlmevalkitRuntimeError("the judge key environment variable is not configured")
+
+        def _redact(raw: str | None) -> str:
+            text = raw or ""
+            return text.replace(key, "<redacted>") if (self.api_key_env and key) else text
+
         target_path = self.prepare(target, run_dir=run)
         results_dir = run / "vlmevalkit_outputs"
         results_dir.mkdir(parents=True, exist_ok=True)
@@ -444,25 +514,26 @@ class VlmevalkitAdapter:
         env.update(self.env)
         # The one place the key is handled, and it is a child environment rather
         # than an argv element or anything written to disk.
-        env[KEY_VARIABLE] = key
+        env[KEY_VARIABLE] = key if key else "EMPTY"
         if self.lmudata:
             env[DATA_VARIABLE] = self.lmudata
         observed_versions = self._verify_versions(run, env)
         try:
-            proc = subprocess.run(self._argv(results_dir=results_dir), cwd=str(run), env=env,
-                                  capture_output=True, text=True, timeout=self.timeout_s,
-                                  check=False)
+            proc = subprocess.run(
+                self._argv(results_dir=results_dir, endpoint_override=endpoint_override),
+                cwd=str(run), env=env, capture_output=True, text=True,
+                timeout=self.timeout_s, check=False)
         except subprocess.TimeoutExpired as exc:
             for name, value in (("stdout.log", exc.stdout), ("stderr.log", exc.stderr)):
-                (run / name).write_bytes(
-                    value if isinstance(value, bytes) else (value or "").encode("utf-8"))
+                text = value.decode("utf-8", errors="replace") if isinstance(value, bytes) else (value or "")
+                (run / name).write_text(_redact(text), encoding="utf-8")
             raise VlmevalkitRuntimeError(
                 f"VLMEvalKit timed out after {self.timeout_s}s") from exc
         combined = (proc.stdout or "") + (proc.stderr or "")
         for name, text in (("stdout.log", proc.stdout), ("stderr.log", proc.stderr)):
-            (run / name).write_text((text or "").replace(key, "<redacted>"), encoding="utf-8")
+            (run / name).write_text(_redact(text), encoding="utf-8")
         if proc.returncode != 0:
-            tail = (proc.stderr or proc.stdout or "")[-1000:].replace(key, "<redacted>")
+            tail = _redact((proc.stderr or proc.stdout or "")[-1000:])
             raise VlmevalkitRuntimeError(f"VLMEvalKit exited {proc.returncode}: {tail}")
         if JUDGE_FELL_BACK in combined:
             # exit 0, artifacts named after the judge, and no judged number in
@@ -493,10 +564,15 @@ class VlmevalkitAdapter:
             # would be claiming more than it measured.
             "judge": thaw_json(self.judge),
             "datasets_requested": list(self.datasets),
-            "models_requested": list(self.models),
+            "models_requested": [endpoint_override[0]] if endpoint_override else list(self.models),
             "accuracy_tables": bodies,
             "target": str(target_path),
         }
+        if endpoint_override is not None:
+            metadata["evaluated_endpoint"] = {
+                "model": endpoint_override[0],
+                "base_url": endpoint_override[1],
+            }
         if observed_versions:
             metadata["dependency_versions"] = observed_versions
         receipt_path = run / "receipt.json"
