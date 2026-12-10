@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-10",
+  "framework": "dare",
+  "role": "train",
+  "entrypoint": "registered:multivac_rsi.trainers:dare",
+  "rl_contract_version": "multivac_rsi.rl_training_plan.v1",
+  "status": "implemented",
+  "gate1_image": {
+    "image": "{site:user_images}@sha256:8e804e8fb581124b492b8eea2c75a01e0e5690830df01b60c2506a8bf3940f67",
+    "python": "/usr/bin/python3",
+    "dare_commit": "a464293a",
+    "transformers_version": "4.57.1"
+  },
+  "gate2_smoke_verified": {
+    "ok": true,
+    "hardware": "1x NVIDIA H200 (real cluster rjob lease, released and deleted immediately)",
+    "job_prefix": "fw-smoke-dare",
+    "model": "dare-tiny-llada/model (random-initialized offline LLaDA LlamaForCausalLM, 368,256 params)",
+    "model_bytes": 1461179,
+    "model_sha256": "a6cc73caa71ae38ddd6c032ee769602ea61659ad2e323f82f43271c2c3178dd0",
+    "data_sha256": "3e0cae303a62235839a5e5d4c9c70206a9b5765cbd1aecdc557799475383bfeb",
+    "algorithm": "bgpo",
+    "diffusion_family": "llada",
+    "execution_mode": "core_rl",
+    "reward": {
+      "kind": "builtin",
+      "rule": "boxed_math",
+      "positive_reward": 1.0,
+      "negative_reward": 0.0
+    },
+    "exit_code": 0,
+    "lease_terminal": true,
+    "wall_s": 68.26,
+    "rl_metrics": {
+      "framework": "dare",
+      "dare_commit": "a464293a",
+      "diffusion_family": "llada",
+      "dllm_objective": "verl.trainer.ppo.dllm_core_algos.compute_policy_loss_bgpo",
+      "algorithm": "bgpo",
+      "execution_mode": "core_rl",
+      "output_format": "peft-adapter",
+      "device": "cuda",
+      "masked_tokens": 417,
+      "steps": 4,
+      "loss_curve": [
+        -0.100053571164608,
+        -0.10002517700195312,
+        -0.0999651551246643,
+        -0.09999202191829681
+      ],
+      "final_loss": -0.09999202191829681,
+      "mean_reward": 0.0,
+      "mean_kl": 0.0007754210382699966,
+      "param_norm_delta": 0.019335101901212393
+    },
+    "output_artifact": {
+      "candidate_id": "cand-051983d7dd1f",
+      "candidate_sha256": "dee9e779a5ae1ca45076a2119c0b3fe6a5d08f0a7d53d4746cf380be9e1b7add",
+      "candidate_bytes": 36040,
+      "output_format": "peft-adapter",
+      "files": [
+        "README.md",
+        "adapter_config.json",
+        "adapter_model.safetensors",
+        "rl_metrics.json"
+      ],
+      "adapter": {
+        "bytes": 29712,
+        "tensors": 8,
+        "parameters": 7168
+      }
+    }
+  },
+  "gate3_rsi_loop_verified": {
+    "ok": true,
+    "policy_sha256": "0fc9aa1f2649133f1c2992ceee3959a3ab472a905a38b430415399b87370a305",
+    "mutable_fields": ["/learning_rate", "/max_steps"],
+    "round1_changes": {
+      "/learning_rate": 5e-05,
+      "/max_steps": 4
+    },
+    "plan_sha256": "2f69a7b4e71d0ad28c9f0d69ee976fc2224b156cd94c05a676cd67c9983576bd",
+    "recipe_sha256": "ef3d07d9fc379aaed4cb578081a3617d2326f1e3d2ebd34d2adbe1a8da622a44",
+    "authorized_recipe_verified": true,
+    "base_ref_bound": true,
+    "training_plan_bound": true
+  }
+}
