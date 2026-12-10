@@ -217,9 +217,12 @@ def load_site(path: str | Path) -> dict:
         raise ValueError("site values may not redefine the profile's own fields: "
                          + ", ".join(shadowed))
     runner = values.get(AGENT_RUNNER_IMAGE_VALUE)
-    if runner is not None and "@sha256:" not in runner:
-        raise ValueError(f"site values.{AGENT_RUNNER_IMAGE_VALUE} must be digest-pinned "
-                         "(<repository>@sha256:<digest>); a floating tag is refused")
+    if runner is not None:
+        from multivac_rsi.agent_cpu import is_digest_pinned_image
+        if not is_digest_pinned_image(runner, allow_local_id=True):
+            raise ValueError(f"site values.{AGENT_RUNNER_IMAGE_VALUE} must be digest-pinned "
+                             "(<repository>@sha256:<digest> or local Docker Image ID sha256:<64hex>); "
+                             "a floating tag is refused")
     if "storage" in site:
         from multivac_rsi.storage import parse_storage
         parse_storage(site["storage"])

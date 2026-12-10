@@ -172,6 +172,8 @@ def build_run_argv(
     ]
     if network == NetworkMode.NONE:
         argv.extend(["--network", "none"])
+    else:
+        argv.extend(["--add-host", "host.docker.internal:host-gateway"])
     if read_only_root:
         argv.append("--read-only")
         for path in writable_paths:

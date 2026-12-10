@@ -23,7 +23,7 @@ ENTRY_POINT_GROUP = "multivac_rsi.agent_profiles"
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _SITE_IMAGE_RE = re.compile(r"\{site:[A-Za-z0-9_]+\}")
-_DIGEST_IMAGE_RE = re.compile(r"@sha256:[0-9a-f]{64}\Z")
+_DIGEST_IMAGE_RE = re.compile(r"(?:@sha256:[0-9a-f]{64}|^sha256:[0-9a-f]{64})\Z")
 _ALLOWED_PROFILE_FIELDS = frozenset({
     "name",
     "extends",

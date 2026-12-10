@@ -720,6 +720,32 @@ def _bind_patch(patch, site: dict, snap: Path, run_id: str, config_dir: Path):
     return bound if isinstance(patch, list) else bound[0]
 
 
+def _pin_local_docker_images(config: dict) -> None:
+    """When a run uses compute.backend=='docker', pin any local Docker tags in-place to their immutable Image ID/RepoDigest."""
+    if not isinstance(config, dict):
+        return
+    compute = config.get("runtime") or config.get("compute") or {}
+    if isinstance(compute, dict) and str(compute.get("backend") or "").strip().lower() == "docker":
+        from multivac_rsi.agent_cpu import resolve_local_docker_image_digest
+        opts = compute.get("options") if isinstance(compute.get("options"), dict) else {}
+        docker_bin = opts.get("docker_bin")
+        if isinstance(docker_bin, str):
+            docker_bin_seq = (docker_bin,)
+        elif isinstance(docker_bin, (list, tuple)) and docker_bin:
+            docker_bin_seq = tuple(str(x) for x in docker_bin)
+        else:
+            docker_bin_seq = ("docker",)
+        worker = (config.get("agent") or {}).get("worker")
+        if isinstance(worker, dict) and isinstance(worker.get("image"), str) and worker["image"].strip():
+            worker["image"] = resolve_local_docker_image_digest(worker["image"], docker_bin=docker_bin_seq)
+    ts_opts = ((config.get("task_setup") or {}).get("options") or {})
+    ev = ts_opts.get("evaluation") if isinstance(ts_opts, dict) else None
+    if isinstance(ev, dict) and ev.get("plugin") == "layer":
+        ev_opts = ev.get("options") if isinstance(ev.get("options"), dict) else {}
+        if isinstance(ev_opts.get("base_config"), dict):
+            _pin_local_docker_images(ev_opts["base_config"])
+
+
 def derive_launch(site: dict, snap: Path, example_name: str, run_id: str, parent_run: str | None = None,
                   patches=(), from_node: str | None = None, config_text: str | None = None,
                   json_patches=(), set_overrides=()) -> dict:
@@ -759,6 +785,7 @@ def derive_launch(site: dict, snap: Path, example_name: str, run_id: str, parent
     # placement (inherited by a lower run too), then the site profile.
     from multivac_rsi.placement import apply_placement
     config = apply_placement(config)
+    _pin_local_docker_images(config)
     stated = {path for path, options in _hooked_sections(config) if options.get("placeholder_max_s") is not None}
     _walk_compute(config, site)
     LAST_UNIT_CAPS[:] = [

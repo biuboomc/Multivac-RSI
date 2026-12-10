@@ -355,8 +355,10 @@ def validate_evaluation_config(config: UnifiedEvaluationConfig, *, adapter_names
             fingerprint = str(runtime.get("fingerprint") or "").strip()
             entrypoint = str(runtime.get("entrypoint") or "").strip()
             dependency_lock = str(runtime.get("dependency_lock") or "").strip()
-            if image and "@sha256:" not in image:
-                errors.append(f"target {target.id!r} evaluator image must be digest-pinned")
+            if image:
+                from multivac_rsi.agent_cpu import is_digest_pinned_image
+                if not is_digest_pinned_image(image, allow_local_id=True):
+                    errors.append(f"target {target.id!r} evaluator image must be digest-pinned")
             if not fingerprint:
                 errors.append(f"target {target.id!r} evaluator fingerprint is required")
             if not entrypoint:

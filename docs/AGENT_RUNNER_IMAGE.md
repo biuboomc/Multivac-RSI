@@ -575,3 +575,10 @@ HARNESS=codex MULTI_IN_TURN=3 bash scripts/e2e-nonstub-rjob-full-loop.sh
 The smoke adds `--cap-add=SYS_ADMIN --security-opt seccomp=unconfined` for
 nested bwrap on control-host kernels that deny unprivileged userns. Credentials: host
 `~/newapi-harness.env` only — never commit or log keys.
+## Local Docker / macOS (Colima) Notes
+
+- **No private `registry:2` needed for local Docker runs**: When `compute.backend == "docker"`, you can either put a locally built tag (e.g., `multivac-rsi-agent-runner:codex`) directly in `agent.worker.image` — the platform automatically resolves and pins it via `docker image inspect` to its immutable `RepoDigest` or `sha256:<64hex>` Image ID at launch time — or put that `sha256:<64hex>` Image ID directly in `site.json`'s `values.agent_runner_image`. Remote backends (`rjob`, etc.) still strictly require registry digests (`<repo>@sha256:<digest>`).
+- **Host gateway resolution (`host.docker.internal`)**: `DockerSiblingBackend` automatically passes `--add-host host.docker.internal:host-gateway` for non-`NONE` network leases, so containers on Colima / Lima / Linux Docker Engine can reach the host proxy without manual `dnsmasq` or gateway IP hardcoding.
+- **Layered runs on Docker**: Local Docker containers do not run `sshd`; set `task_setup.options.evaluation.options.lower_ssh: false` for multi-layer Docker runs (preflight refuses `lower_ssh: true` on `backend: "docker"`).
+- **Codex sandbox inside `--cap-drop ALL` containers**: `compute_worker` automatically defaults `RSI_CODEX_SANDBOX=danger-full-access` because the container lease itself is the sandbox.
+- **Colima mount & disk sizing**: Colima only auto-mounts `$HOME` by default. If your workspace lives outside `$HOME`, start Colima with `--mount <workspace_path>:w`, and allocate at least `--disk 20` if building multiple harness targets locally.

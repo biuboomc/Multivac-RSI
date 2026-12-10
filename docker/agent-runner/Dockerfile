@@ -203,7 +203,7 @@ RUN if [ -n "${DSH_VERSION}" ]; then \
     else \
       pip install --no-cache-dir deepseek-harness-sdk deepseek-harness-runtime-bin; \
     fi \
- && python -c "import deepseek_harness_sdk" \
+ && python -c "import deepseek_harness" \
  && chown -R rsi:rsi /opt/harness
 
 USER root
@@ -246,7 +246,7 @@ RUN ln -sf /opt/harness/codex/node_modules/.bin/codex /opt/harness/bin/codex \
  && /opt/harness/bin/codex --version \
  && /opt/harness/bin/opencode --version \
  && DISABLE_AUTOUPDATER=1 /opt/harness/bin/claude --version \
- && python -c "import deepseek_harness_sdk" \
+ && python -c "import deepseek_harness" \
  && chown -R rsi:rsi /opt/harness
 
 USER root
