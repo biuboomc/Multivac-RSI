@@ -63,7 +63,7 @@ from pathlib import Path
 from typing import Mapping
 
 from multivac_rsi.compute.held_leases import HeldLeases, held_dir
-from multivac_rsi import legacy_identifiers
+from multivac_rsi import _os_process, legacy_identifiers
 
 #: How often a live controller beats its heartbeat. Default only: every number
 #: in this module comes from :class:`OwnershipLimits`, which a run configures.
@@ -287,14 +287,12 @@ def expiry_s(record=None) -> float:
 def boot_id() -> str | None:
     """This boot of this kernel, so a pid from a previous boot is not mistaken for a live one.
 
-    It is a per-boot random UUID, so two records that agree on it are the same
-    boot of the same machine -- which is the only way this module ever concludes
-    that a recorded pid is worth asking about.
+    It is a per-boot random UUID (``/proc/sys/kernel/random/boot_id`` on Linux,
+    ``kern.bootsessionuuid`` via ``sysctl`` on macOS), so two records that agree
+    on it are the same boot of the same machine -- which is the only way this
+    module ever concludes that a recorded pid is worth asking about.
     """
-    try:
-        return Path("/proc/sys/kernel/random/boot_id").read_text(encoding="utf-8").strip() or None
-    except OSError:
-        return None
+    return _os_process.boot_id()
 
 
 def machine_id() -> str | None:
@@ -318,39 +316,32 @@ def machine_id() -> str | None:
 
 
 def process_start_ticks(pid=None) -> str | None:
-    """When this pid started, in kernel ticks, or None where that cannot be read.
+    """When this pid started, or None where that cannot be read.
 
-    Field 22 of ``/proc/<pid>/stat`` after the command name, the same identity
-    ``multivac_rsi.driver_services.process_identity`` fingerprints a deployment by.
+    On Linux, field 22 of ``/proc/<pid>/stat`` after the command name, the same
+    identity ``multivac_rsi.driver_services.process_identity`` fingerprints a
+    deployment by; on macOS, ``kp_proc.p_starttime`` via ``sysctl(KERN_PROC_PID)``.
     Together with the boot id it is what distinguishes a live controller from a
     reused pid; the command line is not, because a controller's argv names its
     configuration file and need not contain the run directory at all.
     """
-    try:
-        fields = (Path("/proc") / str(int(os.getpid() if pid is None else pid)) / "stat").read_text(
-            encoding="utf-8").rsplit(")", 1)[1].split()
-    except (OSError, IndexError, TypeError, ValueError):
-        return None
-    if fields[0] in {"Z", "X", "x"}:
-        return None  # it has exited; the ticks of a dead process prove nothing
-    return fields[19]
+    return _os_process.process_start_ticks(pid)
 
 
 def pid_namespace() -> str | None:
-    """This process's pid namespace, as ``pid:[<inode>]``.
+    """This process's pid namespace (``pid:[<inode>]`` on Linux, ``"darwin:host"`` on macOS).
 
     This is what makes a recorded pid readable or meaningless, and nothing else
-    available here does. ``/proc/<pid>/stat`` is read through the mount this
-    process sees: a controller in a neighbouring pod on the same node shares
-    this kernel's ``boot_id`` and the image's ``machine-id``, but its pid is not
-    in this namespace, so reading its ``/proc`` entry answers about a different
-    process or about nothing at all -- and "nothing at all" read as "that
-    controller is gone", which took over a live run without anyone's word.
+    available here does. On Linux ``/proc/<pid>/stat`` is read through the mount
+    this process sees: a controller in a neighbouring pod on the same node
+    shares this kernel's ``boot_id`` and the image's ``machine-id``, but its pid
+    is not in this namespace, so reading its ``/proc`` entry answers about a
+    different process or about nothing at all -- and "nothing at all" read as
+    "that controller is gone", which took over a live run without anyone's word.
+    On macOS there are no PID namespaces: all host processes within one boot
+    share the host PID table.
     """
-    try:
-        return os.readlink("/proc/self/ns/pid")
-    except OSError:
-        return None
+    return _os_process.pid_namespace()
 
 
 def process_condition(pid=None) -> dict:
@@ -371,19 +362,7 @@ def process_condition(pid=None) -> dict:
     that this module can guess. Neither field can carry a value: a state
     character and a kernel symbol name, never the command line.
     """
-    where = Path("/proc") / str(int(os.getpid() if pid is None else pid))
-    condition: dict[str, object] = {"state": None, "wchan": None}
-    try:
-        condition["state"] = where.joinpath("stat").read_text(
-            encoding="utf-8").rsplit(")", 1)[1].split()[0]
-    except (OSError, IndexError, TypeError, ValueError):
-        pass
-    try:
-        symbol = where.joinpath("wchan").read_text(encoding="utf-8").strip()
-        condition["wchan"] = symbol or None
-    except (OSError, TypeError, ValueError):
-        pass
-    return condition
+    return _os_process.process_condition(pid)
 
 
 def _pid_comparable(record) -> bool:
