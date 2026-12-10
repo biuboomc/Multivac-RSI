@@ -161,6 +161,8 @@ class AgentGateHandler:
         #: ``observation.status`` and ``observation.patch``. ``None`` when the
         #: run's Agent observes no declared channel.
         self._observation_action = None
+        self._verify_action = None
+        self._memory_action = None
         self._storage_guard = None
         self._as_host = False
         self._pending_job_policy: str = "async"
@@ -190,6 +192,12 @@ class AgentGateHandler:
 
     def set_observation_action(self, action) -> None:
         self._observation_action = action
+
+    def set_verify_action(self, action) -> None:
+        self._verify_action = action
+
+    def set_memory_action(self, action) -> None:
+        self._memory_action = action
 
     def set_pending_job_policy(self, policy: str) -> None:
         normalized = str(policy or "async").strip().lower() or "async"
@@ -517,6 +525,27 @@ class AgentGateHandler:
                 except Exception as error:
                     _LOG.error("layer operation %s failed", op, exc_info=error)
                     raise ChildRunError("layer operation failed; diagnostics retained by Host") from error
+            if op.startswith("verify."):
+                if self._as_host:
+                    raise PermissionError("verify operations require an Agent request")
+                if self._verify_action is None:
+                    return _err(ValueError("verify service is not configured on this gate"),
+                                typ="VerifyError", code="not_configured")
+                try:
+                    return _ok(self._verify_action.call(op.split(".", 1)[1],
+                                                        {k: v for k, v in req.items() if k != "op"}))
+                except (ValueError, KeyError, FileNotFoundError) as error:
+                    return _err(error, typ=type(error).__name__, code="invalid")
+            if op.startswith("mem."):
+                from multivac_rsi.memory_store import MemoryError as _MemError
+                if self._memory_action is None:
+                    return _err(_MemError("memory store is not configured on this gate", "not_configured"),
+                                typ="MemoryError", code="not_configured")
+                try:
+                    return _ok(self._memory_action.call(op.split(".", 1)[1],
+                                                        {k: v for k, v in req.items() if k != "op"}))
+                except _MemError as error:
+                    return _err(error, typ="MemoryError", code=error.code)
             if op.startswith("observation."):
                 from multivac_rsi.observation.errors import ObservationError
                 if self._as_host:
@@ -1121,6 +1150,12 @@ class AgentGateServer:
 
     def set_max_inflight_jobs(self, limit: int | None) -> None:
         self._handler.set_max_inflight_jobs(limit)
+
+    def set_verify_action(self, action) -> None:
+        self._handler.set_verify_action(action)
+
+    def set_memory_action(self, action) -> None:
+        self._handler.set_memory_action(action)
 
     def set_trajectory(self, journal: Any | None) -> None:
         """Attach the Host Monitor journal. Gate audit JSONL stays argv-free."""

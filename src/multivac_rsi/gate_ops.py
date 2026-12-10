@@ -57,6 +57,10 @@ OBSERVATION = ("status", "patch")
 #: ``action.list`` is answered by the gate; the others go to the bound task action.
 ACTION = ("submit", "execute", "status", "wait")
 ACTION_GATE = ("action.list",)
+#: Host-executed agent-defined proxy verification protocol (#7a).
+VERIFY = ("register", "run", "list")
+#: Host-managed persistent memory protocol (#9).
+MEM = ("list", "read", "upsert", "supersede", "promote", "core")
 
 FORWARDED = {
     "loop": LOOP,
@@ -65,6 +69,8 @@ FORWARDED = {
     "layer": tuple(dict.fromkeys(LAYER_UPPER + LAYER_BASE)),
     "observation": OBSERVATION,
     "action": ACTION,
+    "verify": VERIFY,
+    "mem": MEM,
 }
 
 
@@ -83,4 +89,4 @@ def every() -> tuple[str, ...]:
 
 
 __all__ = ["ACTION", "ACTION_GATE", "CONNECTION", "EVAL", "FORWARDED", "INFER", "LAYER_BASE", "LAYER_UPPER",
-           "LEASE", "LOOP", "OBSERVATION", "SEALED", "SEALED_PREFIX", "TOP", "TRAIN", "every", "is_sealed"]
+           "LEASE", "LOOP", "OBSERVATION", "SEALED", "SEALED_PREFIX", "TOP", "MEM", "TRAIN", "VERIFY", "every", "is_sealed"]

@@ -122,3 +122,81 @@ class VerifyService:
                                   "fingerprint": v.fingerprint, "candidate_hash": candidate.content_hash()})
         return VerifyResult(verifier_id=v.id, candidate_id=candidate.id, per_item=per_item, aggregate=agg,
                             exec=res, error=err)
+
+
+    def list_verifiers(self) -> list[dict[str, object]]:
+        return [
+            {
+                "verifier_id": v.id,
+                "fingerprint": v.fingerprint,
+                "entry": list(v.entry),
+                "gpu": int(v.gpu),
+                "timeout_s": int(v.timeout_s),
+                "has_items": v.items is not None,
+            }
+            for v in self._registry.values()
+        ]
+
+
+class VerifyAction:
+    """Thin AgentGate adapter exposing Host-executed agent-defined proxy verification (#7a)."""
+
+    def __init__(self, service: VerifyService, workroot, artifacts: ArtifactStore, *, max_bytes: int = 100 * 1024 * 1024):
+        from pathlib import Path
+        from multivac_rsi import gate_ops
+        self.OPERATIONS = gate_ops.VERIFY
+        self.service = service
+        self.workroot = Path(workroot)
+        self.artifacts = artifacts
+        self.max_bytes = int(max_bytes)
+
+    def call(self, op: str, payload: Mapping[str, object]) -> dict[str, object]:
+        from multivac_rsi.workspace_inputs import snapshot_workspace_input
+        if op == "list":
+            return {"verifiers": self.service.list_verifiers()}
+        if op == "register":
+            code_path = str(payload.get("code_path") or "").strip()
+            if not code_path:
+                raise ValueError("verify.register requires code_path")
+            code_ref = snapshot_workspace_input(self.artifacts, self.workroot, code_path, self.max_bytes)
+            items_ref = None
+            items_path = payload.get("items_path")
+            if isinstance(items_path, str) and items_path.strip():
+                items_ref = snapshot_workspace_input(self.artifacts, self.workroot, items_path.strip(), self.max_bytes)
+            raw_entry = payload.get("entry")
+            entry = tuple(str(x) for x in raw_entry) if isinstance(raw_entry, (list, tuple)) and raw_entry else None
+            gpu = int(payload.get("gpu") or 0)
+            timeout_s = int(payload.get("timeout_s") or 600)
+            image = str(payload["image"]).strip() if isinstance(payload.get("image"), str) and str(payload["image"]).strip() else None
+            ref = self.service.register(code_ref, entry=entry, items=items_ref, gpu=gpu, image=image, timeout_s=timeout_s)
+            return {
+                "verifier_id": ref.id,
+                "fingerprint": ref.fingerprint,
+                "entry": list(ref.entry),
+                "gpu": int(ref.gpu),
+                "timeout_s": int(ref.timeout_s),
+                "has_items": ref.items is not None,
+            }
+        if op == "run":
+            vid = str(payload.get("verifier_id") or "").strip()
+            cand_path = str(payload.get("candidate_path") or "").strip()
+            if not vid or not cand_path:
+                raise ValueError("verify.run requires verifier_id and candidate_path")
+            cand_ref = snapshot_workspace_input(self.artifacts, self.workroot, cand_path, self.max_bytes)
+            cand_id = str(payload.get("candidate_id") or f"proxy-{uuid.uuid4().hex[:8]}")
+            from multivac_rsi.candidate import CandidateKind
+            raw_kind = str(payload.get("kind") or "code").strip().lower()
+            ckind = CandidateKind(raw_kind) if raw_kind in {k.value for k in CandidateKind} else CandidateKind.CODE
+            cand = Candidate(id=cand_id, kind=ckind, artifacts=(cand_ref,))
+            res = self.service.run(vid, cand)
+            return {
+                "verifier_id": res.verifier_id,
+                "candidate_id": res.candidate_id,
+                "ok": res.ok,
+                "aggregate": res.aggregate,
+                "per_item": dict(res.per_item),
+                "error": res.error,
+                "exit_code": int(res.exec.exit_code),
+                "timed_out": bool(res.exec.timed_out),
+            }
+        raise ValueError(f"unknown verify op: {op!r}")

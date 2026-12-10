@@ -248,6 +248,86 @@ def cmd_eval_replicate(args: argparse.Namespace) -> int:
     return _emit_response(_call("eval.replicate", payload, timeout_s=float(args.timeout)), raw=args.raw)
 
 
+def cmd_verify(args: argparse.Namespace) -> int:
+    subcmd = args.verify_cmd
+    payload: dict[str, Any] = {}
+    if subcmd == "register":
+        payload["code_path"] = args.code
+        if args.items:
+            payload["items_path"] = args.items
+        if args.gpu:
+            payload["gpu"] = int(args.gpu)
+        if args.image:
+            payload["image"] = args.image
+        payload["timeout_s"] = int(args.timeout)
+    elif subcmd == "run":
+        payload["verifier_id"] = args.verifier_id
+        payload["candidate_path"] = args.candidate
+        if args.candidate_id:
+            payload["candidate_id"] = args.candidate_id
+    return _emit_response(_call(f"verify.{subcmd}", payload, timeout_s=float(args.call_timeout)), raw=args.raw)
+
+
+def cmd_mem(args: argparse.Namespace) -> int:
+    subcmd = args.mem_cmd
+    payload: dict[str, Any] = {}
+    if subcmd == "list":
+        if args.scope:
+            payload["scope_type"] = args.scope
+        if args.scope_id is not None:
+            payload["scope_id"] = args.scope_id
+        if args.kind:
+            payload["kind"] = args.kind
+        if args.include_superseded:
+            payload["include_superseded"] = True
+        if args.pinned_only:
+            payload["pinned_only"] = True
+        payload["limit"] = int(args.limit)
+        if args.max_bytes is not None:
+            payload["max_bytes"] = int(args.max_bytes)
+    elif subcmd == "read":
+        payload["id"] = args.id
+        if args.max_bytes is not None:
+            payload["max_bytes"] = int(args.max_bytes)
+    elif subcmd == "upsert":
+        payload["content"] = args.content
+        if args.id:
+            payload["id"] = args.id
+        if args.scope:
+            payload["scope_type"] = args.scope
+        if args.scope_id is not None:
+            payload["scope_id"] = args.scope_id
+        if args.kind:
+            payload["kind"] = args.kind
+        if args.title:
+            payload["title"] = args.title
+        if args.pinned:
+            payload["pinned"] = True
+        if args.evidence_ref:
+            payload["evidence_refs"] = list(args.evidence_ref)
+        if args.expected_version is not None:
+            payload["expected_version"] = int(args.expected_version)
+    elif subcmd == "supersede":
+        payload["id"] = args.id
+        if args.new_id:
+            payload["new_id"] = args.new_id
+        if args.reason:
+            payload["reason"] = args.reason
+    elif subcmd == "promote":
+        payload["id"] = args.id
+        payload["to_scope_type"] = args.to_scope
+        if args.to_scope_id is not None:
+            payload["to_scope_id"] = args.to_scope_id
+        if args.evidence_ref:
+            payload["evidence_refs"] = list(args.evidence_ref)
+    elif subcmd == "core":
+        if args.branch_path is not None:
+            payload["branch_path"] = args.branch_path
+        if args.max_bytes is not None:
+            payload["max_bytes"] = int(args.max_bytes)
+    return _emit_response(_call(f"mem.{subcmd}", payload, timeout_s=float(args.timeout)), raw=args.raw)
+
+
 def cmd_eval_request_final(args: argparse.Namespace) -> int:
     payload: dict[str, Any] = ({"reference_id": args.reference_id} if args.reference_id is not None
                                else {"attempt_id": args.attempt_id})
@@ -1161,6 +1241,74 @@ def build_parser() -> argparse.ArgumentParser:
     rep.add_argument("--attempt", required=True, help="completed attempt ID to re-measure")
     rep.add_argument("--timeout", type=float, default=600)
     rep.set_defaults(func=cmd_eval_replicate)
+
+    ver = sub.add_parser("verify", help="Host-executed agent-defined proxy verification")
+    ver_sub = ver.add_subparsers(dest="verify_cmd", required=True)
+    vreg = ver_sub.add_parser("register", help="register a workspace verifier script")
+    vreg.add_argument("--code", required=True, help="workspace-relative verifier script path")
+    vreg.add_argument("--items", default=None, help="optional workspace-relative items file/dir")
+    vreg.add_argument("--gpu", type=int, default=0)
+    vreg.add_argument("--image", default=None)
+    vreg.add_argument("--timeout", type=int, default=600)
+    vreg.add_argument("--call-timeout", type=float, default=60)
+    vreg.set_defaults(func=cmd_verify)
+    vrun = ver_sub.add_parser("run", help="run a registered verifier on a candidate path")
+    vrun.add_argument("--verifier-id", required=True)
+    vrun.add_argument("--candidate", required=True, help="workspace-relative candidate path")
+    vrun.add_argument("--candidate-id", default=None)
+    vrun.add_argument("--call-timeout", type=float, default=660)
+    vrun.set_defaults(func=cmd_verify)
+    vls = ver_sub.add_parser("list", help="list registered proxy verifiers")
+    vls.add_argument("--call-timeout", type=float, default=30)
+    vls.set_defaults(func=cmd_verify)
+
+    mem = sub.add_parser("mem", help="Host-managed persistent structured memory")
+    mem_sub = mem.add_subparsers(dest="mem_cmd", required=True)
+    mls = mem_sub.add_parser("list", help="list memory entries")
+    mls.add_argument("--scope", choices=("run", "layer", "branch"), default=None)
+    mls.add_argument("--scope-id", default=None)
+    mls.add_argument("--kind", default=None)
+    mls.add_argument("--include-superseded", action="store_true")
+    mls.add_argument("--pinned-only", action="store_true")
+    mls.add_argument("--limit", type=int, default=50)
+    mls.add_argument("--max-bytes", type=int, default=None)
+    mls.add_argument("--timeout", type=float, default=30)
+    mls.set_defaults(func=cmd_mem)
+    mrd = mem_sub.add_parser("read", help="read a memory entry")
+    mrd.add_argument("id")
+    mrd.add_argument("--max-bytes", type=int, default=None)
+    mrd.add_argument("--timeout", type=float, default=30)
+    mrd.set_defaults(func=cmd_mem)
+    mup = mem_sub.add_parser("upsert", help="create or update a memory entry")
+    mup.add_argument("--id", default=None)
+    mup.add_argument("--scope", choices=("run", "layer", "branch"), default="branch")
+    mup.add_argument("--scope-id", default=None)
+    mup.add_argument("--kind", default="note")
+    mup.add_argument("--title", default="")
+    mup.add_argument("--content", required=True)
+    mup.add_argument("--pinned", action="store_true")
+    mup.add_argument("--evidence-ref", action="append", default=None)
+    mup.add_argument("--expected-version", type=int, default=None)
+    mup.add_argument("--timeout", type=float, default=30)
+    mup.set_defaults(func=cmd_mem)
+    msup = mem_sub.add_parser("supersede", help="mark an obsolete memory entry superseded")
+    msup.add_argument("id")
+    msup.add_argument("--new-id", default=None)
+    msup.add_argument("--reason", default="")
+    msup.add_argument("--timeout", type=float, default=30)
+    msup.set_defaults(func=cmd_mem)
+    mpro = mem_sub.add_parser("promote", help="promote an evidence-backed memory entry to a shared scope")
+    mpro.add_argument("id")
+    mpro.add_argument("--to-scope", choices=("run", "layer", "branch"), default="run")
+    mpro.add_argument("--to-scope-id", default=None)
+    mpro.add_argument("--evidence-ref", action="append", default=None)
+    mpro.add_argument("--timeout", type=float, default=30)
+    mpro.set_defaults(func=cmd_mem)
+    mcore = mem_sub.add_parser("core", help="render compact core memory index")
+    mcore.add_argument("--branch-path", default=None)
+    mcore.add_argument("--max-bytes", type=int, default=None)
+    mcore.add_argument("--timeout", type=float, default=30)
+    mcore.set_defaults(func=cmd_mem)
 
     infer=sub.add_parser('infer',help='configured Target batch inference')
     infer_sub=infer.add_subparsers(dest='train_cmd',required=True)

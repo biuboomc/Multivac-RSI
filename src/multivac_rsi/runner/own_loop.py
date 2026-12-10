@@ -725,6 +725,7 @@ def run_owned_session(
     handle_poll_s: float = 15.0,
     pending_job_policy: str = "async",
     max_inflight_jobs: int | None = None,
+    memory_core_reader: Callable[[], str] | None = None,
     _finish_stopper=None,
 ) -> dict[str, Any]:
     """Follow Agent-authored continuation under the configured stop policy.
@@ -839,7 +840,16 @@ def run_owned_session(
         if stop.wall_s is not None and deadline_at is None:
             caps.append(float(stop.wall_s) - (clock() - started))
         return min(caps) if caps else None
-    current = prompt
+    def _with_memory_core(base_prompt: str) -> str:
+        if memory_core_reader is None:
+            return base_prompt
+        try:
+            core = str(memory_core_reader() or "").strip()
+        except Exception:
+            core = ""
+        return f"{base_prompt}\n\n{core}" if core else base_prompt
+
+    current = _with_memory_core(prompt)
     turn = 0
     safety_cap = max_turns
     consecutive_refusals = 0
@@ -950,7 +960,7 @@ def run_owned_session(
                     turn=turn,
                     retry_count=refusals_retried,
                     error=getattr(result, "error", None),
-                    fresh_parts=(prompt,),
+                    fresh_parts=(_with_memory_core(prompt),),
                 )
                 continue
             report = {"stop": "provider_refusal", "turns": turn, "error": getattr(result, "error", None)}

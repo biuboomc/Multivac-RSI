@@ -89,6 +89,15 @@ DEFINED: dict[str, tuple[str, str]] = {
     "eval.final_submit": (REFUSED, "Host-only: the gate refuses it to the Agent"),
     "heval": (REFUSED, "Host-only: the gate refuses it to the Agent"),
     "heval.*": (REFUSED, "Host-only: the gate refuses every heval. operation to the Agent"),
+    "verify.register": (CHANGE, "registers an agent-defined proxy verifier with Host"),
+    "verify.run": (EXPERIMENT, "runs an agent-defined proxy verifier inside a Host-isolated lease"),
+    "verify.list": (OBSERVE, "lists registered agent-defined proxy verifiers"),
+    "mem.list": (OBSERVE, "lists active persistent memory entries within byte cap"),
+    "mem.read": (OBSERVE, "reads a persistent memory entry within byte cap"),
+    "mem.core": (OBSERVE, "reads the compact core memory index for restart/compaction recovery"),
+    "mem.upsert": (CHANGE, "creates or updates an atomic persistent memory entry"),
+    "mem.supersede": (CHANGE, "marks an obsolete memory entry superseded out of active view"),
+    "mem.promote": (CHANGE, "promotes an evidence-backed memory entry to a broader scope"),
 }
 
 #: Gate operations with no block, and why.

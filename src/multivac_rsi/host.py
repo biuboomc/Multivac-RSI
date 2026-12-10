@@ -296,6 +296,8 @@ class Host:
     _layer_action: object | None = field(default=None, repr=False)
     _pending_job_policy: str = field(default="async", repr=False)
     _max_inflight_jobs: int | None = field(default=None, repr=False)
+    _verify_action: Any = field(default=None, repr=False)
+    _memory_action: Any = field(default=None, repr=False)
     #: This run's observation writer, so that losing the directory stops it too.
     _runtime_observer: object | None = field(default=None, repr=False)
     _loop_action: object | None = field(default=None, repr=False)
@@ -687,6 +689,18 @@ class Host:
             gate.set_layer_action(self._layer_action)
         gate.set_pending_job_policy(self._pending_job_policy)
         gate.set_max_inflight_jobs(self._max_inflight_jobs)
+        if self._verify_action is not None:
+            gate.set_verify_action(self._verify_action)
+        if self._memory_action is None:
+            from multivac_rsi.memory_store import MemoryAction, MemoryStore
+            store = MemoryStore(self.run_dir / "memory" / "store.db")
+            self._memory_action = MemoryAction(store, run_id=str(self.task.run_id))
+        if self._eval_broker is not None:
+            broker_ref = self._eval_broker
+            self._memory_action.store.set_evidence_checker(
+                lambda ref_id: any(getattr(r, "attempt_id", None) == ref_id for r in getattr(broker_ref, "_history", ()))
+            )
+        gate.set_memory_action(self._memory_action)
         if self._loop_action is not None:
             gate.set_loop_action(self._loop_action)
         if self._observation_action is not None:
@@ -739,6 +753,16 @@ class Host:
         self._pending_job_policy = normalized
         if self._agent_gate is not None:
             self._agent_gate.set_pending_job_policy(normalized)
+
+    def bind_verify_action(self, action) -> None:
+        self._verify_action = action
+        if self._agent_gate is not None:
+            self._agent_gate.set_verify_action(action)
+
+    def bind_memory_action(self, action) -> None:
+        self._memory_action = action
+        if self._agent_gate is not None:
+            self._agent_gate.set_memory_action(action)
 
     def bind_max_inflight_jobs(self, limit: int | None) -> None:
         if limit is None or (isinstance(limit, str) and not limit.strip()):

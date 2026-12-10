@@ -41,7 +41,7 @@ def function(path: Path, owner: str | None, name: str) -> ast.AST:
 def test_the_gate_answers_69_operations_each_named_once():
     names = gate_ops.every()
     # 75 with train.cancel, train.abandon (Batch 73).
-    assert len(names) == len(set(names)) == 78
+    assert len(names) == len(set(names)) == 87
     for family, operations in gate_ops.FORWARDED.items():
         assert len(operations) == len(set(operations)), family
 
