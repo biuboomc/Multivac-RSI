@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import socket
@@ -132,32 +133,28 @@ def main() -> int:
         tokenizer = AutoTokenizer.from_pretrained(str(args.model), local_files_only=True)
         if tokenizer.pad_token is None and tokenizer.eos_token is not None:
             tokenizer.pad_token = tokenizer.eos_token
+        # Causal LM SFT requires right-padding; left-padding produces all-masked leading rows in SDPA (NaN gradients).
+        tokenizer.padding_side = "right"
 
         base_model = AutoModelForCausalLM.from_pretrained(
             str(args.model),
             local_files_only=True,
             dtype=torch.float32,
         )
+        if getattr(base_model, "config", None) is not None:
+            base_model.config.use_cache = False
         base_model.to(device)
 
-        mixed_precision = None
+        amp_dtype = None
         if use_cuda and dtype_name in ("bfloat16", "bf16"):
-            mixed_precision = MixedPrecision(
-                param_dtype=torch.bfloat16,
-                reduce_dtype=torch.bfloat16,
-                buffer_dtype=torch.bfloat16,
-            )
+            amp_dtype = torch.bfloat16
         elif use_cuda and dtype_name in ("float16", "fp16"):
-            mixed_precision = MixedPrecision(
-                param_dtype=torch.float16,
-                reduce_dtype=torch.float16,
-                buffer_dtype=torch.float16,
-            )
+            amp_dtype = torch.float16
 
         fsdp_model = FSDP(
             base_model,
             sharding_strategy=_STRATEGIES[strategy_name],
-            mixed_precision=mixed_precision,
+            mixed_precision=None,
             device_id=local_rank if use_cuda else None,
             use_orig_params=True,
         )
@@ -189,12 +186,22 @@ def main() -> int:
             if tokenizer.pad_token_id is not None and "attention_mask" in enc:
                 labels[enc["attention_mask"] == 0] = -100
             optimizer.zero_grad(set_to_none=True)
-            out = fsdp_model(**enc, labels=labels)
-            loss = out.loss
+            if amp_dtype is not None:
+                with torch.amp.autocast("cuda", dtype=amp_dtype):
+                    out = fsdp_model(**enc, labels=labels)
+                    loss = out.loss.float()
+            else:
+                out = fsdp_model(**enc, labels=labels)
+                loss = out.loss
             loss.backward()
-            fsdp_model.clip_grad_norm_(float(recipe.get("max_grad_norm", 1.0)))
+            if world_size > 1:
+                fsdp_model.clip_grad_norm_(float(recipe.get("max_grad_norm", 1.0)))
+            else:
+                torch.nn.utils.clip_grad_norm_(fsdp_model.parameters(), float(recipe.get("max_grad_norm", 1.0)))
             optimizer.step()
             loss_val = float(loss.detach().item())
+            if not math.isfinite(loss_val):
+                raise RuntimeError(f"Non-finite FSDP training loss at step {step}: {loss_val}")
             log_history.append({"step": step, "loss": round(loss_val, 6)})
             if rank == 0:
                 print(f"fsdp step={step}/{max_steps} loss={loss_val:.6f}", flush=True)

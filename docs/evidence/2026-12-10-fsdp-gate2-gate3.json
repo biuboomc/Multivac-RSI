@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "framework": "fsdp",
+  "role": "base",
+  "mechanism": "torch.distributed.fsdp.FullyShardedDataParallel (via pinned_program)",
+  "program": "examples/adapter_smoke/fsdp_train_smoke.py",
+  "status_note": "base role (undriven, no trainer entry point); real CUDA/NCCL FSDP smoke and 1-round RSI loop verified",
+  "gate2_smoke_verified": true,
+  "gate3_rsi_loop_verified": true,
+  "image": "registry.example/project-gpu/account_images@sha256:01637e96f8aee04dc31996d6b938326e5053da517ce8acd8d5e2be4861db2b3e",
+  "hardware": "1x NVIDIA H200 (offline, no-egress pod)",
+  "job_prefix": "fw-smoke-fsdp",
+  "lease_id": "lease-b12c63b80947",
+  "lease_terminal": true,
+  "lease_final_state": "RELEASED",
+  "lease_held_s": 48.34,
+  "model": {
+    "name": "tiny offline LlamaForCausalLM (368k params)",
+    "sha256": "a6cc73caa71ae38ddd6c032ee769602ea61659ad2e323f82f43271c2c3178dd0",
+    "size_bytes": 1461179
+  },
+  "training": {
+    "plan_sha256": "e0eb4480bf40096eaac3a7d11557cb57f4556a252c8378fe5d02b516b7a270c8",
+    "manifest_sha256": "a18a6967fcfc1e71807013a6e9baff7923ff5009967909db72d2a309308ab79c",
+    "terminal_sha256": "d13ab3d1e84623006e031495a6ba2afb9c5f0ab757a1228d86824b98d65d1c2a",
+    "trainer_state": {
+      "global_step": 6,
+      "log_history": [
+        {
+          "step": 1,
+          "loss": 6.281285
+        },
+        {
+          "step": 2,
+          "loss": 6.194284
+        },
+        {
+          "step": 3,
+          "loss": 6.079396
+        },
+        {
+          "step": 4,
+          "loss": 5.970758
+        },
+        {
+          "step": 5,
+          "loss": 5.892262
+        },
+        {
+          "step": 6,
+          "loss": 5.861605
+        }
+      ],
+      "train_runtime": 4.6349,
+      "train_loss": 6.046598,
+      "fsdp_sharding_strategy": "FULL_SHARD",
+      "world_size": 1,
+      "device": "cuda:0",
+      "peak_gpu_gib": 0.0698,
+      "torch_version": "2.10.0+cu130"
+    }
+  },
+  "candidate": {
+    "id": "cand-10827b0aff85",
+    "kind": "weights",
+    "format": "hf-full-model",
+    "sha256": "3d58fcc30f8d6d107c811be49bc41b7002c51131b39bc43414d69fda8c594894",
+    "size_bytes": 1723789
+  },
+  "rsi_loop": {
+    "attempt_id": "fsdp-r1-eval",
+    "status": "completed",
+    "metrics": {
+      "artifact_valid": 1.0,
+      "steps_completed": 6.0,
+      "loss_drop": 0.41968,
+      "score": 1.041968
+    },
+    "promotion": {
+      "attempt_id": "fsdp-r1-eval",
+      "selected": true
+    }
+  },
+  "real_cluster_fixes": [
+    "Enforced tokenizer.padding_side='right' for causal LM SFT (preventing left-padded all-masked SDPA NaN gradients under batch_size>1) and added finite-loss guard + torch.amp.autocast bf16 support in fsdp_train_smoke.py."
+  ]
+}
