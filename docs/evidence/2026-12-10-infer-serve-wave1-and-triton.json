@@ -1,0 +1,106 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-10",
+  "scope": "Gate 2 (smoke_verified) and Gate 3 (implemented) 0-GPU CPU verification for llama_cpp, ollama, and triton_server",
+  "frameworks": [
+    {
+      "id": "llama_cpp",
+      "entrypoint": "registered:multivac_rsi.inferencers:llama_cpp",
+      "image_digest": "sha256:562e359fb56967cdf4cd3862a49353fc20fef599bfd1ba99fbecd273c23d03dc",
+      "version": "0.3.36",
+      "model": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "model_bytes": 491400032,
+      "model_sha256": "7e3feb08d8354915612e5e370706ac291a96f4659bd9ab0277eea97208630080",
+      "gpu": 0,
+      "gate2": {
+        "ok": true,
+        "driver": "scripts/adapter_smoke_platform.py",
+        "exit_code": 0,
+        "wall_s": 82.99,
+        "lease_terminal": true,
+        "protocol_sha256": "87d9b1bc07b653af899f57af599ef4b61e56a5ae6659eaeb33210153d42f9931",
+        "rows": 4,
+        "prompt_tokens": 170,
+        "completion_tokens": 29,
+        "sample_answers": {"arith_1": "12", "arith_2": "36", "fact_1": "Yellow"}
+      },
+      "gate3": {
+        "ok": true,
+        "rounds": 1,
+        "wall_s": 71.16,
+        "load_seconds": 0.49,
+        "lease_terminal": true,
+        "protocol_sha256": "2de11b85e36667de9a4a11f3edfe9009e3fbab8ba6414560c9bbfdea9e669091",
+        "eval_sha256": "f8dbdc34548344278696dbc90d8577b3655b706397bc68fee87e58730dd8ddb4",
+        "score": 1.0,
+        "answers": {"q1": "12", "q2": "36", "q3": "Yellow"}
+      }
+    },
+    {
+      "id": "ollama",
+      "entrypoint": "registered:multivac_rsi.driver_services:managed-ollama",
+      "image_digest": "sha256:36efcbac7fbdeab117dece3a8869cdb812ff9afe858d6566055dfae18b3c39c2",
+      "server_version": "0.40.13",
+      "client_version": "0.6.3",
+      "model": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "gpu": 0,
+      "gate2": {
+        "ok": true,
+        "prepare_s": 103.1,
+        "lease_id": "lease-773583c3d8e1",
+        "receipt_schema_version": "multivac_rsi.reviewed_context_bound.v1",
+        "reviewed_receipt_sha256": "8ce6cc5539e85d96b04c27e6ab546091831fca31f902a1cab59b88431e7407e9",
+        "health_status": "ok",
+        "max_model_len": 512,
+        "single_sequence_prompt_limit_verified": true,
+        "completion_limit_verified": true,
+        "reasoning_text_replay_verified": true,
+        "reasoning_alias_text_replay_verified": true,
+        "negative_test": {"http_status": 400, "prompt_tokens": 574, "reported_context": 512},
+        "short_usage": {"prompt_tokens": 32, "completion_tokens": 1, "total_tokens": 33}
+      },
+      "gate3": {
+        "ok": true,
+        "proxy_round_s": 3.7,
+        "proxy_unauthorized_status": 401,
+        "score": 1.0,
+        "answers": {"arith_1": "12", "fact_1": "Yellow"},
+        "candidate_sha256": "52edc6a0dd80afc5375bba62d33378d6895d0176665e87333396f59658df3935",
+        "budget_llm_tokens_used": 505
+      }
+    },
+    {
+      "id": "triton_server",
+      "entrypoint": "registered:multivac_rsi.driver_services:managed-triton-server",
+      "image_digest": "sha256:2d5c63386564712c5dbbadf3cb97820565da2474de03fa85dd048b1745a080b9",
+      "triton_version": "2.61.0",
+      "model_repository": "triton-python-qa-repo",
+      "triton_model": "qa_python",
+      "gpu": 0,
+      "gate2": {
+        "ok": true,
+        "prepare_s": 72.3,
+        "lease_id": "lease-3b6b1c51089f",
+        "receipt_schema_version": "multivac_rsi.reviewed_context_bound.v1",
+        "reviewed_receipt_sha256": "da0bba2cfd15bcab84afa5c34366e1ac5a1417d060c6889ff6b558841d04006c",
+        "health_status": "ok",
+        "max_model_len": 256,
+        "single_sequence_prompt_limit_verified": true,
+        "completion_limit_verified": true,
+        "reasoning_text_replay_verified": true,
+        "reasoning_alias_text_replay_verified": true,
+        "negative_test": {"http_status": 400, "prompt_tokens": 273, "context": 256},
+        "short_usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4}
+      },
+      "gate3": {
+        "ok": true,
+        "proxy_round_s": 5.0,
+        "proxy_unauthorized_status": 401,
+        "score": 1.0,
+        "answers": {"arith_1": "12", "arith_2": "36", "fact_1": "Yellow"},
+        "candidate_sha256": "d199c8151db260607cb6cf2d41e759c6bf602ea349eed28a80cbe30e71ec250b",
+        "budget_llm_tokens_used": 60
+      }
+    }
+  ]
+}

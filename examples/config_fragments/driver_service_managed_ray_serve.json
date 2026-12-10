@@ -1,0 +1,27 @@
+{
+  "driver_service": {
+    "plugin": "managed-ray-serve",
+    "options": {
+      "image": "{site:project_images}@sha256:de08ea9994fa46cb341a3b9f7d67308f00827090d55ded69ecee46c9a30ecfb5",
+      "model_source": "{self_model}",
+      "runtime_source_root": "{config_dir}/../..",
+      "context": 4096,
+      "output_allowance": 512,
+      "ttl_s": 7200,
+      "ready_timeout_s": 1800,
+      "gpu": 1,
+      "cpu": 4,
+      "mem_gb": 64,
+      "python": "/usr/bin/python3",
+      "port": 8000,
+      "identity_profile": "lifecycle",
+      "num_replicas": 1,
+      "dtype": "bfloat16",
+      "environment": {
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+        "HF_HOME": "/tmp/multivac-rsi-hf-cache"
+      }
+    }
+  }
+}

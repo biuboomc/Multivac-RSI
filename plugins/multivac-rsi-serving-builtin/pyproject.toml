@@ -5,14 +5,17 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "multivac-rsi-serving-builtin"
 version = "0.1.0"
-description = "Built-in online model serving framework adapters (vLLM, SGLang) for multivac_rsi."
+description = "Built-in online model serving framework adapters (vLLM, SGLang, Ollama, Ray Serve, Triton) for multivac_rsi."
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "biuboomc" }]
 dependencies = ["multivac-rsi"]
 
 [project.entry-points."multivac_rsi.driver_services"]
+managed-ollama = "multivac_rsi_serving_builtin.ollama:ManagedOllamaService"
+managed-ray-serve = "multivac_rsi_serving_builtin.ray_serve:ManagedRayServeService"
 managed-sglang = "multivac_rsi_serving_builtin.sglang:ManagedSglangService"
+managed-triton-server = "multivac_rsi_serving_builtin.triton_server:ManagedTritonServerService"
 managed-vllm = "multivac_rsi_serving_builtin.vllm:ManagedVllmService"
 
 [project.entry-points."multivac_rsi.driver_bounds"]

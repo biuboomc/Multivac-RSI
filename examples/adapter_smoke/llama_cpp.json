@@ -1,0 +1,39 @@
+{
+  "inference": {
+    "adapter_config": {
+      "adapter": "llama_cpp",
+      "version": "0.3.36",
+      "required_input_types": [
+        "text"
+      ],
+      "python": "/usr/local/bin/python",
+      "lease": {
+        "image": "{site:user_images}@sha256:562e359fb56967cdf4cd3862a49353fc20fef599bfd1ba99fbecd273c23d03dc",
+        "timeout_s": 600,
+        "gpu": 0,
+        "cpu": 4,
+        "mem_gb": 8,
+        "disk_gb": 20
+      },
+      "engine_args": {
+        "n_ctx": 512,
+        "n_threads": 4,
+        "n_gpu_layers": 0,
+        "seed": 17
+      },
+      "sampling": {
+        "temperature": 0.0,
+        "max_tokens": 24,
+        "n": 1
+      },
+      "chat": {},
+      "dependencies": {
+        "llama-cpp-python": "0.3.36"
+      },
+      "env": {
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1"
+      }
+    }
+  }
+}
