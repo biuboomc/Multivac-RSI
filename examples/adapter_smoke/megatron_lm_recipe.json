@@ -1,0 +1,17 @@
+{
+  "algorithm": "pretrain",
+  "tensor_model_parallel_size": 1,
+  "pipeline_model_parallel_size": 1,
+  "context_parallel_size": 1,
+  "sequence_parallel": false,
+  "layer_spec": "local",
+  "dtype": "float32",
+  "num_layers": 2,
+  "hidden_size": 128,
+  "num_attention_heads": 2,
+  "seq_length": 64,
+  "micro_batch_size": 2,
+  "max_steps": 6,
+  "learning_rate": 0.001,
+  "seed": 42
+}

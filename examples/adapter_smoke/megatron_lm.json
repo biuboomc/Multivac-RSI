@@ -1,0 +1,31 @@
+{
+  "training": {
+    "adapter_config": {
+      "adapter": "megatron_lm",
+      "version": "0.20.0",
+      "required_algorithms": [
+        "pretrain"
+      ],
+      "python": "/usr/bin/python3",
+      "lease": {
+        "image": "{site:user_images}@sha256:ab2024cf62c18a63869095ca9e2fdaca4f3a33d24bd47a2e8f3d19dd16301a20",
+        "timeout_s": 3600,
+        "gpu": 1,
+        "cpu": 4,
+        "mem_gb": 64,
+        "disk_gb": 40
+      },
+      "dependencies": {
+        "megatron-core": "0.20.0",
+        "torch": "2.10.0+cu130"
+      },
+      "env": {
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+        "HF_HUB_DISABLE_TELEMETRY": "1",
+        "OMP_NUM_THREADS": "4"
+      },
+      "triton_cache_manager": "same_directory"
+    }
+  }
+}

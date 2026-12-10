@@ -1,0 +1,14 @@
+{
+  "algorithm": "finetune_lora",
+  "execution_mode": "fabric",
+  "precision": "bf16-true",
+  "lora_r": 8,
+  "lora_alpha": 16,
+  "lora_dropout": 0.0,
+  "max_seq_length": 64,
+  "micro_batch_size": 2,
+  "global_batch_size": 2,
+  "max_steps": 6,
+  "learning_rate": 0.0005,
+  "seed": 42
+}

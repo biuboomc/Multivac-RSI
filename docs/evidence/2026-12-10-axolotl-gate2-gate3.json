@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "framework": "axolotl",
+  "adapter": "registered:multivac_rsi.trainers:axolotl",
+  "version": "0.21.2.dev0",
+  "status_after": "implemented",
+  "gate2_smoke_verified": true,
+  "gate3_rsi_loop_verified": true,
+  "image": "registry.example/project-gpu/account_images@sha256:c5217d2e2b9accaa020a31962a9218002149af4b6d582aff6a2346a66edc0204",
+  "python": "/opt/axolotl-venv/bin/python",
+  "hardware": "1x NVIDIA H200 (offline, no-egress pod)",
+  "job_prefix": "fw-smoke-axolotl",
+  "lease_id": "lease-d305785a2dfd",
+  "lease_terminal": true,
+  "lease_final_state": "RELEASED",
+  "lease_held_s": 43.78,
+  "model": {
+    "name": "tiny offline LlamaForCausalLM (368k params)",
+    "sha256": "a6cc73caa71ae38ddd6c032ee769602ea61659ad2e323f82f43271c2c3178dd0",
+    "size_bytes": 1461179
+  },
+  "training": {
+    "plan_sha256": "1954cb4d84e41c1a2f2795a9f2b520a140f862d50be4db830886d2b9da332bcd",
+    "manifest_sha256": "2122bdbd097e1b8888f9ad26fecdb24bdead2571a0df1fea85a1f33db3923654",
+    "terminal_sha256": "dea4acb760a9c656e536c910dbf41843a6c81a427e6d459263f3c8c79fa0bde9",
+    "trainer_state": {
+      "global_step": 6,
+      "log_history": [
+        {
+          "step": 1,
+          "loss": 6.4365620613098145
+        },
+        {
+          "step": 2,
+          "loss": 6.303518295288086
+        },
+        {
+          "step": 3,
+          "loss": 6.352470397949219
+        },
+        {
+          "step": 4,
+          "loss": 6.326985836029053
+        },
+        {
+          "step": 5,
+          "loss": 6.216590404510498
+        },
+        {
+          "step": 6,
+          "loss": 6.338371276855469
+        }
+      ]
+    }
+  },
+  "candidate": {
+    "id": "cand-c45dd0d873fb",
+    "kind": "weights",
+    "format": "peft-adapter",
+    "sha256": "4b025b2113144c2c8c90038d5556377c75a0ba89b2846d1b2dc45f93ca6adf07",
+    "size_bytes": 638998
+  },
+  "rsi_loop": {
+    "attempt_id": "axolotl-r1-eval",
+    "status": "completed",
+    "metrics": {
+      "artifact_valid": 1.0,
+      "steps_completed": 6.0,
+      "loss_drop": 0.098191,
+      "score": 1.009819
+    },
+    "promotion": {
+      "attempt_id": "axolotl-r1-eval",
+      "selected": true
+    }
+  }
+}
