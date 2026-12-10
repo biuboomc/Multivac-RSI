@@ -26,6 +26,7 @@ LEASE = ("lease.request", "lease.wait", "lease.state", "lease.exec", "lease.put"
          "lease.handover_stop")
 #: The evaluation operations the gate serves (``_op_eval``).
 EVAL = ("eval.task_view", "eval.submit_attempt", "eval.submit_reference", "eval.last_result", "eval.request_final",
+        "eval.candidates", "eval.checkout", "eval.replicate",
         "eval.status", "eval.attempt_status", "eval.wait", "eval.cancel")
 #: Served on the connection, before a request is dispatched: they hold the socket open as a tunnel.
 CONNECTION = ("lease.ssh_tunnel", "layer.ssh_tunnel")

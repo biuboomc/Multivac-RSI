@@ -369,7 +369,7 @@ class OsWorldWeightsScorer:
                 "overall_score": metrics["overall_score"]}
 
     def __call__(self, candidate: str | Path, *, baseline: bool, run_dir: str | Path,
-                 split: str, provenance=None, pair_base: bool = False) -> list[TaskResult]:
+                 split: str, provenance=None, pair_base: bool = False, repeats_per_task: int = 1) -> list[TaskResult]:
         candidate = Path(candidate).resolve()
         weights_form(candidate)
         (self.base_digest if baseline else self.candidate_digest)(candidate)
@@ -407,12 +407,25 @@ class OsWorldWeightsScorer:
             runners = [self.runner_factory(self.settings, source_root=self.source_root,
                                            containers=boxes) for _, _, boxes in leases]
             trajectories = self._trajectory_root(run_dir)
+            repeats = max(1, int(repeats_per_task or 1))
+            rep_scores: list[float] = []
             with session_endpoint(self.host, self.driver, self.driver_transport, base_url=base_url,
                                   model=self.serve.served_model, purpose=ADAPTER,
                                   compute=compute, lease=lease) as endpoint:
                 results = evaluate_in_parallel(runners, self.harness_path, tasks, endpoint,
                                                record_dir=Path(run_dir),
                                                trajectory_root=trajectories)
+                if repeats > 1:
+                    rep_scores.append(float(aggregate_task_results(results).get("overall_score", 0.0)))
+                    for rep_idx in range(1, repeats):
+                        rep_dir = Path(run_dir) / f"rep_{rep_idx}"
+                        rep_dir.mkdir(parents=True, exist_ok=True)
+                        rep_res = evaluate_in_parallel(runners, self.harness_path, tasks, endpoint,
+                                                       record_dir=rep_dir,
+                                                       trajectory_root=None)
+                        rep_scores.append(float(aggregate_task_results(rep_res).get("overall_score", 0.0)))
+            if len(rep_scores) > 1:
+                self._note_round(run_dir, "replicate_scores", {"scores": rep_scores})
             self._after_round(MergedRunner(runners), tasks, results=results, split=split,
                               trajectories=trajectories,
                               round_id=Path(run_dir).name, weights_form=form,
@@ -538,8 +551,9 @@ class OsWorldWeightsAdapter:
         state = self._paired_state()
         scored = int(state["gate_rounds"])
         paired, gain_basis = self._pairing(split=split, reference=reference, form=form, scored=scored)
+        repeats = max(1, int(context.get("repeats_per_task") or target.get("repeats_per_task") or 1))
         results = self.scorer(candidate_path, baseline=reference, run_dir=run_dir, split=split,
-                              provenance=context.get("artifact_source"), pair_base=paired)
+                              provenance=context.get("artifact_source"), pair_base=paired, **({"repeats_per_task": repeats} if repeats > 1 else {}))
         metrics = aggregate_task_results(results)
         validity = self.round_validity.verdict(results)
         same_round_base = self.scorer.facts_for(run_dir, "paired")
@@ -591,7 +605,9 @@ class OsWorldWeightsAdapter:
                          "steering_baseline": steering},
              "trajectories": self.scorer.facts_for(run_dir, "trajectories"),
              **({} if self.container_unit_facts is None else {"container_unit": dict(self.container_unit_facts)}),
-             "outcomes": task_outcomes(results)},
+             "outcomes": task_outcomes(results),
+             **({"replicate_scores": list((self.scorer.facts_for(run_dir, "replicate_scores") or {}).get("scores") or ())}
+                if (self.scorer.facts_for(run_dir, "replicate_scores") or {}).get("scores") else {})},
         )
         Path(run_dir).mkdir(parents=True, exist_ok=True)
         Path(run_dir, "receipt.json").write_text(json.dumps(asdict(receipt), ensure_ascii=False, indent=2) + "\n",

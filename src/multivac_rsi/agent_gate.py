@@ -688,6 +688,12 @@ class AgentGateHandler:
             return _ok(broker.last_result(req))
         if op == "eval.request_final":
             return _ok(broker.request_final(req))
+        if op == "eval.candidates":
+            return _ok(broker.list_candidates(req))
+        if op == "eval.checkout":
+            return _ok(broker.checkout_candidate(req))
+        if op == "eval.replicate":
+            return _ok(broker.replicate_attempt(req, requester=Requester.HOST if self._as_host else Requester.AGENT))
         raise ValueError(f"unknown eval op: {op}")
 
     def _agent_jobs(self) -> dict[str, int]:

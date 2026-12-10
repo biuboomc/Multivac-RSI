@@ -225,6 +225,29 @@ def cmd_training(args):
     return _emit_response(_call(getattr(args,'operation_namespace','train')+'.'+args.train_cmd,payload,timeout_s=float(args.timeout)+5),raw=args.raw)
 
 
+def cmd_eval_candidates(args: argparse.Namespace) -> int:
+    payload: dict[str, Any] = {}
+    if args.limit is not None:
+        payload["limit"] = int(args.limit)
+    if args.offset:
+        payload["offset"] = int(args.offset)
+    return _emit_response(_call("eval.candidates", payload, timeout_s=float(args.timeout)), raw=args.raw)
+
+
+def cmd_eval_checkout(args: argparse.Namespace) -> int:
+    payload: dict[str, Any] = {
+        "attempt_id": args.attempt,
+        "dest": args.dest,
+        "overwrite": bool(args.overwrite),
+    }
+    return _emit_response(_call("eval.checkout", payload, timeout_s=float(args.timeout)), raw=args.raw)
+
+
+def cmd_eval_replicate(args: argparse.Namespace) -> int:
+    payload: dict[str, Any] = {"attempt_id": args.attempt}
+    return _emit_response(_call("eval.replicate", payload, timeout_s=float(args.timeout)), raw=args.raw)
+
+
 def cmd_eval_request_final(args: argparse.Namespace) -> int:
     payload: dict[str, Any] = ({"reference_id": args.reference_id} if args.reference_id is not None
                                else {"attempt_id": args.attempt_id})
@@ -1099,6 +1122,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=14400,
         help="gate wait seconds (HEVAL on miss can be long)",
     )
+    subm.add_argument("--parent", action="append", default=None, help="optional parent attempt ID(s) in the candidate lineage DAG")
+    subm.add_argument("--branch-path", default=None, help="optional branch path tag for concurrent exploration")
     subm.set_defaults(func=cmd_eval_submit_attempt)
 
     lr = ev_sub.add_parser("last-result", help="projected aggregates; no gold")
@@ -1118,6 +1143,24 @@ def build_parser() -> argparse.ArgumentParser:
     choice.add_argument("--reference-id", help="keep this evaluated reference (e.g. the base model) when no candidate beats it")
     final.add_argument("--timeout", type=float, default=120)
     final.set_defaults(func=cmd_eval_request_final)
+
+    cands = ev_sub.add_parser("candidates", help="list completed candidates and their lineage DAG (read-only)")
+    cands.add_argument("--limit", type=int, default=None)
+    cands.add_argument("--offset", type=int, default=0)
+    cands.add_argument("--timeout", type=float, default=60)
+    cands.set_defaults(func=cmd_eval_candidates)
+
+    chk = ev_sub.add_parser("checkout", help="copy a frozen historical candidate into a workspace-relative directory")
+    chk.add_argument("--attempt", required=True, help="completed attempt ID to check out")
+    chk.add_argument("--dest", required=True, help="workspace-relative destination path")
+    chk.add_argument("--overwrite", action="store_true", help="replace an existing destination directory/file")
+    chk.add_argument("--timeout", type=float, default=60)
+    chk.set_defaults(func=cmd_eval_checkout)
+
+    rep = ev_sub.add_parser("replicate", help="re-evaluate an existing finalized attempt and merge mean/std/lcb")
+    rep.add_argument("--attempt", required=True, help="completed attempt ID to re-measure")
+    rep.add_argument("--timeout", type=float, default=600)
+    rep.set_defaults(func=cmd_eval_replicate)
 
     infer=sub.add_parser('infer',help='configured Target batch inference')
     infer_sub=infer.add_subparsers(dest='train_cmd',required=True)

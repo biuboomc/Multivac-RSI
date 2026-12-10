@@ -126,3 +126,16 @@ def check_targets(targets: Iterable[tuple[str, Mapping]], plugin: Any, *, label:
 
 __all__ = ["CAPABILITY_FIELDS", "check_targets", "declared_capabilities", "declared_fields", "final_target",
            "probe_target", "run_targets"]
+
+
+def check_algorithm_granularity_compatibility(
+    *,
+    algorithm_name: str,
+    required_granularity: str | None,
+    target: Mapping[str, Any] | None,
+) -> str | None:
+    """Preflight check ensuring target feedback granularity satisfies the algorithm's requirement."""
+    from multivac_rsi.eval_levels import check_algorithm_granularity
+
+    feedback = (target or {}).get("feedback") if isinstance(target, Mapping) else None
+    return check_algorithm_granularity(required_granularity, feedback, algorithm_name=algorithm_name)

@@ -263,7 +263,7 @@ class WildClawBenchWeightsScorer:
             return evaluate_in_parallel(units, self.harness_path, tasks, evidence_dir=evidence_dir)
 
     def __call__(self, candidate: str | Path, *, baseline: bool, run_dir: str | Path, split: str,
-                 provenance=None) -> tuple[list[TaskResult], list[TaskResult] | None, dict]:
+                 provenance=None, repeats_per_task: int = 1) -> tuple[list[TaskResult], list[TaskResult] | None, dict]:
         candidate = Path(candidate).resolve()
         tasks = self.task_sets.of(split)
         self.task_sets.assert_unchanged(self.source_root, split)
@@ -291,6 +291,28 @@ class WildClawBenchWeightsScorer:
         weights = candidate if baseline or form != "adapter" else self.base_model
         adapter = None if baseline or form != "adapter" else candidate
         run_dir = Path(run_dir)
+        repeats = max(1, int(repeats_per_task or 1))
+        cand_rep_scores: list[float] = []
+
+        def _run_pass(base_url, model, _facts, is_base):
+            if is_base or repeats == 1:
+                return self._pass(
+                    tasks,
+                    base_url=base_url,
+                    model=model,
+                    evidence_dir=(run_dir / PAIRED_BASE_DIR) if is_base else run_dir,
+                )
+            first_results = None
+            for rep_idx in range(repeats):
+                ev_dir = run_dir if rep_idx == 0 else (run_dir / f"rep_{rep_idx}")
+                rep_res = self._pass(tasks, base_url=base_url, model=model, evidence_dir=ev_dir)
+                if rep_idx == 0:
+                    first_results = rep_res
+                rep_metrics = aggregate_task_results(rep_res)
+                if "overall_score" in rep_metrics:
+                    cand_rep_scores.append(float(rep_metrics["overall_score"]))
+            return first_results if first_results is not None else []
+
         results, paired, facts = run_paired_served_passes(
             self.host,
             self.serve,
@@ -298,14 +320,12 @@ class WildClawBenchWeightsScorer:
             adapter=adapter,
             pair_base=self.pair_base and adapter is not None,
             journal_fields={"split": split, "round_dir": run_dir.name},
-            run_pass=lambda base_url, model, _facts, is_base: self._pass(
-                tasks,
-                base_url=base_url,
-                model=model,
-                evidence_dir=(run_dir / PAIRED_BASE_DIR) if is_base else run_dir,
-            ),
+            run_pass=_run_pass,
         )
-        return results, paired, {**facts, "split": split, "fixed_harness_sha256": self.harness_sha256}
+        extra_facts = {"split": split, "fixed_harness_sha256": self.harness_sha256}
+        if len(cand_rep_scores) > 1:
+            extra_facts["replicate_scores"] = cand_rep_scores
+        return results, paired, {**facts, **extra_facts}
 
 
 class WildClawBenchWeightsAdapter:
@@ -355,9 +375,12 @@ class WildClawBenchWeightsAdapter:
             raise ValueError("WildClaw evaluation execution context must be an object")
         reference = context.get("purpose") == "reference"
         candidate_path = Path(candidate)
-        results, paired, facts = self.scorer(candidate_path, baseline=reference, run_dir=run_dir,
-                                             split=split,
-                                             provenance=context.get("artifact_source"))
+        repeats = max(1, int(context.get("repeats_per_task") or target.get("repeats_per_task") or 1))
+        scorer_kwargs = {"baseline": reference, "run_dir": run_dir, "split": split,
+                         "provenance": context.get("artifact_source")}
+        if repeats > 1:
+            scorer_kwargs["repeats_per_task"] = repeats
+        results, paired, facts = self.scorer(candidate_path, **scorer_kwargs)
         metrics = aggregate_task_results(results)
         paired_tasks = None
         pairing = "reference"
@@ -405,6 +428,7 @@ class WildClawBenchWeightsAdapter:
                 "fixed_harness_sha256": facts.get("fixed_harness_sha256"),
                 **({} if self.container_unit_facts is None else {"container_unit": dict(self.container_unit_facts)}),
                 "outcomes": task_outcomes(results),
+                **({"replicate_scores": list(facts["replicate_scores"])} if facts.get("replicate_scores") else {}),
             },
         )
         Path(run_dir).mkdir(parents=True, exist_ok=True)

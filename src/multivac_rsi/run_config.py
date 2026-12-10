@@ -1098,6 +1098,23 @@ class RunConfig:
         # screen has not had one; the levels a *session* performs are recorded
         # again at session open (``EvalBroker._note_declared_not_executed``),
         # and this is the half that is readable before anything is leased.
+        loop_cfg = dict(thaw_json(self.loop or {})) if hasattr(self, "loop") else {}
+        req_gran = loop_cfg.get("required_feedback_granularity")
+        algo_name = str(loop_cfg.get("algorithm") or loop_cfg.get("plugin") or "")
+        if not req_gran and algo_name.lower() in {"gepa", "rsihub.gepa"}:
+            req_gran = "per_task"
+        if req_gran:
+            from multivac_rsi.evaluation_preflight import check_algorithm_granularity_compatibility
+            setup_opts = dict(thaw_json(self.task_setup_options or {}))
+            eval_opts = setup_opts.get("evaluation") if isinstance(setup_opts.get("evaluation"), Mapping) else {}
+            target_cfg = eval_opts.get("options") if isinstance(eval_opts.get("options"), Mapping) else eval_opts
+            gran_err = check_algorithm_granularity_compatibility(
+                algorithm_name=algo_name,
+                required_granularity=str(req_gran),
+                target=target_cfg if isinstance(target_cfg, Mapping) else {},
+            )
+            if gran_err:
+                raise ValueError(gran_err)
         from multivac_rsi.eval_levels import BUILTIN_LEVELS, declared_not_executed
         for row in declared_not_executed(tuple(BUILTIN_LEVELS.values())):
             print(json.dumps({"warning": "evaluation_product_not_executed", **row},

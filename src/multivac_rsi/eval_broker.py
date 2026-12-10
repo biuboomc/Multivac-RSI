@@ -786,9 +786,22 @@ class EvalBroker:
     _extend_attempts: int = field(default=0, init=False, repr=False)
     _extend_wall_s: float = field(default=0.0, init=False, repr=False)
     _paused_wall_s: float = field(default=0.0, init=False, repr=False)
+    ranking_metric: str = "mean"
+    _replicates: dict[str, list[dict[str, Any]]] = field(default_factory=dict, init=False, repr=False)
+    _duplicate_of: dict[str, str] = field(default_factory=dict, init=False, repr=False)
+    _attempt_metrics: dict[str, dict[str, Any]] = field(default_factory=dict, init=False, repr=False)
 
     def __post_init__(self) -> None:
         require_host(self.requester, op="EvalBroker")
+        from multivac_rsi.candidate_archive import RANKING_METRICS
+        target_rm = self.evaluation_target.get("ranking_metric") if isinstance(self.evaluation_target, Mapping) else None
+        if target_rm is not None and str(target_rm).strip():
+            self.ranking_metric = str(target_rm).strip().lower()
+        if self.ranking_metric not in RANKING_METRICS:
+            raise EvalBrokerError(
+                f"ranking_metric must be one of {sorted(RANKING_METRICS)}, got {self.ranking_metric!r}",
+                "policy",
+            )
         self.declared_references = self._validated_references(self.declared_references)
         self.levels = self._validated_levels(self.levels)
         self._note_declared_not_executed()
@@ -1504,6 +1517,8 @@ class EvalBroker:
                     "answers": dict(r.answers),
                     "candidate_ref": dict(r.candidate_ref) if r.candidate_ref else None,
                     "payload_path": r.payload_path,
+                    "parent_attempt_ids": list(getattr(r, "parent_attempt_ids", ()) or ()),
+                    "branch_path": str(getattr(r, "branch_path", "") or ""),
                 }
                 for r in self._history
             ],
@@ -1531,6 +1546,9 @@ class EvalBroker:
             "retired_reference_attempts": sorted(self._retired_reference_attempts | {
                 aid for aid, entry in self._pending_evaluations.items() if entry.get("reference_id")
                 and self._reference_attempts.get(entry["reference_id"]) != aid}),
+            "replicates": {aid: [dict(r) for r in reps] for aid, reps in self._replicates.items()},
+            "duplicate_of": dict(self._duplicate_of),
+            "attempt_metrics": {aid: dict(m) for aid, m in self._attempt_metrics.items()},
         }
 
     def _restore_state(self) -> None:
@@ -1578,6 +1596,8 @@ class EvalBroker:
                         answers={str(k): str(v) for k, v in dict(item.get("answers") or {}).items()},
                         candidate_ref=(dict(item["candidate_ref"]) if isinstance(item.get("candidate_ref"), Mapping) else None),
                         payload_path=(None if item.get("payload_path") is None else str(item["payload_path"])),
+                        parent_attempt_ids=tuple(str(x) for x in (item.get("parent_attempt_ids") or ())),
+                        branch_path=str(item.get("branch_path") or ""),
                     )
                 )
             last_result = raw["last_result"]
@@ -1645,7 +1665,10 @@ class EvalBroker:
                     continue
                 if not isinstance(saved, dict) or not isinstance(saved.get("record"), dict) or not isinstance(saved.get("handle"), dict):
                     raise ValueError("invalid saved candidate evaluation")
-                record = SubmitRecord(**saved["record"])
+                rec_dict = dict(saved["record"])
+                if "parent_attempt_ids" in rec_dict and isinstance(rec_dict["parent_attempt_ids"], list):
+                    rec_dict["parent_attempt_ids"] = tuple(str(x) for x in rec_dict["parent_attempt_ids"])
+                record = SubmitRecord(**rec_dict)
                 if aid != record.attempt_id or aid in seen or aid in handles:
                     raise ValueError("candidate attempt identity mismatch")
                 if not isinstance(record.kind, str) or not record.kind or not isinstance(record.payload_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", record.payload_sha256):
@@ -1726,6 +1749,24 @@ class EvalBroker:
             self._scores = {aid: float(value) for aid, value in raw_scores.items()
                             if isinstance(aid, str) and isinstance(value, (int, float))
                             and not isinstance(value, bool)} if isinstance(raw_scores, dict) else {}
+            raw_reps = raw.get("replicates")
+            self._replicates = (
+                {str(k): [dict(x) for x in v if isinstance(x, Mapping)] for k, v in raw_reps.items() if isinstance(v, list)}
+                if isinstance(raw_reps, Mapping)
+                else {}
+            )
+            raw_dup = raw.get("duplicate_of")
+            self._duplicate_of = (
+                {str(k): str(v) for k, v in raw_dup.items() if isinstance(v, str)}
+                if isinstance(raw_dup, Mapping)
+                else {}
+            )
+            raw_am = raw.get("attempt_metrics")
+            self._attempt_metrics = (
+                {str(k): dict(v) for k, v in raw_am.items() if isinstance(v, Mapping)}
+                if isinstance(raw_am, Mapping)
+                else {}
+            )
             self._selected_attempt_id = selected
             self._target_attempt_id = target
             self._reference_candidates = references
@@ -3077,6 +3118,12 @@ class EvalBroker:
                     "policy",
                 )
 
+            from multivac_rsi.candidate_archive import normalize_branch_path, normalize_parent_attempt_ids
+            try:
+                parent_ids = normalize_parent_attempt_ids(req.get("parent_attempt_ids"))
+                branch_path = normalize_branch_path(req.get("branch_path"))
+            except ValueError as exc:
+                raise EvalBrokerError(str(exc), "invalid") from exc
             record = SubmitRecord(
                 attempt_id=aid,
                 kind=kind,
@@ -3087,10 +3134,21 @@ class EvalBroker:
                 answers=answers,
                 candidate_ref=candidate_ref,
                 payload_path=(None if rel is None else str(rel)),
+                parent_attempt_ids=parent_ids,
+                branch_path=branch_path,
             )
+            effective_repeats = self._effective_repeats(level)
             if self.evaluation_backend is not None:
                 target = thaw_json(self.evaluation_target)
-                target["execution_context"] = {"attempt_id": aid, "candidate_sha256": digest, "purpose": "candidate", "requester": requester.value}
+                target["execution_context"] = {
+                    "attempt_id": aid,
+                    "candidate_sha256": digest,
+                    "purpose": "candidate",
+                    "requester": requester.value,
+                    "repeats_per_task": effective_repeats,
+                }
+                if effective_repeats > 1:
+                    target["repeats_per_task"] = effective_repeats
                 if binding is not None:
                     # Only the trusted handoff supplies producer provenance;
                     # arbitrary Agent metadata cannot become execution authority.
@@ -3119,7 +3177,8 @@ class EvalBroker:
                 return {"attempt_id": aid, "accepted": True, "status": state["status"], "evaluation_handle": handle.agent_projection()}
             launched = True
             dataset_scores = self._score_all(aid, answers, candidate_sha256=digest,
-                                             requester=requester, path=frozen_path)
+                                             requester=requester, path=frozen_path,
+                                             repeats_per_task=effective_repeats)
             self._complete_record(record, dataset_scores)
         except EvalBrokerError as exc:
             cause = "failed" if launched else "refused"
@@ -3296,9 +3355,22 @@ class EvalBroker:
         return {"observation_digest": self.observation.get("digest")}
 
     def _complete_record(self, record: SubmitRecord, dataset_scores: Mapping[str, Any]) -> None:
+        from multivac_rsi.candidate_archive import compute_score_stats, find_duplicate_output_of
         evidence = None if self.final_protocol else self.monitor.audit_evidence((*self._history, record))
-        projected = self._project_result(record.attempt_id, dataset_scores, evidence)
+        art = record.candidate_ref.get("artifact") if isinstance(record.candidate_ref, Mapping) else None
+        art_sha = str(art.get("sha256")) if isinstance(art, Mapping) and art.get("sha256") else None
+        dup_of = find_duplicate_output_of(
+            self._history,
+            payload_sha256=record.payload_sha256,
+            artifact_sha256=art_sha,
+            exclude_attempt_id=record.attempt_id,
+        )
+        projected = self._project_result(record.attempt_id, dataset_scores, evidence, record=record, duplicate_output_of=dup_of)
         self._history.append(record)
+        if dup_of is not None:
+            self._duplicate_of[record.attempt_id] = dup_of
+        if isinstance(projected.get("metrics"), Mapping):
+            self._attempt_metrics[record.attempt_id] = dict(projected["metrics"])
         self._commit_objects(record, projected)
         goals = self._public_goals()
         minimize = bool(goals) and goals[0].get("direction") == "minimize"
@@ -3306,7 +3378,22 @@ class EvalBroker:
         if self._target_attempt_id is None and self.iteration_stop.reached(projected.get("aggregate"), minimize=minimize):
             self._target_attempt_id = record.attempt_id
         aggregate = projected.get("aggregate")
-        if isinstance(aggregate, (int, float)) and not isinstance(aggregate, bool):
+        raw_reps = projected.get("replicates")
+        if isinstance(raw_reps, list) and raw_reps:
+            self._replicates[record.attempt_id] = [dict(r) for r in raw_reps if isinstance(r, Mapping)]
+        elif isinstance(aggregate, (int, float)) and not isinstance(aggregate, bool):
+            self._replicates[record.attempt_id] = [{"replicate_id": "r0", "score": float(aggregate), "source": "submit"}]
+        if record.attempt_id in self._replicates:
+            stats = compute_score_stats(
+                self._replicates[record.attempt_id],
+                minimize=minimize,
+                ranking_metric=self.ranking_metric,
+            )
+            if stats["effective_score"] is not None:
+                self._scores[record.attempt_id] = float(stats["effective_score"])
+                if stats["n_replicates"] > 1:
+                    projected = {**projected, "score_stats": stats, "score": float(stats["effective_score"]), "aggregate": float(stats["effective_score"])}
+        elif isinstance(aggregate, (int, float)) and not isinstance(aggregate, bool):
             self._scores[record.attempt_id] = float(aggregate)
         scanned = self._scan_candidate(record)
         if scanned is not None:
@@ -3908,6 +3995,152 @@ class EvalBroker:
             scores=_score_snapshot(snap),
         )
         return snap
+
+    def list_candidates(self, req: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        """Read-only objective listing of completed candidates and their lineage DAG."""
+        self._refresh_evaluations()
+        self._reject_profile_path(req)
+        req = req or {}
+        from multivac_rsi.candidate_archive import list_candidates as _list_candidates
+        goals = self._public_goals()
+        minimize = bool(goals) and goals[0].get("direction") == "minimize"
+        limit = req.get("limit")
+        offset = int(req.get("offset") or 0)
+        return _list_candidates(
+            self._history,
+            self._scores,
+            replicates_by_attempt=self._replicates,
+            duplicate_of_by_attempt=self._duplicate_of,
+            public_metrics_by_attempt=self._attempt_metrics,
+            minimize=minimize,
+            ranking_metric=self.ranking_metric,
+            limit=(None if limit is None else int(limit)),
+            offset=offset,
+        )
+
+    def checkout_candidate(self, req: Mapping[str, Any]) -> dict[str, Any]:
+        """Safely copy a frozen historical candidate into a workroot-relative destination."""
+        self._refresh_evaluations()
+        self._reject_profile_path(req)
+        aid = str(req.get("attempt_id") or "").strip()
+        dest = str(req.get("dest") or "").strip()
+        overwrite = bool(req.get("overwrite", False))
+        if not aid or not dest:
+            raise EvalBrokerError("eval.checkout requires attempt_id and dest", "invalid")
+        record = next((item for item in self._history if item.attempt_id == aid), None)
+        if record is None:
+            raise EvalBrokerError(f"completed attempt_id not found: {aid!r}", "policy")
+        from multivac_rsi.candidate_archive import safe_checkout_frozen_candidate
+        try:
+            result = safe_checkout_frozen_candidate(
+                attempt_id=aid,
+                dest_rel=dest,
+                workspace_root=self.workroot,
+                frozen_root=self._run_root() / "frozen_candidates",
+                record=record,
+                artifact_adapter=self.artifact_adapter,
+                overwrite=overwrite,
+            )
+        except (ValueError, FileNotFoundError) as exc:
+            raise EvalBrokerError(str(exc), "policy") from exc
+        self.monitor.note_gate("checkout", ok=True, attempt_id=aid, dest=result["dest"])
+        return result
+
+    def replicate_attempt(self, req: Mapping[str, Any], *, requester: Requester = Requester.AGENT) -> dict[str, Any]:
+        """Re-evaluate an existing finalized attempt's frozen artifact and merge mean/std/lcb.
+
+        Bills evaluation compute normally, never creates a new attempt_id, never increments
+        completed_attempt_count / min_attempts, never relaxes submit_attempt duplicate anti-cheat,
+        and never takes max over replicates.
+        """
+        self._refresh_evaluations()
+        self._reject_profile_path(req)
+        if requester is Requester.AGENT:
+            self._after_selection("replicating an attempt")
+        aid = str(req.get("attempt_id") or "").strip()
+        if not aid:
+            raise EvalBrokerError("eval.replicate requires attempt_id", "invalid")
+        record = next((item for item in self._history if item.attempt_id == aid), None)
+        if record is None:
+            raise EvalBrokerError(f"completed attempt_id not found: {aid!r}", "policy")
+        live_path = None if not record.payload_path else resolve_workroot_path(self.workroot, record.payload_path)
+        frozen_path = self._frozen_candidate_path(aid, live_path, record.candidate_ref)
+        rep_index = len(self._replicates.get(aid) or ())
+        rep_id = f"r{rep_index}"
+        rep_run_dir = self._evaluation_run_dir(aid) / f"replicate_{rep_id}"
+        rep_run_dir.mkdir(parents=True, exist_ok=True)
+        if self.evaluation_backend is not None:
+            target = thaw_json(self.evaluation_target)
+            target["execution_context"] = {
+                "attempt_id": aid,
+                "candidate_sha256": record.payload_sha256,
+                "purpose": "replicate",
+                "replicate_id": rep_id,
+                "requester": requester.value,
+            }
+            handle = self.evaluation_backend.evaluate(
+                frozen_path if frozen_path is not None else dict(record.answers),
+                target,
+                run_dir=rep_run_dir,
+            )
+            self._validate_handle(aid, handle)
+            status = self.evaluation_backend.wait(handle)
+            receipt = getattr(status, "receipt", None)
+            if receipt is None:
+                raise EvalBrokerError("replicate evaluation failed; diagnostics retained by Host", "runtime")
+            dataset_scores = self._adapter_metrics(receipt, candidate_sha256=record.payload_sha256)
+        else:
+            dataset_scores = self._score_all(
+                aid,
+                record.answers,
+                candidate_sha256=record.payload_sha256,
+                requester=requester,
+                path=frozen_path,
+                repeats_per_task=1,
+            )
+        goals = self._public_goals()
+        minimize = bool(goals) and goals[0].get("direction") == "minimize"
+        metrics = dict(dataset_scores.get("_adapter") or {})
+        primary = str(goals[0].get("id") or "") if goals else (next(iter(metrics)) if len(metrics) == 1 else None)
+        rep_score = metrics.get(primary) if primary else None
+        if not isinstance(rep_score, (int, float)) or isinstance(rep_score, bool):
+            raise EvalBrokerError("replicate evaluation produced no primary score", "runtime")
+        reps = list(self._replicates.get(aid) or ())
+        if not reps and aid in self._scores:
+            reps.append({"replicate_id": "r0", "score": float(self._scores[aid]), "source": "submit"})
+        reps.append({"replicate_id": rep_id, "score": float(rep_score), "source": "replicate"})
+        self._replicates[aid] = reps
+        from multivac_rsi.candidate_archive import compute_score_stats
+        stats = compute_score_stats(reps, minimize=minimize, ranking_metric=self.ranking_metric)
+        self._scores[aid] = float(stats["effective_score"])
+        if isinstance(self._last_result, Mapping) and self._last_result.get("attempt_id") == aid:
+            self._last_result = {
+                **self._last_result,
+                "score": float(stats["effective_score"]),
+                "aggregate": float(stats["effective_score"]),
+                "replicates": list(reps),
+                "score_stats": stats,
+            }
+        self._persist_state()
+        self._publish_iteration_status(feedback_read=self._saw_last_result)
+        self.monitor.note_gate(
+            "replicate",
+            ok=True,
+            attempt_id=aid,
+            replicate_id=rep_id,
+            replicate_score=float(rep_score),
+            effective_score=float(stats["effective_score"]),
+            n_replicates=stats["n_replicates"],
+        )
+        return {
+            "attempt_id": aid,
+            "replicate_id": rep_id,
+            "replicate_score": float(rep_score),
+            "replicates": list(reps),
+            "score_stats": stats,
+            "score": float(stats["effective_score"]),
+            "completed_attempts": self.completed_attempt_count(),
+        }
 
     def completed_attempt_count(self) -> int:
         """Billed attempts this session completed (its history), for a run's ending."""
@@ -4868,7 +5101,112 @@ class EvalBroker:
             infra_error_rate = self._receipt_infra_error_rate(receipt)
             if infra_error_rate is not None:
                 projected["_infra_error_rate"] = infra_error_rate
+            outcome_summary = self._projected_outcome_classes(receipt, feedback)
+            if outcome_summary is not None:
+                projected["_outcome_classes"] = outcome_summary
+            diagnostics = self._projected_diagnostics(receipt, feedback)
+            if diagnostics:
+                projected["_diagnostics"] = diagnostics
+            native_reps = self._projected_replicates(receipt, feedback)
+            if native_reps:
+                projected["_replicates"] = native_reps
         return projected
+
+    def _effective_repeats(self, level: Any = None) -> int:
+        level_rep = 1
+        if level is not None and getattr(level, "access", None) is not None:
+            level_rep = int(level.access.effective_repeats(self.profile) or 1)
+        target_rep = 1
+        raw_t = self.evaluation_target.get("repeats_per_task") if isinstance(self.evaluation_target, Mapping) else None
+        if isinstance(raw_t, int) and not isinstance(raw_t, bool) and raw_t >= 1:
+            target_rep = raw_t
+        return max(1, level_rep, target_rep)
+
+    def _active_level_for_comparison(self) -> Any:
+        from multivac_rsi.eval_levels import GATE_LEVEL, SEALED_LEVEL
+        if self.levels:
+            for lvl in self.levels:
+                if getattr(lvl, "billed", False):
+                    return lvl
+            return self.levels[0]
+        return SEALED_LEVEL if self.final_protocol else GATE_LEVEL
+
+    def _public_diagnostics_allowlist(self) -> tuple[str, ...]:
+        allowed: list[str] = []
+        raw_target = self.evaluation_target.get("public_diagnostics") if isinstance(self.evaluation_target, Mapping) else None
+        if isinstance(raw_target, (list, tuple)):
+            allowed.extend(str(k) for k in raw_target if isinstance(k, str) and k.strip())
+        lvl = self._active_level_for_comparison()
+        openness = getattr(lvl, "openness", None)
+        if openness is not None and getattr(openness, "public_diagnostics", ()):
+            allowed.extend(str(k) for k in openness.public_diagnostics if str(k).strip())
+        return tuple(dict.fromkeys(allowed))
+
+    def _projected_outcome_classes(self, receipt: Any, feedback: Any) -> dict[str, Any] | None:
+        outcomes = self._outcome_record(receipt)
+        if outcomes is None:
+            return None
+        counts = outcomes.get("counts") if isinstance(outcomes, Mapping) else None
+        if not isinstance(counts, Mapping):
+            return None
+        out: dict[str, Any] = {
+            "scored": int(counts.get("scored") or 0),
+            "rejected": int(counts.get("rejected") or 0),
+            "no_submission": int(counts.get("no_submission") or 0),
+            "timeout": int(counts.get("timeout") or 0),
+            "error": int(counts.get("error") or 0),
+            "total": int(outcomes.get("items") or 0),
+        }
+        metadata = (receipt.get("metadata") if isinstance(receipt, Mapping)
+                    else getattr(receipt, "metadata", None))
+        scored_mean = None
+        if isinstance(feedback, Mapping) and "scored_mean" in feedback:
+            scored_mean = feedback["scored_mean"]
+        elif isinstance(metadata, Mapping) and "scored_mean" in metadata:
+            scored_mean = metadata["scored_mean"]
+        if isinstance(scored_mean, (int, float)) and not isinstance(scored_mean, bool) and math.isfinite(float(scored_mean)):
+            out["scored_mean"] = float(scored_mean)
+        return out
+
+    def _projected_diagnostics(self, receipt: Any, feedback: Any) -> dict[str, Any]:
+        allowlist = self._public_diagnostics_allowlist()
+        if not allowlist:
+            return {}
+        raw = None
+        if isinstance(feedback, Mapping) and isinstance(feedback.get("diagnostics"), Mapping):
+            raw = feedback["diagnostics"]
+        else:
+            metadata = (receipt.get("metadata") if isinstance(receipt, Mapping)
+                        else getattr(receipt, "metadata", None))
+            if isinstance(metadata, Mapping) and isinstance(metadata.get("diagnostics"), Mapping):
+                raw = metadata["diagnostics"]
+        if not isinstance(raw, Mapping):
+            return {}
+        allowed = set(allowlist)
+        return {str(k): raw[k] for k in raw if str(k) in allowed}
+
+    @staticmethod
+    def _projected_replicates(receipt: Any, feedback: Any) -> list[dict[str, Any]]:
+        metadata = (receipt.get("metadata") if isinstance(receipt, Mapping)
+                    else getattr(receipt, "metadata", None))
+        raw = None
+        if isinstance(feedback, Mapping) and feedback.get("replicates"):
+            raw = feedback.get("replicates")
+        elif isinstance(metadata, Mapping):
+            raw = metadata.get("replicates") or metadata.get("replicate_scores")
+        if not isinstance(raw, (list, tuple)) or not raw:
+            return []
+        out: list[dict[str, Any]] = []
+        for idx, item in enumerate(raw):
+            if isinstance(item, Mapping) and isinstance(item.get("score"), (int, float)) and not isinstance(item.get("score"), bool):
+                out.append({
+                    "replicate_id": str(item.get("replicate_id") or f"r{idx}"),
+                    "score": float(item["score"]),
+                    "source": str(item.get("source") or "submit"),
+                })
+            elif isinstance(item, (int, float)) and not isinstance(item, bool):
+                out.append({"replicate_id": f"r{idx}", "score": float(item), "source": "submit"})
+        return out
 
     @staticmethod
     def _receipt_feedback(receipt: Any, mode: str) -> dict[str, Any]:
@@ -4937,13 +5275,22 @@ class EvalBroker:
         candidate_sha256: str,
         requester: Requester,
         path: Path | None = None,
-    ) -> dict[str, dict[str, float]]:
+        repeats_per_task: int = 1,
+    ) -> dict[str, Any]:
         if self.evaluation_adapter is not None:
             run_dir = self._evaluation_run_dir(attempt_id)
             run_dir.mkdir(parents=True, exist_ok=True)
             target = thaw_json(self.evaluation_target)
-            target["execution_context"] = {"attempt_id": attempt_id, "candidate_sha256": candidate_sha256,
-                                           "purpose": "candidate", "requester": requester.value}
+            repeats = max(1, int(repeats_per_task or 1))
+            target["execution_context"] = {
+                "attempt_id": attempt_id,
+                "candidate_sha256": candidate_sha256,
+                "purpose": "candidate",
+                "requester": requester.value,
+                "repeats_per_task": repeats,
+            }
+            if repeats > 1:
+                target["repeats_per_task"] = repeats
             self.evaluation_adapter.prepare(target, run_dir=run_dir)
             candidate: object = path if path is not None else dict(answers)
             from multivac_rsi.evaluation_backend import EvaluationExecutionError
@@ -4972,7 +5319,27 @@ class EvalBroker:
                     raise refusal from error
                 raise EvalBrokerError(
                     "evaluation failed; evaluator diagnostics retained by Host", "runtime") from error
-            return self._adapter_metrics(receipt, candidate_sha256=candidate_sha256)
+            first = self._adapter_metrics(receipt, candidate_sha256=candidate_sha256)
+            if repeats > 1 and not first.get("_replicates"):
+                goals = self._public_goals()
+                primary = str(goals[0].get("id") or "") if goals else (
+                    next(iter(first.get("_adapter") or ())) if len(first.get("_adapter") or ()) == 1 else None
+                )
+                reps: list[dict[str, Any]] = []
+                if primary and primary in (first.get("_adapter") or {}):
+                    reps.append({"replicate_id": "r0", "score": float(first["_adapter"][primary]), "source": "submit"})
+                for rep_idx in range(1, repeats):
+                    rep_dir = run_dir / f"rep_{rep_idx}"
+                    rep_dir.mkdir(parents=True, exist_ok=True)
+                    rep_target = thaw_json(target)
+                    rep_target["execution_context"]["replicate_index"] = rep_idx
+                    rep_receipt = self.evaluation_adapter.score(candidate, rep_target, run_dir=rep_dir)
+                    rep_proj = self._adapter_metrics(rep_receipt, candidate_sha256=candidate_sha256)
+                    if primary and primary in (rep_proj.get("_adapter") or {}):
+                        reps.append({"replicate_id": f"r{rep_idx}", "score": float(rep_proj["_adapter"][primary]), "source": "submit"})
+                if reps:
+                    first["_replicates"] = reps
+            return first
         raise EvalBrokerError('synchronous scoring requires an EvaluationAdapter', 'runtime')
 
     def _public_goals(self) -> list[Mapping[str, Any]]:
@@ -4985,6 +5352,9 @@ class EvalBroker:
         attempt_id: str,
         dataset_scores: Mapping[str, Any],
         evidence,
+        *,
+        record: SubmitRecord | None = None,
+        duplicate_output_of: str | None = None,
     ) -> dict[str, Any]:
         if self._external_evaluation:
             metrics = dict(dataset_scores.get("_adapter", {}))
@@ -4998,8 +5368,25 @@ class EvalBroker:
             primary = str(public_goals[0].get("id") or "") if public_goals else next(iter(metrics)) if len(metrics) == 1 else None
             aggregate = metrics.get(primary) if primary else None
             improved = None
+            active_level = self._active_level_for_comparison()
+            cur_profile = self.profile.profile_id if self.profile is not None else self.evaluation_target.get("config_id")
+            cur_isolation = str(self.evaluation_target.get("isolation") or ("sealed" if self.final_protocol else "gate"))
+            cur_mode_tags = {
+                "profile_id": cur_profile,
+                "level": str(getattr(active_level, "name", "sealed" if self.final_protocol else "gate")),
+                "isolation": cur_isolation,
+            }
+            cross_mode_msg = None
+            if isinstance(self._last_result, Mapping):
+                from multivac_rsi.eval_levels import cross_mode_refusal
+                prev_mode_tags = {
+                    "profile_id": self._last_result.get("profile_id"),
+                    "level": self._last_result.get("level", cur_mode_tags["level"]),
+                    "isolation": self._last_result.get("isolation", cur_mode_tags["isolation"]),
+                }
+                cross_mode_msg = cross_mode_refusal(active_level, prev_mode_tags, cur_mode_tags)
             previous = self._last_result.get("metrics", {}) if self._last_result else {}
-            if aggregate is not None and isinstance(previous, Mapping) and primary in previous:
+            if cross_mode_msg is None and aggregate is not None and isinstance(previous, Mapping) and primary in previous:
                 goal = public_goals[0] if public_goals else {}
                 delta = float(aggregate) - float(previous[primary])
                 if goal.get("direction") == "minimize":
@@ -5016,18 +5403,32 @@ class EvalBroker:
                 and math.isfinite(infra_error_rate)
                 else {}
             )
+            extra_fields: dict[str, Any] = {}
+            if record is not None:
+                if getattr(record, "parent_attempt_ids", ()):
+                    extra_fields["parent_attempt_ids"] = list(record.parent_attempt_ids)
+                if getattr(record, "branch_path", ""):
+                    extra_fields["branch_path"] = record.branch_path
+            if duplicate_output_of is not None:
+                extra_fields["duplicate_output_of"] = duplicate_output_of
+            if isinstance(dataset_scores.get("_outcome_classes"), Mapping):
+                extra_fields["outcome_classes"] = dict(dataset_scores["_outcome_classes"])
+            if isinstance(dataset_scores.get("_diagnostics"), Mapping) and dataset_scores["_diagnostics"]:
+                extra_fields["diagnostics"] = dict(dataset_scores["_diagnostics"])
+            if isinstance(dataset_scores.get("_replicates"), list) and dataset_scores["_replicates"]:
+                extra_fields["replicates"] = list(dataset_scores["_replicates"])
+            if cross_mode_msg is not None:
+                extra_fields["cross_mode_refusal"] = cross_mode_msg
             return {
                 **pool_fields,
                 **infra_fields,
+                **extra_fields,
                 "attempt_id": attempt_id, "status": "completed", "ok": True,
                 "score": aggregate, "aggregate": aggregate, "metrics": metrics,
-                "primary_metric": primary, "profile_id": self.profile.profile_id if self.profile is not None else self.evaluation_target.get("config_id"),
+                "primary_metric": primary, "profile_id": cur_profile,
+                "level": cur_mode_tags["level"], "isolation": cur_mode_tags["isolation"],
                 "improved": improved, "per_item": per_task or None,
                 "n_tasks": len(per_task) or None,
-                # ``improvement_ok`` is the name of this check: whether this
-                # submit is a valid improvement round over the previous one.
-                # ``evidence_ok`` is kept beside it, with the same value, for a
-                # harness or skill that reads the older key.
                 "selected": False,
                 "improvement_ok": None if evidence is None else evidence.evidence_ok,
                 "evidence_ok": None if evidence is None else evidence.evidence_ok,

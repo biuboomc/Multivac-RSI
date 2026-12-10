@@ -70,18 +70,14 @@ def test_the_products_that_are_declared_and_not_performed_say_so():
     from multivac_rsi.eval_levels import (GATE_LEVEL, PROBE_LEVEL, SEALED_LEVEL,
                                           NOT_EXECUTED, declared_not_executed)
 
-    assert set(NOT_EXECUTED) == {"overlap_screen", "refuse_cross_mode"}
+    assert set(NOT_EXECUTED) == {"overlap_screen"}
     assert "certify_threshold" not in NOT_EXECUTED
 
     assert declared_not_executed([PROBE_LEVEL]) == (), "it declares neither"
-    gate = declared_not_executed([GATE_LEVEL])
-    assert [row["product"] for row in gate] == ["refuse_cross_mode"]
-    assert gate[0]["level"] == "gate"
-    assert gate[0]["declared"] is True and gate[0]["executed"] is False
-    assert "nothing calls cross_mode_refusal()" in gate[0]["reason"]
+    assert declared_not_executed([GATE_LEVEL]) == ()
 
     sealed = declared_not_executed([SEALED_LEVEL])
-    assert sorted(row["product"] for row in sealed) == ["overlap_screen", "refuse_cross_mode"]
+    assert sorted(row["product"] for row in sealed) == ["overlap_screen"]
     assert all(row["level"] == "sealed" for row in sealed)
 
 

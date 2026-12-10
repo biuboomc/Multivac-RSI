@@ -205,11 +205,13 @@ class Openness:
     purpose: ProfilePurpose
     granularity: ScoreGranularity = ScoreGranularity.AGGREGATE
     public_metrics: tuple[str, ...] = ()
+    public_diagnostics: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "purpose", ProfilePurpose(self.purpose))
         object.__setattr__(self, "granularity", ScoreGranularity(self.granularity))
         object.__setattr__(self, "public_metrics", tuple(str(m) for m in self.public_metrics))
+        object.__setattr__(self, "public_diagnostics", tuple(str(k) for k in self.public_diagnostics))
 
     def visible_metrics(self, metrics: Iterable[Any]) -> tuple[str, ...]:
         """Metric ids this level shows, intersected with each metric's own
@@ -225,9 +227,18 @@ class Openness:
             out.append(mid)
         return tuple(out)
 
+    def visible_diagnostics(self, raw: Mapping[str, Any] | None) -> dict[str, Any]:
+        if not isinstance(raw, Mapping) or not self.public_diagnostics:
+            return {}
+        allowed = set(self.public_diagnostics)
+        return {str(k): raw[k] for k in raw if str(k) in allowed}
+
     def to_dict(self) -> dict[str, Any]:
-        return {"purpose": self.purpose.value, "granularity": self.granularity.value,
-                "public_metrics": list(self.public_metrics)}
+        out: dict[str, Any] = {"purpose": self.purpose.value, "granularity": self.granularity.value,
+                               "public_metrics": list(self.public_metrics)}
+        if self.public_diagnostics:
+            out["public_diagnostics"] = list(self.public_diagnostics)
+        return out
 
 
 @dataclass(frozen=True)
@@ -401,7 +412,7 @@ def load_invocation_level(raw: Mapping[str, Any]) -> InvocationLevel:
     access_raw = dict(raw.get("access") or {})
     products_raw = dict(raw.get("products") or {})
     for label, allowed, given in (
-            ("openness", {"purpose", "granularity", "public_metrics"}, open_raw),
+            ("openness", {"purpose", "granularity", "public_metrics", "public_diagnostics"}, open_raw),
             ("access", {"billed", "max_candidates", "repeats_per_task", "max_calls"}, access_raw),
             ("products", {"certify_threshold", "overlap_screen", "refuse_cross_mode"},
              products_raw)):
@@ -415,7 +426,9 @@ def load_invocation_level(raw: Mapping[str, Any]) -> InvocationLevel:
                           granularity=ScoreGranularity(
                               str(open_raw.get("granularity") or "aggregate")),
                           public_metrics=tuple(str(m) for m in
-                                               (open_raw.get("public_metrics") or ()))),
+                                               (open_raw.get("public_metrics") or ())),
+                          public_diagnostics=tuple(str(k) for k in
+                                                   (open_raw.get("public_diagnostics") or ()))),
         access=AccessVolume(billed=bool(access_raw.get("billed", True)),
                             max_candidates=int(access_raw.get("max_candidates", 1)),
                             repeats_per_task=(int(access_raw["repeats_per_task"])
@@ -551,14 +564,8 @@ class OverlapReport:
 #: announced rather than implied, by :func:`declared_not_executed`.
 NOT_EXECUTED: Mapping[str, str] = {
     "overlap_screen": (
-        "nothing calls overlap_screen(): it screens declared training-data ids against "
-        "evaluation ids, and no path reaching training has the training data as declared "
-        "ids -- what a weights run submits is a data snapshot, which is what the held-out "
-        "fingerprint guard checks, by bytes (multivac_rsi.heldout_guard)"),
-    "refuse_cross_mode": (
-        "nothing calls cross_mode_refusal(): it refuses to compare two results whose "
-        "profile, level or isolation mode differ, and no comparison site passes two "
-        "results through it"),
+        "deprecated ID-only overlap_screen() is not executed: data-leak prevention is "
+        "enforced by content fingerprinting in multivac_rsi.heldout_guard / monitor"),
 }
 
 
@@ -646,6 +653,38 @@ def granularity_refusal(level: InvocationLevel, target: Any) -> str | None:
             "this is a task-package migration, not a platform switch")
 
 
+
+_GRANULARITY_RANK: Mapping[str, int] = {
+    "none": 0,
+    "aggregate": 1,
+    "per_task": 2,
+    "per_task_traces": 3,
+}
+
+
+def check_algorithm_granularity(
+    required_granularity: str | None,
+    target_feedback: str | None,
+    *,
+    algorithm_name: str = "",
+) -> str | None:
+    """Return a preflight error message if an algorithm requires finer feedback than the target discloses."""
+    if not required_granularity:
+        return None
+    req = str(required_granularity).strip().lower()
+    if req not in _GRANULARITY_RANK:
+        return f"unknown required feedback granularity {required_granularity!r}"
+    actual = str(target_feedback or "aggregate").strip().lower()
+    if actual not in _GRANULARITY_RANK:
+        return None
+    if _GRANULARITY_RANK[actual] < _GRANULARITY_RANK[req]:
+        who = f"algorithm {algorithm_name!r}" if algorithm_name else "configured algorithm"
+        return (
+            f"{who} requires feedback granularity {req!r}, but the evaluation target only "
+            f"discloses {actual!r}; configure probe/gate feedback accordingly before launching"
+        )
+    return None
+
 __all__ = [
     "AccessVolume",
     "BUILTIN_LEVELS",
@@ -670,6 +709,7 @@ __all__ = [
     "candidate_batch_refusal",
     "certify",
     "cross_mode_refusal",
+    "check_algorithm_granularity",
     "granularity_refusal",
     "load_invocation_level",
     "overlap_screen",

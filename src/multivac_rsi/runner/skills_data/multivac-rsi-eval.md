@@ -59,3 +59,21 @@ If the task requires a baseline reference, use `submit-reference <reference-id>`
 from the task view, and wait for that reference to complete. Do not repeatedly
 submit a dependent candidate while its prerequisite is pending. Use IDs returned
 by successful requests; a rejected submission does not return a valid attempt.
+
+
+## Candidate archive, lineage, and replication
+
+- **Host historical-best preservation**: Host permanently freezes every scored
+  candidate under Host storage (`frozen_candidates`) and retains historical
+  best eligibility for final selection. Submitting a bold new experiment never
+  overwrites or erases your earlier best candidate — do not add fallback logic
+  that hides new solver outputs behind an older solution.
+- **Lineage & branching**: pass `--parent <attempt-id>` (repeatable for
+  multi-parent merges) on `submit-attempt`, inspect archived attempts with
+  `multivac-rsi eval candidates`, and safely copy any historical candidate into
+  a workspace-relative reference path with
+  `multivac-rsi eval checkout --attempt <attempt-id> --dest <rel-path>`.
+- **On-demand replication**: on noisy benchmarks, re-measure an existing
+  completed candidate with `multivac-rsi eval replicate --attempt <attempt-id>`
+  to update its honest `mean` / `std` / `lcb` statistics without creating a
+  duplicate submission.

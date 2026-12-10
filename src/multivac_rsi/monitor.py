@@ -120,6 +120,8 @@ class SubmitRecord:
     answers: Mapping[str, str] = field(default_factory=dict)
     candidate_ref: Mapping[str, object] | None = None
     payload_path: str | None = None
+    parent_attempt_ids: tuple[str, ...] = ()
+    branch_path: str = ""
 
 
 # Minimal built-in markers (generic; no task names). Prefer MonitorRuleSet /

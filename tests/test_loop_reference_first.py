@@ -246,9 +246,7 @@ def test_check_says_what_each_wait_took_and_what_is_declared_but_not_run(
     assert waits[0]["gate_timeout_from"] == "loop.gate_timeout_s"
 
     not_run = [row for row in printed if row.get("warning") == "evaluation_product_not_executed"]
-    assert {(row["level"], row["product"]) for row in not_run} == {
-        ("gate", "refuse_cross_mode"), ("sealed", "overlap_screen"),
-        ("sealed", "refuse_cross_mode")}
+    assert {(row["level"], row["product"]) for row in not_run} == {("sealed", "overlap_screen")}
     assert all(row["executed"] is False and row["reason"] for row in not_run)
 
 
