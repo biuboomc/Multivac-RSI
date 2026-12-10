@@ -31,6 +31,7 @@ from multivac_rsi.candidate import CandidateKind
 from multivac_rsi.compute.lease import LeaseSpec, Role
 from multivac_rsi.config_snapshot import freeze_json, thaw_json
 from multivac_rsi.inference import InferenceCapabilities
+from multivac_rsi.plugin_trees import package_file
 
 #: Engine arguments owned by the adapter so a configuration cannot point
 #: ``tensorrt_llm.LLM`` at different weights or enable remote code execution.
@@ -70,8 +71,33 @@ def main():
     verify(model,items)
     os.environ.setdefault('OMPI_MCA_pml','ob1')
     os.environ.setdefault('OMPI_MCA_btl','self,vader,tcp')
+    if CONFIG['engine_args'].get('tensor_parallel_size',1)==1:os.environ.setdefault('TLLM_WORKER_USE_SINGLE_PROCESS','1')
     os.environ.setdefault('HF_HUB_OFFLINE','1')
     os.environ.setdefault('TRANSFORMERS_OFFLINE','1')
+    cuda_root=pathlib.Path('/usr/local/cuda')
+    if cuda_root.is_dir():
+        os.environ.setdefault('CUDA_HOME',str(cuda_root))
+        cuda_bin=cuda_root/'bin'
+        if cuda_bin.is_dir():
+            prev=os.environ.get('PATH','')
+            if str(cuda_bin) not in prev.split(os.pathsep):
+                os.environ['PATH']=str(cuda_bin)+(os.pathsep+prev if prev else '')
+        for env_key,rel in (('TRITON_PTXAS_PATH','bin/ptxas'),('TRITON_CUOBJDUMP_PATH','bin/cuobjdump'),('TRITON_NVDISASM_PATH','bin/nvdisasm'),('TRITON_CUDACRT_PATH','include'),('TRITON_CUDART_PATH','include'),('TRITON_CUPTI_INCLUDE_PATH','include'),('TRITON_CUPTI_LIB_PATH','lib64'),('TRITON_LIBDEVICE_PATH','nvvm/libdevice/libdevice.10.bc')):
+            cand=cuda_root/rel
+            if cand.exists():os.environ.setdefault(env_key,str(cand))
+    cuda_incs=[d for d in ('/usr/local/cuda/targets/x86_64-linux/include','/usr/local/cuda/include') if pathlib.Path(d,'cuda.h').is_file()]
+    if cuda_incs:
+        for var in ('C_INCLUDE_PATH','CPATH'):
+            prev=os.environ.get(var,'')
+            os.environ[var]=os.pathsep.join(cuda_incs+([prev] if prev else []))
+    if CONFIG.get('triton_cache_source'):
+        import sys,tempfile
+        compat=tempfile.mkdtemp(prefix='rsi-compat-')
+        pathlib.Path(compat,'triton_same_directory.py').write_text(CONFIG['triton_cache_source'],encoding='utf-8')
+        sys.path.insert(0,compat)
+        os.environ['PYTHONPATH']=compat+os.pathsep+os.environ.get('PYTHONPATH','')
+        os.environ['TRITON_CACHE_MANAGER']='triton_same_directory:SameDirectoryFileCacheManager'
+        os.environ.setdefault('TRITON_CACHE_DIR',tempfile.mkdtemp(prefix='rsi-triton-'))
     from tensorrt_llm import LLM,SamplingParams
     rows=json.loads(items.read_text(encoding='utf-8'))['items']
     chat=CONFIG.get('chat')
@@ -89,7 +115,7 @@ def main():
     engine=LLM(model=str(model),trust_remote_code=False,**CONFIG['engine_args'])
     load_seconds=round(time.time()-loaded,2)
     try:
-        generated=engine.generate(prompts,SamplingParams(**sampling_cfg))
+        generated=engine.generate(prompts,SamplingParams(**sampling_cfg),use_tqdm=False)
     finally:
         shutdown=getattr(engine,'shutdown',None)
         if callable(shutdown):
@@ -138,6 +164,7 @@ class TensorrtLlmBatchAdapter:
     python: str = '/usr/bin/python3'
     env: Mapping[str, str] = field(default_factory=dict)
     chat: Mapping[str, object] | None = None
+    triton_cache_manager: str = 'same_directory'
 
     def __post_init__(self):
         if not isinstance(self.lease, LeaseSpec) or self.lease.role is not Role.INFER:
@@ -170,7 +197,11 @@ class TensorrtLlmBatchAdapter:
                for name, value in pins.items()):
             raise ValueError('inference dependency pins must be explicit strings')
         object.__setattr__(self, 'dependencies', freeze_json(pins))
-        env_merged = {**DEFAULT_MPI_ENV, **thaw_json(self.env)}
+        tp_effective = self.engine_args.get('tensor_parallel_size', 1)
+        default_env = dict(DEFAULT_MPI_ENV)
+        if tp_effective == 1:
+            default_env['TLLM_WORKER_USE_SINGLE_PROCESS'] = '1'
+        env_merged = {**default_env, **thaw_json(self.env)}
         if any(not isinstance(name, str) or not name or not isinstance(value, str)
                for name, value in env_merged.items()):
             raise ValueError('inference env must contain strings')
@@ -188,6 +219,8 @@ class TensorrtLlmBatchAdapter:
             raise ValueError('sampling max_tokens must be a positive integer')
         if count > 1 and not float(self.sampling.get('temperature', 0.0)) > 0.0:
             raise ValueError('more than one sample needs a temperature above 0')
+        if self.triton_cache_manager not in {'native', 'same_directory'}:
+            raise ValueError('triton_cache_manager must be native or same_directory')
         json.dumps({'engine_args': thaw_json(self.engine_args), 'sampling': thaw_json(self.sampling)}, allow_nan=False)
 
     def capabilities(self):
@@ -234,6 +267,8 @@ class TensorrtLlmBatchAdapter:
                 'dependencies': thaw_json(self.dependencies), 'python': self.python, 'env': thaw_json(self.env)}
         if self.chat is not None:
             body['chat'] = thaw_json(self.chat)
+        if self.triton_cache_manager != 'native':
+            body['triton_cache_manager'] = self.triton_cache_manager
         return hashlib.sha256(json.dumps(body, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
     def validate_inputs(self, candidate, items, *, artifacts):
@@ -252,7 +287,8 @@ class TensorrtLlmBatchAdapter:
                   'protocol_sha256': self.protocol_sha256,
                   'engine_args': thaw_json(self.engine_args), 'sampling': thaw_json(self.sampling),
                   'dependencies': thaw_json(self.dependencies),
-                  'chat': thaw_json(self.chat) if self.chat is not None else None}
+                  'chat': thaw_json(self.chat) if self.chat is not None else None,
+                  'triton_cache_source': package_file('multivac_rsi/runtime_compat/triton_cache.py').read_text(encoding='utf-8') if self.triton_cache_manager == 'same_directory' else None}
         return config, rows
 
     def run(self, candidate, items, *, service, artifacts):
@@ -296,12 +332,12 @@ def create(configuration: Mapping[str, object]) -> TensorrtLlmBatchAdapter:
     from multivac_rsi.inference_runtime import inference_lease_from_config
 
     allowed = {'adapter', 'lease', 'version', 'engine_args', 'sampling', 'dependencies',
-               'python', 'env', 'chat', 'required_input_types'}
+               'python', 'env', 'chat', 'triton_cache_manager', 'required_input_types'}
     if set(configuration) - allowed:
         raise ValueError('unknown TensorRT-LLM inference configuration fields')
     lease = inference_lease_from_config(configuration)
     kwargs = {key: configuration[key]
-              for key in ('engine_args', 'sampling', 'dependencies', 'python', 'env', 'chat')
+              for key in ('engine_args', 'sampling', 'dependencies', 'python', 'env', 'chat', 'triton_cache_manager')
               if key in configuration}
     return TensorrtLlmBatchAdapter(lease, configuration['version'], **kwargs)
 

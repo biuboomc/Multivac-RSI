@@ -34,6 +34,7 @@
       "env": {
         "OMPI_MCA_pml": "ob1",
         "OMPI_MCA_btl": "self,vader,tcp",
+        "TLLM_WORKER_USE_SINGLE_PROCESS": "1",
         "HF_HUB_OFFLINE": "1",
         "TRANSFORMERS_OFFLINE": "1"
       }

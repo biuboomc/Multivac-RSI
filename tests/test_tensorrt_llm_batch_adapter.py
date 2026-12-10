@@ -31,7 +31,7 @@ class LLM:
         self.kwargs = dict(kwargs)
         self.closed = False
 
-    def generate(self, prompts, sampling_params):
+    def generate(self, prompts, sampling_params, use_tqdm=False):
         n = sampling_params.kwargs.get('n', 1)
         limit = sampling_params.kwargs['max_tokens']
         out = []
@@ -100,6 +100,7 @@ def test_tensorrt_llm_worker_executes_under_main_and_validates_outputs(trt_batch
     adapter = inference_adapter_from_config(config)
     assert adapter.env['OMPI_MCA_pml'] == 'ob1'
     assert adapter.env['OMPI_MCA_btl'] == 'self,vader,tcp'
+    assert adapter.env['TLLM_WORKER_USE_SINGLE_PROCESS'] == '1'
     worker_cfg, _ = adapter.validate_inputs(candidate, items, artifacts=host.artifacts)
     script = tmp_path / 'tensorrt_llm_batch.py'
     script.write_text(
