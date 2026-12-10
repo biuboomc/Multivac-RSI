@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "kind": "prebuilt",
+      "role": "train",
+      "adapter": "dare",
+      "image": "{site:project_images}@sha256:8e804e8fb581124b492b8eea2c75a01e0e5690830df01b60c2506a8bf3940f67",
+      "python": "/usr/bin/python3",
+      "version_package": "transformers",
+      "smoke_command": [
+        "/usr/bin/python3",
+        "-c",
+        "import importlib.metadata as m, os, verl.trainer.ppo.dllm_core_algos as d; assert os.path.isdir(\"/opt/dare/verl\"); [getattr(d, fn) for fn in (\"compute_policy_loss\", \"compute_policy_loss_bgpo\", \"compute_policy_loss_ebpo\", \"compute_policy_loss_espo\", \"compute_policy_loss_spg\", \"compute_mdpo_policy_loss\", \"compute_dpo_loss\", \"_forward_process_d1\")]; print(\"dare\", m.version(\"transformers\"), m.version(\"huggingface-hub\"))"
+      ],
+      "packages": {
+        "transformers": "4.57.1",
+        "huggingface-hub": "0.36.2",
+        "torch": "2.10.0+cu130"
+      }
+    }
+  ]
+}

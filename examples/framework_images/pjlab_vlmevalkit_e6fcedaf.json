@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "kind": "prebuilt",
+      "role": "heval",
+      "adapter": "vlmevalkit",
+      "image": "{site:project_images}@sha256:f62184ae5767665b3981d2a447c3518138541e83c6288e12144b1aabff1aa338",
+      "python": "/usr/bin/python3",
+      "version_package": "vlmeval",
+      "smoke_command": [
+        "/usr/bin/python3",
+        "-c",
+        "import importlib.metadata as m, os, vlmeval, rouge_score; assert os.path.isfile(\"/opt/vlmevalkit/run.py\"); print(\"vlmeval\", m.version(\"vlmeval\"), m.version(\"rouge-score\"), vlmeval.__file__)"
+      ],
+      "packages": {
+        "vlmeval": "0.1.0",
+        "rouge-score": "0.1.2",
+        "torch": "2.10.0+cu130"
+      }
+    }
+  ]
+}

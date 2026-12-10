@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "role": "train",
+      "adapter": "roll",
+      "base_image": "{site:gpu_base}",
+      "tag": "{site:project_images}:rsiplat-roll-030-20261210",
+      "requirements": "resolved/roll/requirements.lock",
+      "wheelhouse": "resolved/roll/wheels",
+      "python": "/usr/bin/python3",
+      "version_package": "roll",
+      "smoke_command": [
+        "/usr/bin/python3",
+        "-c",
+        "import importlib.metadata as m, roll; from roll.models.model_providers import default_actor_model_provider; from roll.utils.kl_controller import AdaptiveKLController; print(\"roll\", m.version(\"roll\"), AdaptiveKLController.__name__)"
+      ],
+      "packages": {
+        "roll": "0.3.0",
+        "torch": "2.10.0+cu130"
+      }
+    }
+  ]
+}

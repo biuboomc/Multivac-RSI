@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "kind": "prebuilt",
+      "role": "infer",
+      "adapter": "triton_server",
+      "image": "{site:project_images}@sha256:2d5c63386564712c5dbbadf3cb97820565da2474de03fa85dd048b1745a080b9",
+      "python": "/usr/bin/python3",
+      "version_package": "tritonfrontend",
+      "smoke_command": [
+        "/usr/bin/python3",
+        "-c",
+        "import pathlib, subprocess, tritonfrontend, tritonserver; v = pathlib.Path(\"/opt/tritonserver/TRITON_VERSION\").read_text().strip(); r = subprocess.run([\"/opt/tritonserver/bin/tritonserver\", \"--help\"], capture_output=True, text=True, check=False); assert \"Usage: tritonserver\" in (r.stdout + r.stderr); print(\"tritonserver\", v)"
+      ],
+      "packages": {
+        "tritonfrontend": "2.61.0",
+        "tritonserver": "0.0.0",
+        "numpy": "1.26.4"
+      }
+    }
+  ]
+}

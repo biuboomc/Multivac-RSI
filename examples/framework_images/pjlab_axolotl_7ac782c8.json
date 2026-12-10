@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "kind": "prebuilt",
+      "role": "train",
+      "adapter": "axolotl",
+      "image": "{site:project_images}@sha256:c5217d2e2b9accaa020a31962a9218002149af4b6d582aff6a2346a66edc0204",
+      "python": "/opt/axolotl-venv/bin/python",
+      "version_package": "axolotl",
+      "smoke_command": [
+        "/opt/axolotl-venv/bin/python",
+        "-c",
+        "import importlib.metadata as m, os, axolotl, axolotl.cli.train, peft, transformers, torch; assert os.path.isfile(\"/usr/local/bin/axolotl\"); print(\"axolotl\", m.version(\"axolotl\"), \"peft\", m.version(\"peft\"), \"transformers\", m.version(\"transformers\"), \"torch\", m.version(\"torch\"))"
+      ],
+      "packages": {
+        "axolotl": "0.21.2.dev0",
+        "peft": "0.22.0",
+        "transformers": "5.27.0",
+        "torch": "2.15.0"
+      }
+    }
+  ]
+}

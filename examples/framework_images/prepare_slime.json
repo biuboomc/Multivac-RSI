@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "images": [
+    {
+      "role": "train",
+      "adapter": "slime",
+      "base_image": "{site:gpu_base}",
+      "tag": "{site:project_images}:rsiplat-slime-040-20261210",
+      "requirements": "resolved/slime/requirements.lock",
+      "wheelhouse": "resolved/slime/wheels",
+      "python": "/usr/bin/python3",
+      "version_package": "slime",
+      "smoke_command": [
+        "/usr/bin/python3",
+        "-c",
+        "import importlib.metadata as m, slime; from slime.utils.ppo_utils import compute_policy_loss, compute_approx_kl; from slime.rollout.rm_hub.deepscaler import get_deepscaler_rule_based_reward; print(\"slime\", m.version(\"slime\"), compute_policy_loss.__name__, get_deepscaler_rule_based_reward.__name__)"
+      ],
+      "packages": {
+        "slime": "0.4.0",
+        "torch": "2.10.0+cu130"
+      }
+    }
+  ]
+}
