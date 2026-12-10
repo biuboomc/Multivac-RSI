@@ -765,11 +765,18 @@ class LoopRunner:
                 "fanout > 1 is supported only for plugin/declared/inline-newloop operations"
             )
         if operation.placement.value != "inline":
-            raise LoopRunError(
-                f"{step.id} ({operation.name!r}) asks for fanout "
-                f"{int(operation.fanout)} with placement {operation.placement.value}; "
-                "fanout > 1 is not supported on placement=process operations"
+            cycles = self.services.get(PROCESS_CYCLES) or {}
+            factory = self.services.get("process_cycle_factory")
+            entry = cycles.get(operation.name)
+            has_branch_multiplex = callable(factory) or callable(entry) or any(
+                k.startswith(f"{operation.name}:") for k in cycles
             )
+            if not has_branch_multiplex:
+                raise LoopRunError(
+                    f"{step.id} ({operation.name!r}) asks for fanout "
+                    f"{int(operation.fanout)} with placement {operation.placement.value}; "
+                    "fanout > 1 is not supported on placement=process operations"
+                )
 
     def perform_branches(self, step: Step, operation: Operation,
                          pool: Mapping[str, Any]) -> tuple[OperationOutcome, ...]:
@@ -796,9 +803,16 @@ class LoopRunner:
             for sibling_step in siblings:
                 self.before_step(sibling_step, operation)
 
+        pool = services.get("concurrency_pool")
+        cancel_tree = services.get("cancel_tree")
+
         def run_branch(sibling_step: Step) -> OperationOutcome:
             if ledger_proxy is not None:
                 ledger_proxy.reset_branch()
+            if pool is not None and callable(getattr(pool, "slot", None)):
+                cancel_ev = getattr(cancel_tree, "event", None)
+                with pool.slot(cancel_event=cancel_ev):
+                    return self._perform_single(sibling_step, operation, dict(inputs), services=services)
             return self._perform_single(sibling_step, operation, dict(inputs), services=services)
 
         outcomes: list[OperationOutcome | None] = [None] * fanout
@@ -821,7 +835,17 @@ class LoopRunner:
         call_services = self.services if services is None else services
         cycle = None
         if operation.placement.value != "inline":
-            cycle = (call_services.get(PROCESS_CYCLES) or {}).get(operation.name)
+            cycles = call_services.get(PROCESS_CYCLES) or {}
+            branch_key = f"{step.path}/b{step.sibling}" if step.path else f"b{step.sibling}"
+            cycle = cycles.get(f"{operation.name}:{branch_key}")
+            if cycle is None:
+                candidate = cycles.get(operation.name)
+                if callable(candidate):
+                    cycle = candidate(step, operation, branch_key)
+                else:
+                    cycle = candidate
+            if cycle is None and callable(call_services.get("process_cycle_factory")):
+                cycle = call_services["process_cycle_factory"](step, operation, branch_key)
             if operation.newloop is None or cycle is None:
                 raise LoopRunError(
                     f"{step.id} ({operation.name!r}) asks to run "

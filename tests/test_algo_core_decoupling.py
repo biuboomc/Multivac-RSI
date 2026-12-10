@@ -124,6 +124,7 @@ def test_core_loop_operations_directory_has_only_core_primitives():
         "declared.py",
         "layer.py",
         "panel.py",
+        "parallel.py",
         "part_edit.py",
         "relay.py",
         "stack.py",
@@ -149,6 +150,8 @@ def test_core_registries_contain_only_core_primitives():
         "atomic",
         "script",
         "panel.deliberate",
+        "parallel.wave",
+        "parallel.pool",
     }
     assert PART_FILE_OPERATIONS == frozenset({"panel.deliberate", "prompt_edit", "script"})
     assert set(KNOWN_OPERATION_SCHEMAS) == {

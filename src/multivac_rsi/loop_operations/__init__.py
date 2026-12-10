@@ -26,6 +26,8 @@ REGISTERED_OPERATIONS: Mapping[str, str] = MappingProxyType({
     "atomic": "multivac_rsi.loop_operations.declared:atomic",
     "script": "multivac_rsi.loop_operations.declared:script",
     "panel.deliberate": "multivac_rsi.loop_operations.panel:deliberate",
+    "parallel.wave": "multivac_rsi.loop_operations.parallel:wave_parallel",
+    "parallel.pool": "multivac_rsi.loop_operations.parallel:async_pool",
 })
 
 #: Core registered operations that rewrite a file inside a part, and so have to
