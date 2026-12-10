@@ -1,8 +1,13 @@
 # RSI Agent Runner — lean (:dev) or multi-harness (:full).
 #
-#   docker build -f docker/agent-runner/Dockerfile --target lean   -t multivac-rsi-agent-runner:dev .
-#   docker build -f docker/agent-runner/Dockerfile --target oss-pi -t multivac-rsi-agent-runner:oss-pi .
-#   docker build -f docker/agent-runner/Dockerfile --target full   -t multivac-rsi-agent-runner:full .
+#   docker build -f docker/agent-runner/Dockerfile --target lean        -t multivac-rsi-agent-runner:dev .
+#   docker build -f docker/agent-runner/Dockerfile --target pi          -t multivac-rsi-agent-runner:pi .
+#   docker build -f docker/agent-runner/Dockerfile --target codex       -t multivac-rsi-agent-runner:codex .
+#   docker build -f docker/agent-runner/Dockerfile --target opencode    -t multivac-rsi-agent-runner:opencode .
+#   docker build -f docker/agent-runner/Dockerfile --target claude-code -t multivac-rsi-agent-runner:claude-code .
+#   docker build -f docker/agent-runner/Dockerfile --target dsh         -t multivac-rsi-agent-runner:dsh .
+#   docker build -f docker/agent-runner/Dockerfile --target full-online -t multivac-rsi-agent-runner:full-online .
+#   docker build -f docker/agent-runner/Dockerfile --target full        -t multivac-rsi-agent-runner:full .
 #
 # multivac_rsi always installs from docker/agent-runner/wheels/ (offline).
 # :full additionally COPY docker/agent-runner/vendor/{bin,pi,wheels}/ which
@@ -54,20 +59,19 @@ WORKDIR /workspace
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["--health"]
 
-# ---------- oss-pi: multi-arch (linux/amd64, linux/arm64) open-source Pi runner ----------
-# Builds directly on both x86_64 and Apple Silicon / arm64 without vendored x86_64 binaries.
+# ---------- node-base: shared multi-arch (linux/amd64, linux/arm64) Node.js runtime ----------
 # Honors Docker predefined proxy build args (--build-arg http_proxy=... --build-arg https_proxy=...).
-FROM base AS oss-pi
+FROM base AS node-base
 
 ARG TARGETARCH
 ARG NODE_VERSION=v26.8.2
-ARG PI_VERSION=0.85.1
 
 USER root
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       ca-certificates \
       curl \
+      git \
       libatomic1 \
       xz-utils \
  && rm -rf /var/lib/apt/lists/* \
@@ -84,7 +88,15 @@ RUN apt-get update \
  && ln -sf /opt/node/bin/node /opt/harness/bin/node \
  && ln -sf /opt/node/bin/npm  /opt/harness/bin/npm \
  && ln -sf /opt/node/bin/npx  /opt/harness/bin/npx \
- && mkdir -p /opt/harness/pi \
+ && /opt/harness/bin/node --version
+
+# ---------- 1/5 pi (multi-arch: linux/amd64, linux/arm64) ----------
+FROM node-base AS pi
+
+ARG PI_VERSION=0.85.1
+
+USER root
+RUN mkdir -p /opt/harness/pi \
  && /opt/harness/bin/npm install --prefix /opt/harness/pi --no-audit --no-fund --omit=dev \
       "@earendil-works/pi-coding-agent@${PI_VERSION}" \
       "@earendil-works/chord@${PI_VERSION}" \
@@ -94,13 +106,152 @@ RUN apt-get update \
  && /opt/harness/bin/npm cache clean --force \
  && printf '%s\n' '#!/bin/sh' 'exec /opt/harness/bin/node /opt/harness/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js "$@"' > /opt/harness/bin/pi \
  && chmod +x /opt/harness/bin/pi \
- && /opt/harness/bin/node --version \
  && /opt/harness/bin/pi --version \
  && chown -R rsi:rsi /opt/harness
 
 USER root
 WORKDIR /workspace
 ENV RSI_HARNESS=pi
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+CMD ["--health"]
+
+# Backward-compatible alias for --target oss-pi
+FROM pi AS oss-pi
+
+# ---------- 2/5 codex (multi-arch: linux/amd64, linux/arm64) ----------
+FROM node-base AS codex
+
+ARG CODEX_VERSION=latest
+
+USER root
+RUN mkdir -p /opt/harness/codex \
+ && /opt/harness/bin/npm install --prefix /opt/harness/codex --no-audit --no-fund --omit=dev \
+      "@openai/codex@${CODEX_VERSION}" \
+ && /opt/harness/bin/npm cache clean --force \
+ && ln -sf /opt/harness/codex/node_modules/.bin/codex /opt/harness/bin/codex \
+ && bwrap_bin="$(find /opt/harness/codex/node_modules -type f -path '*/codex-resources/bwrap' | head -n 1 || true)" \
+ && if [ -n "${bwrap_bin}" ]; then \
+      chmod +x "${bwrap_bin}"; \
+      ln -sf "${bwrap_bin}" /opt/harness/bin/bwrap; \
+      /opt/harness/bin/bwrap --version; \
+    fi \
+ && /opt/harness/bin/codex --version \
+ && chown -R rsi:rsi /opt/harness
+
+USER root
+WORKDIR /workspace
+ENV RSI_HARNESS=codex
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+CMD ["--health"]
+
+# ---------- 3/5 opencode (multi-arch: linux/amd64, linux/arm64) ----------
+FROM node-base AS opencode
+
+ARG OPENCODE_VERSION=latest
+
+USER root
+RUN mkdir -p /opt/harness/opencode \
+ && /opt/harness/bin/npm install --prefix /opt/harness/opencode --no-audit --no-fund --omit=dev \
+      "opencode-ai@${OPENCODE_VERSION}" \
+ && /opt/harness/bin/npm cache clean --force \
+ && if [ -x /opt/harness/opencode/node_modules/.bin/opencode ]; then \
+      ln -sf /opt/harness/opencode/node_modules/.bin/opencode /opt/harness/bin/opencode; \
+    elif [ -x /opt/harness/opencode/node_modules/.bin/opencode-ai ]; then \
+      ln -sf /opt/harness/opencode/node_modules/.bin/opencode-ai /opt/harness/bin/opencode; \
+    else \
+      echo "opencode binary not found after npm install" >&2; exit 1; \
+    fi \
+ && /opt/harness/bin/opencode --version \
+ && chown -R rsi:rsi /opt/harness
+
+USER root
+WORKDIR /workspace
+ENV RSI_HARNESS=opencode
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+CMD ["--health"]
+
+# ---------- 4/5 claude-code (multi-arch: linux/amd64, linux/arm64) ----------
+# Carrying claude does not permit it: require_open_source still refuses the engine
+# unless the operator's RSI_ACCEPTED_PROPRIETARY_HARNESSES names claude-code.
+FROM node-base AS claude-code
+
+ARG CLAUDE_CODE_NPM_VERSION=latest
+
+USER root
+RUN mkdir -p /opt/harness/claude-code \
+ && /opt/harness/bin/npm install --prefix /opt/harness/claude-code --no-audit --no-fund --omit=dev \
+      "@anthropic-ai/claude-code@${CLAUDE_CODE_NPM_VERSION}" \
+ && /opt/harness/bin/npm cache clean --force \
+ && ln -sf /opt/harness/claude-code/node_modules/.bin/claude /opt/harness/bin/claude \
+ && DISABLE_AUTOUPDATER=1 /opt/harness/bin/claude --version \
+ && chown -R rsi:rsi /opt/harness
+
+USER root
+WORKDIR /workspace
+ENV RSI_HARNESS=claude-code
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+CMD ["--health"]
+
+# ---------- 5/5 dsh (multi-arch: linux/amd64, linux/arm64 via PyPI wheels) ----------
+FROM base AS dsh
+
+ARG DSH_VERSION=
+
+USER root
+RUN if [ -n "${DSH_VERSION}" ]; then \
+      pip install --no-cache-dir "deepseek-harness-sdk==${DSH_VERSION}" deepseek-harness-runtime-bin; \
+    else \
+      pip install --no-cache-dir deepseek-harness-sdk deepseek-harness-runtime-bin; \
+    fi \
+ && python -c "import deepseek_harness_sdk" \
+ && chown -R rsi:rsi /opt/harness
+
+USER root
+WORKDIR /workspace
+ENV RSI_HARNESS=dsh
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+CMD ["--health"]
+
+# ---------- full-online: all 5 harnesses (multi-arch: linux/amd64, linux/arm64, no offline vendor pack) ----------
+FROM node-base AS full-online
+
+ARG DSH_VERSION=
+
+USER root
+COPY --from=pi          /opt/harness/pi          /opt/harness/pi
+COPY --from=pi          /opt/harness/bin/pi      /opt/harness/bin/pi
+COPY --from=codex       /opt/harness/codex       /opt/harness/codex
+COPY --from=opencode    /opt/harness/opencode    /opt/harness/opencode
+COPY --from=claude-code /opt/harness/claude-code /opt/harness/claude-code
+
+RUN ln -sf /opt/harness/codex/node_modules/.bin/codex /opt/harness/bin/codex \
+ && bwrap_bin="$(find /opt/harness/codex/node_modules -type f -path '*/codex-resources/bwrap' | head -n 1 || true)" \
+ && if [ -n "${bwrap_bin}" ]; then \
+      chmod +x "${bwrap_bin}"; \
+      ln -sf "${bwrap_bin}" /opt/harness/bin/bwrap; \
+      /opt/harness/bin/bwrap --version; \
+    fi \
+ && if [ -x /opt/harness/opencode/node_modules/.bin/opencode ]; then \
+      ln -sf /opt/harness/opencode/node_modules/.bin/opencode /opt/harness/bin/opencode; \
+    else \
+      ln -sf /opt/harness/opencode/node_modules/.bin/opencode-ai /opt/harness/bin/opencode; \
+    fi \
+ && ln -sf /opt/harness/claude-code/node_modules/.bin/claude /opt/harness/bin/claude \
+ && if [ -n "${DSH_VERSION}" ]; then \
+      pip install --no-cache-dir "deepseek-harness-sdk==${DSH_VERSION}" deepseek-harness-runtime-bin; \
+    else \
+      pip install --no-cache-dir deepseek-harness-sdk deepseek-harness-runtime-bin; \
+    fi \
+ && /opt/harness/bin/pi --version \
+ && /opt/harness/bin/codex --version \
+ && /opt/harness/bin/opencode --version \
+ && DISABLE_AUTOUPDATER=1 /opt/harness/bin/claude --version \
+ && python -c "import deepseek_harness_sdk" \
+ && chown -R rsi:rsi /opt/harness
+
+USER root
+WORKDIR /workspace
+ENV RSI_HARNESS=dsh
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["--health"]
 

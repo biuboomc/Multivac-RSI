@@ -13,11 +13,18 @@ rejection rather than a silent downgrade.
 
 镜像名建议：`multivac-rsi-agent-runner:<tag>`。
 
-> **多架构开源开箱目标（`--target oss-pi`）**：`--target full` 依赖离线预备的 `x86_64` vendor 二进制；在 Apple Silicon（`linux/arm64`）或无离线 vendor 包的 `linux/amd64` 宿主机上，可直接构建官方多架构开源目标：
+> **多架构在线构建目标（`linux/amd64` + `linux/arm64`）**：`--target full` 依赖离线预备的 `x86_64` vendor 二进制；在 Apple Silicon（`linux/arm64`）或无离线 vendor 包的 `linux/amd64` 宿主机上，可按需直接构建 5 个内置 harness 的单引擎目标或全量合集目标：
 > ```bash
-> docker build -f docker/agent-runner/Dockerfile --target oss-pi -t multivac-rsi-agent-runner:oss-pi .
+> # 按单个 harness 构建（五选一：pi / codex / opencode / claude-code / dsh）
+> docker build -f docker/agent-runner/Dockerfile --target pi          -t multivac-rsi-agent-runner:pi .
+> docker build -f docker/agent-runner/Dockerfile --target codex       -t multivac-rsi-agent-runner:codex .
+> docker build -f docker/agent-runner/Dockerfile --target opencode    -t multivac-rsi-agent-runner:opencode .
+> docker build -f docker/agent-runner/Dockerfile --target claude-code -t multivac-rsi-agent-runner:claude-code .
+> docker build -f docker/agent-runner/Dockerfile --target dsh         -t multivac-rsi-agent-runner:dsh .
+> # 或一次打包全部 5 个内置 harness
+> docker build -f docker/agent-runner/Dockerfile --target full-online -t multivac-rsi-agent-runner:full-online .
 > ```
-> 该目标基于 `base` 自动识别 `TARGETARCH`（`amd64`/`arm64`）安装对应架构的 Node.js 与开源 Pi harness，并直接遵循 Docker 预定义代理参数（`--build-arg http_proxy=... --build-arg https_proxy=...`）。
+> 以上目标均自动识别 `TARGETARCH`（`amd64`/`arm64`），直接遵循 Docker 预定义代理参数（`--build-arg http_proxy=... --build-arg https_proxy=...`）；`claude-code` 仍受运行时 `RSI_ACCEPTED_PROPRIETARY_HARNESSES` 约束。
 
 这是 Phase 1 的**运行时底座**：在隔离工作容器里启动可插拔的**开源** agent harness。
 平台不绑定 DeepSeek Harness 或 Codex；通过环境变量选择适配器。

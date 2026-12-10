@@ -1,9 +1,11 @@
-"""Tests for multi-arch oss-pi Dockerfile target, generic site_leak_check aliases, and storage floor hints."""
+"""Tests for multi-arch per-harness Dockerfile targets, generic site_leak_check aliases, and storage floor hints."""
 from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
 import pytest
+
+from multivac_rsi.harness_engine import BUILTIN_ENGINES
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -17,17 +19,34 @@ def _load_script(rel: str, name: str):
     return mod
 
 
-def test_agent_runner_dockerfile_provides_multiarch_oss_pi_target():
+def test_agent_runner_dockerfile_provides_multiarch_targets_for_all_builtin_harnesses():
     text = (REPO / "docker/agent-runner/Dockerfile").read_text(encoding="utf-8")
-    assert "FROM base AS oss-pi" in text
+    assert "FROM base AS node-base" in text
     assert "FROM base AS full" in text
-    oss_pi = text.split("FROM base AS oss-pi", 1)[1].split("FROM base AS full", 1)[0]
-    assert "TARGETARCH" in oss_pi
-    assert "linux-x64" in oss_pi
-    assert "linux-arm64" in oss_pi
-    assert "@earendil-works/pi-coding-agent@" in oss_pi
-    assert "/opt/harness/bin/pi --version" in oss_pi
-    assert "ENV RSI_HARNESS=pi" in oss_pi
+    assert "FROM node-base AS full-online" in text
+    before_full = text.split("FROM base AS full", 1)[0]
+
+    # Shared multi-arch Node stage handles both amd64 and arm64
+    assert "TARGETARCH" in before_full
+    assert "linux-x64" in before_full
+    assert "linux-arm64" in before_full
+
+    # Every built-in harness has its own dedicated multi-arch target
+    for engine_id in sorted(BUILTIN_ENGINES):
+        assert f" AS {engine_id}\n" in before_full, f"missing Dockerfile target for {engine_id!r}"
+        assert f"ENV RSI_HARNESS={engine_id}" in before_full
+
+    # Package + version self-checks for all 5 harnesses
+    assert "@earendil-works/pi-coding-agent@" in before_full
+    assert "@openai/codex@" in before_full
+    assert "opencode-ai@" in before_full
+    assert "@anthropic-ai/claude-code@" in before_full
+    assert "deepseek-harness-sdk" in before_full
+    assert "deepseek-harness-runtime-bin" in before_full
+    assert "/opt/harness/bin/pi --version" in before_full
+    assert "/opt/harness/bin/codex --version" in before_full
+    assert "/opt/harness/bin/opencode --version" in before_full
+    assert "/opt/harness/bin/claude --version" in before_full
 
 
 def test_site_leak_check_ignores_standard_container_gateway_aliases():
