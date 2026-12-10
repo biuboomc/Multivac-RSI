@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-10",
+  "framework": "ray_serve",
+  "entrypoint": "registered:multivac_rsi.driver_services:managed-ray-serve",
+  "image_digest": "sha256:de08ea9994fa46cb341a3b9f7d67308f00827090d55ded69ecee46c9a30ecfb5",
+  "ray_version": "2.59.0",
+  "model": "tiny-qwen2-ray-serve",
+  "gpu": 0,
+  "gate2": {
+    "ok": true,
+    "prepare_s": 87.4,
+    "lease_id": "lease-a1f57676a6cf",
+    "receipt_schema_version": "multivac_rsi.reviewed_context_bound.v1",
+    "reviewed_receipt_sha256": "d703ecdc8d9c207fbc76a00975728aadebbfbdc60d5352a291302b7aad1c43b1",
+    "health_status": "ok",
+    "device": "cpu",
+    "max_model_len": 256,
+    "single_sequence_prompt_limit_verified": true,
+    "completion_limit_verified": true,
+    "reasoning_text_replay_verified": true,
+    "reasoning_alias_text_replay_verified": true,
+    "negative_test": {"http_status": 400, "prompt_tokens": 281, "context": 256},
+    "short_usage": {"prompt_tokens": 11, "completion_tokens": 1, "total_tokens": 12}
+  },
+  "gate3": {
+    "ok": true,
+    "proxy_round_s": 3.1,
+    "proxy_unauthorized_status": 401,
+    "turns": 2,
+    "candidate_id": "cand-e3ca4f6961b9",
+    "candidate_sha256": "2b6acb90edaf859581655b4f300b834e97ab116a22df81e31645a726f71ff12e",
+    "budget_llm_tokens_used": 168
+  },
+  "defects_caught_and_fixed": [
+    "Ray 2.59.0 token auth write into /root/.ray/auth_token inside confined pods -> RAY_AUTH_MODE=disabled + HOME=ray_tmp + object_store_memory=256MB + actor_cpus headroom.",
+    "Ray Serve 2.59.0 @serve.ingress(FastAPI) cloudpickle Pydantic RecursionError on FastAPI 0.133.1 -> native @serve.deployment Starlette async __call__ handler.",
+    "ray_serve_bound_probe.py PYTHONPATH discovery via argv and /proc/<pid>/environ + ray/serve/api.py digest."
+  ]
+}

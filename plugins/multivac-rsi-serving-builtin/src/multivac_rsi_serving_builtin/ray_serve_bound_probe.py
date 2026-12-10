@@ -7,10 +7,36 @@ bound receipt.
 """
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 import urllib.error
 import urllib.request
+
+
+def _find_launcher_file(argv: list[str], pid: int) -> Path | None:
+    roots: list[str] = []
+    for item in argv:
+        if item.startswith('PYTHONPATH='):
+            roots.extend(item.split('=', 1)[1].split(os.pathsep))
+    try:
+        env_raw = Path('/proc', str(pid), 'environ').read_bytes().split(b'\0')
+        for entry in env_raw:
+            if entry.startswith(b'PYTHONPATH='):
+                roots.extend(entry.decode('utf-8', 'replace').split('=', 1)[1].split(os.pathsep))
+    except OSError:
+        pass
+    for root in roots:
+        if not root:
+            continue
+        candidate = Path(root) / 'multivac_rsi_serving_builtin' / 'ray_serve_launcher.py'
+        if candidate.is_file():
+            return candidate
+    try:
+        import multivac_rsi_serving_builtin.ray_serve_launcher as launcher_mod
+        return Path(launcher_mod.__file__)
+    except Exception:
+        return None
 
 
 def probe(base, model, context, output, pid_file, destination):
@@ -46,17 +72,22 @@ def probe(base, model, context, output, pid_file, destination):
         raise ValueError('process context differs')
 
     sources = []
-    try:
-        import multivac_rsi_serving_builtin.ray_serve_launcher as launcher_mod
-        launcher_path = Path(launcher_mod.__file__)
+    launcher_path = _find_launcher_file(argv, pid)
+    if launcher_path is not None and launcher_path.is_file():
         text = launcher_path.read_text(encoding='utf-8')
         sources.append({
             'file': launcher_path.name,
             'sha256': hashlib.sha256(launcher_path.read_bytes()).hexdigest(),
             'relevant_lines': [s.strip() for s in text.splitlines() if 'context_len' in s or 'max_new_tokens' in s],
         })
-    except Exception:
-        pass
+    ray_file = getattr(ray, '__file__', None)
+    if ray_file:
+        serve_api = Path(ray_file).parent / 'serve' / 'api.py'
+        if serve_api.is_file():
+            sources.append({
+                'file': 'ray/serve/api.py',
+                'sha256': hashlib.sha256(serve_api.read_bytes()).hexdigest(),
+            })
     if not sources:
         raise ValueError('no service implementation evidence')
 

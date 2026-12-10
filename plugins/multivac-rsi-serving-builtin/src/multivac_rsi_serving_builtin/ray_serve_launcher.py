@@ -1,9 +1,10 @@
 """In-pod Ray Serve deployment launcher for ManagedRayServeService.
 
 Boots a local single-node Ray cluster + Ray Serve HTTP proxy on ``--host:--port``,
-places a ``@serve.deployment`` actor (GPU actor when ``--num-gpus > 0``, CPU
-actor when ``--num-gpus == 0``), loads the staged HuggingFace checkpoint with
-``transformers``, and serves:
+places a native ``@serve.deployment`` actor (GPU actor when ``--num-gpus > 0``,
+CPU actor when ``--num-gpus == 0``), loads the staged HuggingFace checkpoint
+with ``transformers``, and serves via Starlette ``Request``/``JSONResponse``
+(avoiding FastAPI/Pydantic ``cloudpickle`` issues in ``@serve.ingress``):
 
 * ``GET /health`` -> Ray Serve readiness & version metadata
 * ``GET /v1/models`` -> OpenAI model card with ``max_model_len == context_length``
@@ -74,34 +75,35 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--dtype', default='auto')
     args = parser.parse_args(argv)
 
-    from fastapi import FastAPI, HTTPException, Request
     import ray
     from ray import serve
+    from starlette.responses import JSONResponse
 
-    ray_tmp = tempfile.mkdtemp(prefix=f'ray-srv-{args.port}-')
+    ray_tmp = tempfile.mkdtemp(prefix=f'r-{args.port}-', dir='/tmp')
+    os.environ.setdefault('RAY_AUTH_MODE', 'disabled')
     os.environ.setdefault('RAY_DEDUP_LOGS', '0')
     os.environ.setdefault('HF_HUB_OFFLINE', '1')
     os.environ.setdefault('TRANSFORMERS_OFFLINE', '1')
+    os.environ['HOME'] = ray_tmp
 
     ray.init(
         num_cpus=max(2, args.num_cpus),
         num_gpus=max(0, args.num_gpus),
+        object_store_memory=256 * 1024 * 1024,
         include_dashboard=False,
         _temp_dir=ray_tmp,
         ignore_reinit_error=True,
     )
     serve.start(http_options={'host': args.host, 'port': args.port})
 
-    app = FastAPI()
     actor_gpus = (args.num_gpus / args.num_replicas) if args.num_gpus > 0 else 0
-    actor_cpus = max(1, args.num_cpus // max(1, args.num_replicas))
+    actor_cpus = max(1, (args.num_cpus - 1) // max(1, args.num_replicas))
 
     @serve.deployment(
         num_replicas=args.num_replicas,
         max_ongoing_requests=args.max_ongoing_requests,
         ray_actor_options={'num_gpus': actor_gpus, 'num_cpus': actor_cpus},
     )
-    @serve.ingress(app)
     class ChatDeployment:
         def __init__(self, model_path: str, served_name: str, context_len: int, dtype_name: str, use_gpu: bool):
             import torch
@@ -137,7 +139,7 @@ def main(argv: list[str] | None = None) -> int:
             self.model.eval()
             self.created = int(time.time())
 
-        def _tokenize_payload(self, body: dict) -> list[int]:
+        def _tokenize_payload(self, body: dict) -> list[int] | None:
             if 'messages' in body:
                 rendered = _render_messages(
                     self.tokenizer, body['messages'], body.get('chat_template_kwargs')
@@ -145,109 +147,113 @@ def main(argv: list[str] | None = None) -> int:
                 return self.tokenizer.encode(rendered, add_special_tokens=False)
             if 'prompt' in body:
                 return self.tokenizer.encode(str(body['prompt']), add_special_tokens=True)
-            raise HTTPException(status_code=400, detail='tokenize requires messages or prompt')
+            return None
 
-        @app.get('/health')
-        def health(self):
-            return {
-                'status': 'ok',
-                'ray_version': self.ray_version,
-                'device': self.device,
-                'model': self.served_name,
-            }
-
-        @app.get('/v1/models')
-        def list_models(self):
-            return {
-                'object': 'list',
-                'data': [{
-                    'id': self.served_name,
-                    'object': 'model',
-                    'created': self.created,
-                    'owned_by': 'ray_serve',
-                    'max_model_len': self.context_len,
-                    'device': self.device,
-                    'ray_version': self.ray_version,
-                }],
-            }
-
-        @app.post('/tokenize')
-        async def tokenize(self, request: Request):
-            body = await request.json()
-            if body.get('model') and body['model'] != self.served_name:
-                raise HTTPException(status_code=404, detail='unknown model')
-            ids = self._tokenize_payload(body)
-            return {'tokens': ids, 'count': len(ids), 'max_model_len': self.context_len}
-
-        @app.post('/v1/chat/completions')
-        async def chat_completions(self, request: Request):
+        async def __call__(self, request):
             import torch
 
-            body = await request.json()
-            if body.get('model') != self.served_name:
-                raise HTTPException(status_code=404, detail='unknown model')
-            messages = body.get('messages')
-            if not isinstance(messages, list) or not messages:
-                raise HTTPException(status_code=400, detail='messages must be a non-empty list')
-            max_tokens = body.get('max_tokens')
-            if max_tokens is None:
-                max_tokens = 256
-            if type(max_tokens) is not int or max_tokens < 1:
-                raise HTTPException(status_code=400, detail='max_tokens must be a positive integer')
+            path = request.url.path.rstrip('/') or '/'
+            method = request.method.upper()
 
-            ids = self._tokenize_payload(body)
-            prompt_tokens = len(ids)
-            if prompt_tokens > self.context_len:
-                raise HTTPException(
-                    status_code=400,
-                    detail={
-                        'error': {
-                            'message': (
-                                f'This model maximum context length is {self.context_len} tokens. '
-                                f'However, your messages resulted in {prompt_tokens} tokens.'
-                            ),
-                            'type': 'invalid_request_error',
-                        }
+            if method == 'GET' and path == '/health':
+                return JSONResponse({
+                    'status': 'ok',
+                    'ray_version': self.ray_version,
+                    'device': self.device,
+                    'model': self.served_name,
+                })
+
+            if method == 'GET' and path == '/v1/models':
+                return JSONResponse({
+                    'object': 'list',
+                    'data': [{
+                        'id': self.served_name,
+                        'object': 'model',
+                        'created': self.created,
+                        'owned_by': 'ray_serve',
+                        'max_model_len': self.context_len,
+                        'device': self.device,
+                        'ray_version': self.ray_version,
+                    }],
+                })
+
+            if method == 'POST' and path == '/tokenize':
+                body = await request.json()
+                if body.get('model') and body['model'] != self.served_name:
+                    return JSONResponse({'error': {'message': 'unknown model'}}, status_code=404)
+                ids = self._tokenize_payload(body)
+                if ids is None:
+                    return JSONResponse({'error': {'message': 'tokenize requires messages or prompt'}}, status_code=400)
+                return JSONResponse({'tokens': ids, 'count': len(ids), 'max_model_len': self.context_len})
+
+            if method == 'POST' and path == '/v1/chat/completions':
+                body = await request.json()
+                if body.get('model') != self.served_name:
+                    return JSONResponse({'error': {'message': 'unknown model'}}, status_code=404)
+                messages = body.get('messages')
+                if not isinstance(messages, list) or not messages:
+                    return JSONResponse({'error': {'message': 'messages must be a non-empty list'}}, status_code=400)
+                max_tokens = body.get('max_tokens')
+                if max_tokens is None:
+                    max_tokens = 256
+                if type(max_tokens) is not int or max_tokens < 1:
+                    return JSONResponse({'error': {'message': 'max_tokens must be a positive integer'}}, status_code=400)
+
+                ids = self._tokenize_payload(body)
+                prompt_tokens = len(ids or [])
+                if prompt_tokens > self.context_len:
+                    return JSONResponse(
+                        {
+                            'error': {
+                                'message': (
+                                    f'This model maximum context length is {self.context_len} tokens. '
+                                    f'However, your messages resulted in {prompt_tokens} tokens.'
+                                ),
+                                'type': 'invalid_request_error',
+                            }
+                        },
+                        status_code=400,
+                    )
+
+                input_ids = torch.tensor([ids], dtype=torch.long, device=self.device)
+                attention_mask = torch.ones_like(input_ids)
+                temperature = float(body.get('temperature') or 0.0)
+                do_sample = temperature > 0.0
+                gen_kwargs = {
+                    'max_new_tokens': max_tokens,
+                    'do_sample': do_sample,
+                    'pad_token_id': self.tokenizer.pad_token_id,
+                }
+                if do_sample:
+                    gen_kwargs['temperature'] = temperature
+                    if body.get('top_p') is not None:
+                        gen_kwargs['top_p'] = float(body['top_p'])
+
+                with torch.inference_mode():
+                    out = self.model.generate(input_ids=input_ids, attention_mask=attention_mask, **gen_kwargs)
+                new_tokens = out[0][prompt_tokens:]
+                completion_tokens = int(new_tokens.shape[0])
+                text = self.tokenizer.decode(new_tokens, skip_special_tokens=True)
+                finish_reason = 'length' if completion_tokens >= max_tokens else 'stop'
+
+                return JSONResponse({
+                    'id': 'chatcmpl-' + uuid.uuid4().hex[:12],
+                    'object': 'chat.completion',
+                    'created': int(time.time()),
+                    'model': self.served_name,
+                    'choices': [{
+                        'index': 0,
+                        'message': {'role': 'assistant', 'content': text},
+                        'finish_reason': finish_reason,
+                    }],
+                    'usage': {
+                        'prompt_tokens': prompt_tokens,
+                        'completion_tokens': completion_tokens,
+                        'total_tokens': prompt_tokens + completion_tokens,
                     },
-                )
+                })
 
-            input_ids = torch.tensor([ids], dtype=torch.long, device=self.device)
-            attention_mask = torch.ones_like(input_ids)
-            temperature = float(body.get('temperature') or 0.0)
-            do_sample = temperature > 0.0
-            gen_kwargs = {
-                'max_new_tokens': max_tokens,
-                'do_sample': do_sample,
-                'pad_token_id': self.tokenizer.pad_token_id,
-            }
-            if do_sample:
-                gen_kwargs['temperature'] = temperature
-                if body.get('top_p') is not None:
-                    gen_kwargs['top_p'] = float(body['top_p'])
-
-            with torch.inference_mode():
-                out = self.model.generate(input_ids=input_ids, attention_mask=attention_mask, **gen_kwargs)
-            new_tokens = out[0][prompt_tokens:]
-            completion_tokens = int(new_tokens.shape[0])
-            text = self.tokenizer.decode(new_tokens, skip_special_tokens=True)
-            finish_reason = 'length' if completion_tokens >= max_tokens else 'stop'
-
-            return {
-                'id': 'chatcmpl-' + uuid.uuid4().hex[:12],
-                'object': 'chat.completion',
-                'created': int(time.time()),
-                'model': self.served_name,
-                'choices': [{
-                    'index': 0,
-                    'message': {'role': 'assistant', 'content': text},
-                    'finish_reason': finish_reason,
-                }],
-                'usage': {
-                    'prompt_tokens': prompt_tokens,
-                    'completion_tokens': completion_tokens,
-                    'total_tokens': prompt_tokens + completion_tokens,
-                },
-            }
+            return JSONResponse({'error': {'message': 'not found'}}, status_code=404)
 
     handle = ChatDeployment.bind(
         args.model_path,
