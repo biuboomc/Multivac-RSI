@@ -326,3 +326,10 @@ def test_dare_core_rl_signature_contract_matches_dllm_core_algos():
     assert "old_l_theta=old_log_probs" in _DARE_RUN
     assert "l_theta=new_log_probs" in _DARE_RUN
     assert "ref_l_theta=ref_log_probs" in _DARE_RUN
+
+
+def test_roll_core_rl_bypasses_network_probe_for_local_model_dir():
+    """Guard against ROLL download_model() external network socket probe in offline pods."""
+    from multivac_rsi_trainers_builtin.roll import _ROLL_RUN
+    assert 'if os.path.isdir(recipe["model_path"]) and hasattr(roll_mp, "download_model"):' in _ROLL_RUN
+    assert "roll_mp.download_model = lambda path, *a, **k: path" in _ROLL_RUN

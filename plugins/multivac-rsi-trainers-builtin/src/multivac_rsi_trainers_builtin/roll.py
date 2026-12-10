@@ -93,13 +93,18 @@ def _run_cli(recipe, output):
     sys.exit(code)
 
 def _run_core_rl(recipe, output):
-    import copy, importlib.metadata, inspect, json, math
+    import copy, importlib.metadata, inspect, json, math, os
     import torch
     import torch.nn.functional as F
     import roll
     from roll.configs import ModelArguments
+    import roll.models.model_providers as roll_mp
     from roll.models.model_providers import default_actor_model_provider
     from roll.utils.kl_controller import AdaptiveKLController
+    # ROLL's download_model() probes external network socket even for local directories; bypass
+    # it in no-egress training units when model_path is already a local directory.
+    if os.path.isdir(recipe["model_path"]) and hasattr(roll_mp, "download_model"):
+        roll_mp.download_model = lambda path, *a, **k: path
     from transformers import AutoTokenizer
 
     alg = recipe["algorithm"]
