@@ -316,3 +316,13 @@ def test_nemo_rl_cli_grpo_and_managed_hydra_refusal(tmp_path: Path):
         assert (out_root / 'adapter_model.safetensors').read_bytes() == b'nemo-rl-lora-weights'
     finally:
         host.close()
+
+
+def test_dare_core_rl_signature_contract_matches_dllm_core_algos():
+    """Guard against signature drift on DARE a464293a dllm_core_algos."""
+    from multivac_rsi_trainers_builtin.dare import _DARE_RUN
+    assert "attn_1d = torch.ones(gen_ids.shape[1], dtype=torch.long, device=device)" in _DARE_RUN
+    assert "fwd_fn(gen_ids, attn_1d, prompt_len, p=0.15, MASK_TOKEN_ID=mask_token_id)" in _DARE_RUN
+    assert "old_l_theta=old_log_probs" in _DARE_RUN
+    assert "l_theta=new_log_probs" in _DARE_RUN
+    assert "ref_l_theta=ref_log_probs" in _DARE_RUN
