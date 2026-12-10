@@ -5183,7 +5183,8 @@ class EvalBroker:
         if not isinstance(raw, Mapping):
             return {}
         allowed = set(allowlist)
-        return {str(k): raw[k] for k in raw if str(k) in allowed}
+        from multivac_rsi.config_snapshot import thaw_json
+        return {str(k): thaw_json(raw[k]) for k in raw if str(k) in allowed}
 
     @staticmethod
     def _projected_replicates(receipt: Any, feedback: Any) -> list[dict[str, Any]]:

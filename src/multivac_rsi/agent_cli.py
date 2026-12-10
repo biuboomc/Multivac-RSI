@@ -162,6 +162,10 @@ def cmd_eval_submit_attempt(args: argparse.Namespace) -> int:
         payload["attempt_id"] = args.attempt_id
     if getattr(args, "asynchronous", False):
         payload["async"] = True
+    if getattr(args, "parent", None):
+        payload["parent_attempt_ids"] = list(args.parent)
+    if getattr(args, "branch_path", None):
+        payload["branch_path"] = args.branch_path
     return _emit_response(
         _call("eval.submit_attempt", payload, timeout_s=float(args.timeout)),
         raw=args.raw,
