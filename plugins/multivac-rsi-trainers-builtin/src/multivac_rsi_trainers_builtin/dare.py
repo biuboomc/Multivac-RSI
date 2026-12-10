@@ -237,22 +237,12 @@ def _run_core_rl(recipe, output):
             if resp_mask.sum() == 0:
                 resp_mask = torch.ones_like(resp_mask)
 
-            # Exercise DARE's authentic _forward_process_d1 diffusion masking on response tokens.
+            # Exercise DARE's authentic _forward_process_d1(batch, attention_mask_1d, prompt_len, p=0.15, MASK_TOKEN_ID=...).
             fwd_fn = getattr(dllm_core_algos, "_forward_process_d1", None)
             if callable(fwd_fn):
-                try:
-                    sig = inspect.signature(fwd_fn)
-                    if "mask_id" in sig.parameters:
-                        masked_batch, masked_indices, _ = fwd_fn(resp_ids, prompt_index=torch.zeros_like(resp_ids, dtype=torch.bool), mask_id=mask_token_id)
-                    else:
-                        masked_batch, masked_indices, _ = fwd_fn(resp_ids, mask_token_id)
-                    total_masked_tokens += int(masked_indices.sum().item())
-                except Exception:
-                    try:
-                        masked_batch, masked_indices, _ = fwd_fn(gen_ids, prompt_len, mask_token_id)
-                        total_masked_tokens += int(masked_indices.sum().item())
-                    except Exception:
-                        pass
+                attn_1d = torch.ones(gen_ids.shape[1], dtype=torch.long, device=device)
+                _, masked_indices, _ = fwd_fn(gen_ids, attn_1d, prompt_len, p=0.15, MASK_TOKEN_ID=mask_token_id)
+                total_masked_tokens += int(masked_indices.sum().item())
 
             completions = tokenizer.batch_decode(resp_ids, skip_special_tokens=True)
             scalar_rewards = [
@@ -281,32 +271,26 @@ def _run_core_rl(recipe, output):
         step_kl_val = 0.0
         for _ in range(2):
             new_log_probs = _compute_token_logprobs(model, gen_ids, gen_mask, prompt_len)
-            if alg == "bgpo" and obj_fn is getattr(dllm_core_algos, "compute_policy_loss_bgpo", None):
-                pg_out = _call_with_accepted_kwargs(
-                    obj_fn,
-                    old_log_prob=old_log_probs,
-                    log_prob=new_log_probs,
-                    advantages=adv,
-                    response_mask=resp_mask,
-                    eos_mask=resp_mask,
-                    cliprange=clip_ratio,
-                    cliprange_low=clip_ratio,
-                    cliprange_high=clip_ratio,
-                    loss_agg_mode="token-mean",
-                )
-            else:
-                pg_out = _call_with_accepted_kwargs(
-                    dllm_core_algos.compute_policy_loss,
-                    old_log_prob=old_log_probs,
-                    log_prob=new_log_probs,
-                    advantages=adv,
-                    response_mask=resp_mask,
-                    eos_mask=resp_mask,
-                    cliprange=clip_ratio,
-                    cliprange_low=clip_ratio,
-                    cliprange_high=clip_ratio,
-                    loss_agg_mode="token-mean",
-                )
+            target_loss_fn = (
+                obj_fn
+                if (alg == "bgpo" and obj_fn is getattr(dllm_core_algos, "compute_policy_loss_bgpo", None))
+                else dllm_core_algos.compute_policy_loss
+            )
+            pg_out = _call_with_accepted_kwargs(
+                target_loss_fn,
+                old_l_theta=old_log_probs,
+                l_theta=new_log_probs,
+                ref_l_theta=ref_log_probs,
+                old_log_prob=old_log_probs,
+                log_prob=new_log_probs,
+                advantages=adv,
+                response_mask=resp_mask,
+                eos_mask=resp_mask,
+                cliprange=clip_ratio,
+                cliprange_low=clip_ratio,
+                cliprange_high=clip_ratio,
+                loss_agg_mode="token-mean",
+            )
             pg_loss = pg_out[0] if isinstance(pg_out, tuple) else pg_out
             kl_mean = ((new_log_probs - ref_log_probs) * resp_mask).sum() / torch.clamp(resp_mask.sum(), min=1.0)
             loss = pg_loss + kl_coef * kl_mean
