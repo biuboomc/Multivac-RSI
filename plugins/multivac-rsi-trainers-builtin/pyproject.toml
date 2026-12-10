@@ -5,16 +5,20 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "multivac-rsi-trainers-builtin"
 version = "0.1.0"
-description = "Built-in training framework adapters (LLaMA-Factory, ms-swift, TRL, verl, OpenRLHF) for multivac_rsi."
+description = "Built-in training framework adapters (LLaMA-Factory, ms-swift, TRL, verl, OpenRLHF, DARE, ROLL, slime, NeMo-RL) for multivac_rsi."
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "biuboomc" }]
 dependencies = ["multivac-rsi"]
 
 [project.entry-points."multivac_rsi.trainers"]
+dare = "multivac_rsi_trainers_builtin.dare:registration"
 llamafactory = "multivac_rsi_trainers_builtin.llamafactory:registration"
 ms_swift = "multivac_rsi_trainers_builtin.ms_swift:registration"
+nemo_rl = "multivac_rsi_trainers_builtin.nemo_rl:registration"
 openrlhf = "multivac_rsi_trainers_builtin.openrlhf:registration"
+roll = "multivac_rsi_trainers_builtin.roll:registration"
+slime = "multivac_rsi_trainers_builtin.slime:registration"
 trl = "multivac_rsi_trainers_builtin.trl:registration"
 verl = "multivac_rsi_trainers_builtin.verl:registration"
 
