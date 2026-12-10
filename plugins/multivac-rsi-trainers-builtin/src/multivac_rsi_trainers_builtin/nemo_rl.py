@@ -107,6 +107,7 @@ def _run_cli(recipe, output):
     sys.exit(code)
 
 def _run_core_rl(recipe, output):
+    _patch_triton_same_dir_cache()
     import copy, importlib, importlib.metadata, json, math
     import torch
     import torch.nn.functional as F

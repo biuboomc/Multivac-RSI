@@ -160,6 +160,7 @@ def _run_cli(recipe, output):
         temp_ctx.cleanup()
 
 def _run_core_rl(recipe, output):
+    _patch_triton_same_dir_cache()
     import copy, importlib.metadata, json, math
     import numpy as np
     import torch

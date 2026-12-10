@@ -185,6 +185,7 @@ def _compute_openrlhf_policy_loss(loss_fn, new_lp, old_lp, adv, mask):
     return out[0] if isinstance(out, tuple) else out
 
 def _run_core_rl(recipe, output):
+    _patch_triton_same_dir_cache()
     import copy, importlib.metadata, inspect, json, math
     import torch
     import torch.nn.functional as F
