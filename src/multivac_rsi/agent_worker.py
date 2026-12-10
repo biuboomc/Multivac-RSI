@@ -79,6 +79,8 @@ def _run_configured_worker(host, spec: AgentProcessSpec, worker, *, stage_dir: P
     socket_path = Path(tempfile.gettempdir()) / ("multivac-rsi-" + uuid.uuid4().hex + ".sock")
     if (env.get("RSI_PENDING_JOB_POLICY") or "").strip():
         host.bind_pending_job_policy(env["RSI_PENDING_JOB_POLICY"])
+    if (env.get("RSI_MAX_INFLIGHT_JOBS") or "").strip():
+        host.bind_max_inflight_jobs(env["RSI_MAX_INFLIGHT_JOBS"])
     host.start_agent_gate(socket_path, listen_tcp=worker["gate"]["listen"], token=token, unix_socket=False)
     endpoint = container_gate_endpoint(host._agent_gate.tcp_endpoint,
                                       advertise_host=worker["gate"]["advertise_host"])

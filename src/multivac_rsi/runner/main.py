@@ -377,6 +377,22 @@ def _pending_job_policy(raw: object = None) -> str:
     return value.strip().lower()
 
 
+def _max_inflight_jobs(raw: object = None) -> int | None:
+    """Optional concurrency cap on in-flight background jobs/evals before zero-token auto-park."""
+    value = raw if raw is not None else os.environ.get("RSI_MAX_INFLIGHT_JOBS", "").strip()
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if isinstance(value, bool):
+        raise ValueError("max_inflight_jobs / RSI_MAX_INFLIGHT_JOBS must be a positive integer")
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("max_inflight_jobs / RSI_MAX_INFLIGHT_JOBS must be a positive integer") from exc
+    if parsed < 1:
+        raise ValueError("max_inflight_jobs / RSI_MAX_INFLIGHT_JOBS must be a positive integer")
+    return parsed
+
+
 def _runner_handle_probe(*, gate=None):
     """Build a RunnerGate-backed handle status probe for zero-token waits."""
     from multivac_rsi.runner.gate_wait import RunnerGate, gate_configured
@@ -786,6 +802,8 @@ def _start_config(args, *, workdir: Path | None = None) -> dict:
                 start_cfg["resume_checkpoint"] = str(staged_doc["resume_checkpoint"])
             if staged_doc.get("pending_job_policy") is not None and "pending_job_policy" not in start_cfg:
                 start_cfg["pending_job_policy"] = staged_doc["pending_job_policy"]
+            if staged_doc.get("max_inflight_jobs") is not None and "max_inflight_jobs" not in start_cfg:
+                start_cfg["max_inflight_jobs"] = staged_doc["max_inflight_jobs"]
     cli_resume_ckpt = getattr(args, "resume_checkpoint", None) or os.environ.get("RSI_RESUME_CHECKPOINT")
     if cli_resume_ckpt and "resume_checkpoint" not in start_cfg and not start_cfg.get("fresh_session"):
         start_cfg["resume_checkpoint"] = str(cli_resume_ckpt)
@@ -869,6 +887,12 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
             start_cfg.get(
                 "pending_job_policy",
                 inventory.get("pending_job_policy") if isinstance(inventory, dict) else None,
+            )
+        )
+        max_inflight_jobs = _max_inflight_jobs(
+            start_cfg.get(
+                "max_inflight_jobs",
+                inventory.get("max_inflight_jobs") if isinstance(inventory, dict) else None,
             )
         )
         if pending_job_policy == "wait" and layer_role != "layer":
@@ -966,6 +990,7 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
                     handle_probe=_runner_handle_probe(),
                     handle_poll_s=_seconds("RSI_HANDLE_POLL_S", 15.0) or 15.0,
                     pending_job_policy=pending_job_policy,
+                    max_inflight_jobs=max_inflight_jobs,
                 )
                 if loop_part is not None:
                     report = {**report, "loop_positions": dict(loop_part)}

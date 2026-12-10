@@ -126,7 +126,7 @@ DEFAULT_ON_UPPER_EXHAUSTED = "graceful_finish"
 
 LAYER_SETTINGS = ("activation", "max_turns_per_activation", "activation_timeout_s",
                   "lower_object", "upper_write_gap", "see_upper", "configure_upper",
-                  "on_upper_exhausted")
+                  "on_upper_exhausted", "escalate_after_absorptions", "max_unproductive_wall_s")
 
 #: Whether this layer may see a projection of the layer above it (§二 of the
 #: layers design page). Declared per layer, default off, and off means nothing
@@ -337,6 +337,14 @@ def check_settings(settings: Mapping[str, Any], label: str) -> dict:
         raise ValueError(
             "on_upper_exhausted must be one of %s, got %r"
             % (", ".join(UPPER_EXHAUSTED_POLICIES), exhausted_policy))
+    esc_abs = settings.get("escalate_after_absorptions")
+    if esc_abs is not None and (type(esc_abs) is not int or esc_abs < 1):
+        raise ValueError("escalate_after_absorptions must be a positive integer or null")
+    unprod_wall = settings.get("max_unproductive_wall_s")
+    if unprod_wall is not None:
+        import math
+        if isinstance(unprod_wall, bool) or not isinstance(unprod_wall, (int, float)) or not math.isfinite(unprod_wall) or unprod_wall <= 0:
+            raise ValueError("max_unproductive_wall_s must be a positive number or null")
     return dict(settings)
 
 
@@ -1085,6 +1093,13 @@ class LayerCoordinator:
         self.activation_timeout_s = float(self.settings.get("activation_timeout_s",
                                                             DEFAULT_ACTIVATION_TIMEOUT_S))
         self.on_upper_exhausted = str(self.settings.get("on_upper_exhausted", DEFAULT_ON_UPPER_EXHAUSTED))
+        self.escalate_after_absorptions: int | None = self.settings.get("escalate_after_absorptions")
+        _raw_unprod = self.settings.get("max_unproductive_wall_s")
+        self.max_unproductive_wall_s: float | None = None if _raw_unprod is None else float(_raw_unprod)
+        self._idle_absorptions: list[dict[str, Any]] = []
+        self._idle_absorption_anchor_submits: int | None = None
+        self._last_progress_mono: float = time.monotonic()
+        self._last_progress_rounds: int = 0
         self.lower_harness = Path(lower_harness)
         self.workspace, self.profile, self.link = Path(workspace), profile, link
         self.propagate_up, self.lower_ssh = propagate_up, lower_ssh
@@ -1360,6 +1375,8 @@ class LayerCoordinator:
                     elif b_round > 0 and b_round <= self.handled_round:
                         self._claim_driver(b_round)
                         self.release_lower(b_round)
+                else:
+                    self._maybe_escalate_unproductive_wall()
             except LayerDriverSyncError as error:
                 self._fail_closed(error)
                 return
@@ -1371,6 +1388,9 @@ class LayerCoordinator:
         rounds = status.get("rounds")
         if isinstance(rounds, list):
             self.rounds = rounds
+            if len(rounds) > self._last_progress_rounds:
+                self._last_progress_rounds = len(rounds)
+                self._last_progress_mono = time.monotonic()
         since = status.get("since_best")
         self.lower_since_best = dict(since) if isinstance(since, Mapping) else None
         weights = status.get("best_candidate_weights")
@@ -1544,12 +1564,48 @@ class LayerCoordinator:
         mine = [a for a in self.activations[before:] if (a.get("idle") or {}).get("seq") == seq]
         decision = (mine[-1].get("decision") if mine else None) or {}
         kind, note = str(decision.get("kind") or "none"), str(decision.get("note") or "")
-        if kind == "continue" and note.strip():
-            return note
         version = decision.get("version")
-        if kind not in {"pass", "no_decision", "continue", "none"} and version is not None and (
+        absorbed = False
+        local_answer: str | None = None
+        if kind == "continue" and note.strip():
+            absorbed = True
+            local_answer = note
+        elif kind not in {"pass", "no_decision", "continue", "none"} and version is not None and (
                 not mine or str(version) != str(mine[-1].get("lower_version"))):
-            return note or None
+            absorbed = True
+            local_answer = note or None
+        if absorbed:
+            if self.escalate_after_absorptions is None:
+                return local_answer
+            accepted_submits = int((lower or {}).get("accepted_submits") or 0)
+            if (self._idle_absorption_anchor_submits is not None
+                    and accepted_submits > self._idle_absorption_anchor_submits):
+                self._idle_absorptions.clear()
+            self._idle_absorption_anchor_submits = accepted_submits
+            self._idle_absorptions.append({
+                "seq": seq,
+                "decision": kind,
+                "version": version,
+                "note": scrub(note)[:300],
+            })
+            if len(self._idle_absorptions) <= self.escalate_after_absorptions:
+                return local_answer
+            self.host.trajectory_journal().append(
+                "layer_idle_absorption_escalated",
+                index=self.index,
+                seq=seq,
+                absorptions=len(self._idle_absorptions),
+                limit=self.escalate_after_absorptions,
+                decision=kind,
+            )
+            above = self._escalate_idle(seq, kind, note, prior_absorptions=list(self._idle_absorptions))
+            if above is _MOOT:
+                self.host.trajectory_journal().append("idle_answer_moot", index=self.index, seq=seq)
+                return None
+            if above is not None:
+                self._idle_absorptions.clear()
+                return above
+            return local_answer
         self.host.trajectory_journal().append("layer_idle_unanswered", index=self.index, seq=seq,
                                               decision=kind)
         above = self._escalate_idle(seq, kind, note)
@@ -1572,7 +1628,8 @@ class LayerCoordinator:
         return (int(boundary.get("seq") or 0) == seq and boundary.get("state") == "released"
                 and boundary.get("released_by") == "progress")
 
-    def _escalate_idle(self, seq: int, kind: str, note: str) -> str | None:
+    def _escalate_idle(self, seq: int, kind: str, note: str, *,
+                       prior_absorptions: list[dict[str, Any]] | None = None) -> str | None:
         """Hand an unanswered idle report to the layer above; its message, or None when it did not act.
 
         Opened on this layer's own link, as this run's idle boundary, so the
@@ -1585,6 +1642,8 @@ class LayerCoordinator:
         idle = self._idle or {}
         facts = {"escalated": True, "from_level": self.level - 1, "unanswered_by": f"L{self.level}",
                  "decision": kind, "note": scrub(note)[:600], "lower": dict(idle.get("facts") or {})}
+        if prior_absorptions:
+            facts["prior_absorptions"] = prior_absorptions
         boundary = self.link.open_idle_boundary(facts, idle.get("agent_stated_reason"))
         if boundary is None:
             return None
@@ -1637,6 +1696,70 @@ class LayerCoordinator:
                     "attempt now, with a different approach, and submit it.")
         return None
 
+    def _maybe_escalate_unproductive_wall(self) -> None:
+        """Optional wall-clock watchdog: wake the layer above after max_unproductive_wall_s with no new round."""
+        if (self.max_unproductive_wall_s is None or self.link is None
+                or self._finish_requested() or self._degraded):
+            return
+        elapsed = time.monotonic() - self._last_progress_mono
+        if elapsed < self.max_unproductive_wall_s:
+            return
+        facts = {
+            "escalated": True,
+            "watchdog": True,
+            "from_level": self.level,
+            "unproductive_wall_s": round(elapsed, 1),
+            "max_unproductive_wall_s": self.max_unproductive_wall_s,
+            "handled_round": self.handled_round,
+            "lower_rounds": len(self.rounds),
+        }
+        boundary = self.link.open_idle_boundary(facts, None)
+        if boundary is None:
+            return
+        upper_seq = int(boundary["seq"])
+        self.host.trajectory_journal().append(
+            "layer_unproductive_wall_escalated",
+            index=self.index,
+            upper_seq=upper_seq,
+            unproductive_wall_s=round(elapsed, 1),
+            limit_s=self.max_unproductive_wall_s,
+        )
+        deadline = time.monotonic() + (getattr(self, "escalation_wait_s", None)
+                                       or self.activation_timeout_s + ESCALATION_MARGIN_S)
+        released = None
+        while True:
+            if self._finish_requested() or self._degraded:
+                self.link.withdraw_idle(upper_seq)
+                break
+            left = max(0.05, min(getattr(self, "escalation_poll_s", 15.0), 0.5, deadline - time.monotonic()))
+            released = self.link.wait_release(int(boundary.get("round") or 0), left, seq=upper_seq)
+            if released is not None:
+                break
+            if self._stop.is_set() or not self._lower_running():
+                self.link.withdraw_idle(upper_seq)
+                break
+            try:
+                l_status = self.service.control(self.lower_id).call("status").get("layer") or {}
+                l_bnd = l_status.get("boundary") or {}
+                if (l_bnd.get("state") == "held" and l_bnd.get("kind") != "idle"
+                        and int(l_bnd.get("round") or 0) > self.handled_round):
+                    self.link.withdraw_idle(upper_seq)
+                    break
+            except ChildRunError:
+                pass
+            if time.monotonic() > deadline:
+                if not self.link.withdraw_idle(upper_seq):
+                    released = self.link.wait_release(int(boundary.get("round") or 0), 0, seq=upper_seq)
+                break
+        self._last_progress_mono = time.monotonic()
+        if isinstance(released, Mapping) and released.get("released_by") != "withdrawn":
+            if released.get("harness"):
+                self.own_updates.append({"source": f"L{self.level + 1} (the layer above you)", **released["harness"]})
+            if released.get("notice"):
+                self.own_updates.append({"source": f"L{self.level + 1} notice", "note": str(released["notice"])})
+            if released.get("loop"):
+                self._stage_from_above(int(released.get("round") or self.handled_round), released["loop"])
+
     def _release_idle(self, round_: int, seq: int, message: str | None) -> None:
         """Release the run below at an idle boundary, with the message it is to get."""
         self.send_upper_view(round_)
@@ -1656,6 +1779,10 @@ class LayerCoordinator:
         given up while waiting for the layer above is neither released nor
         recorded, as before.
         """
+        self._idle_absorptions.clear()
+        self._idle_absorption_anchor_submits = None
+        self._last_progress_mono = time.monotonic()
+        self._last_progress_rounds = max(self._last_progress_rounds, round_)
         self._claim_driver(round_)
         relay = self.relay
         if relay is not None and relay.drives and round_ >= relay.return_round:

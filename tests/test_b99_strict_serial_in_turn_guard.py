@@ -158,3 +158,42 @@ def test_async_mode_unchanged_and_cli_default_train_infer_timeouts():
     parser = agent_cli.build_parser()
     assert parser.parse_args(["train", "wait", "job-1"]).timeout == 120.0
     assert parser.parse_args(["infer", "wait", "job-1"]).timeout == 120.0
+
+
+def test_max_inflight_jobs_allows_up_to_k_and_blocks_k_plus_one():
+    """With max_inflight_jobs=2 under async policy, submits 1 and 2 succeed (2 annotated), 3rd is refused."""
+    from multivac_rsi.agent_gate import AgentGateHandler
+
+    class FakeTrain:
+        def __init__(self):
+            self.active = 0
+            self.n = 0
+
+        def activity(self):
+            return {"active": self.active, "finished": 0}
+
+        def call(self, op, payload):
+            assert op == "submit"
+            self.n += 1
+            self.active += 1
+            return {"job_id": f"j{self.n}", "state": "queued"}
+
+    train = FakeTrain()
+    handler = AgentGateHandler(None)
+    handler.set_training_action(train)
+    handler.set_pending_job_policy("async")
+    handler.set_max_inflight_jobs(2)
+
+    r1 = handler.handle({"op": "train.submit"})
+    assert r1["ok"] is True
+    assert "max_inflight_jobs" not in r1["result"]
+
+    r2 = handler.handle({"op": "train.submit"})
+    assert r2["ok"] is True
+    assert r2["result"]["max_inflight_jobs"] == 2
+    assert r2["result"]["inflight_jobs"] == 2
+    assert "Bounded concurrency cap reached" in r2["result"]["next_step"]
+
+    r3 = handler.handle({"op": "train.submit"})
+    assert r3["ok"] is False
+    assert "max_inflight_jobs=2" in r3["error"]["message"]

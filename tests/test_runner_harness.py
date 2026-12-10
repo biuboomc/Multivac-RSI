@@ -48,6 +48,7 @@ def test_engine_without_binary_reports_not_installed(tmp_path: Path, monkeypatch
 
 def test_codex_argv_shape(tmp_path: Path, monkeypatch):
     from multivac_rsi.runner.engines import CodexHarness
+    from multivac_rsi.runner.harness import HarnessTurnResult
     monkeypatch.delenv("RSI_CODEX_BASE_URL", raising=False)
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     monkeypatch.delenv("RSI_CODEX_MODEL", raising=False)
@@ -1596,3 +1597,51 @@ def test_harness_adapter_bridge_forwards_reset_session_for_refusal(tmp_path: Pat
 
     dsh_bridge = HarnessAdapterBridge(DshHarness())
     assert dsh_bridge.reset_session_for_refusal("agent") is None
+
+
+def test_cli_glue_session_latch_refusal_is_harness_agnostic(tmp_path: Path, monkeypatch):
+    """CliHarnessGlue classifies session-latch refusal text across Codex/Claude/generic CLI engines, never 502/ok."""
+    from multivac_rsi.runner.engines import CodexHarness
+    from multivac_rsi.runner.harness import HarnessTurnResult
+
+    codex = CodexHarness()
+    monkeypatch.setattr(codex, "resolve_binary", lambda: "/usr/bin/codex")
+    codex.start(workdir=tmp_path / "codex_latch", config={})
+    monkeypatch.setattr(
+        codex,
+        "_run_engine",
+        lambda binary, prompt, *, session_id, surface_files: HarnessTurnResult(
+            messages=(),
+            status="error",
+            error="I can't help with this. Start a new session to continue.",
+            error_kind=None,
+        ),
+    )
+    res_latch = codex.run_turn("hi", session_id="agent")
+    assert res_latch.status == "error" and res_latch.error_kind == "provider_refusal"
+
+    monkeypatch.setattr(
+        codex,
+        "_run_engine",
+        lambda binary, prompt, *, session_id, surface_files: HarnessTurnResult(
+            messages=(),
+            status="error",
+            error="API Error: 502 Bad Gateway",
+            error_kind=None,
+        ),
+    )
+    res_502 = codex.run_turn("hi", session_id="agent")
+    assert res_502.status == "error" and res_502.error_kind is None
+
+    monkeypatch.setattr(
+        codex,
+        "_run_engine",
+        lambda binary, prompt, *, session_id, surface_files: HarnessTurnResult(
+            messages=(),
+            status="ok",
+            error=None,
+            error_kind=None,
+        ),
+    )
+    res_ok = codex.run_turn("hi", session_id="agent")
+    assert res_ok.status == "ok" and res_ok.error_kind is None

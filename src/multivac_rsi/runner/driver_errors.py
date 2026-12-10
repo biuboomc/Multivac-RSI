@@ -57,3 +57,45 @@ def proxy_error_kind_from_text(text, scope_id):
     if not isinstance(scope_id,str) or not scope_id or not isinstance(text,str):return None
     found={code for code,scope in re.findall(r'\b('+'|'.join(_KINDS)+r') scope=([0-9a-f]{32})\b',text) if scope==scope_id}
     return _KINDS[found.pop()] if len(found)==1 else None
+
+
+def is_session_latch_refusal_text(*parts: object) -> bool:
+    """Detect permanent provider session-latch refusals across any harness.
+
+    Matches only explicit session-latch refusal signatures (e.g. refusal text that
+    tells the caller to start a new session, or explicit latch markers) so ordinary
+    upstream service errors (502/503/timeout/rate-limit) keep native session context.
+    """
+    chunks: list[str] = []
+    for part in parts:
+        if isinstance(part, Mapping):
+            if str(part.get("subtype") or "").strip().lower() == "refusal":
+                return True
+            if str(part.get("error") or "").strip().lower() == "refusal":
+                return True
+            for key in ("result", "error", "message"):
+                val = part.get(key)
+                if isinstance(val, str) and val.strip():
+                    chunks.append(val)
+            errs = part.get("errors")
+            if isinstance(errs, list):
+                for item in errs:
+                    if isinstance(item, str) and item.strip():
+                        chunks.append(item)
+        elif isinstance(part, str) and part.strip():
+            chunks.append(part)
+    if not chunks:
+        return False
+    text = " ".join(chunks).replace("\u2019", "'").replace("\u2018", "'").lower()
+    text = " ".join(text.split())
+    if "start a new session" in text and any(
+        marker in text
+        for marker in ("can't help", "cannot help", "unable to help", "refus", "blocked", "policy")
+    ):
+        return True
+    if "session" in text and any(
+        marker in text
+        for marker in ("atis-latch", "permanently refused", "session is latched", "session latched")
+    ):
+        return True
+    return False

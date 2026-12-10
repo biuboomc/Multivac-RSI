@@ -3627,8 +3627,11 @@ class ClaudeCodeHarness(CliHarnessGlue):
             kind = proxy_error_kind_from_text(f"{reply or ''} {turn.error or ''}",
                                               self._engine_env().get("RSI_DRIVER_PROXY_SCOPE_ID"))
             # The CLI exits 1 on a refusal; its transcript or result JSON keeps the stop reason.
+            from multivac_rsi.runner.driver_errors import is_session_latch_refusal_text
             if self._refused(session, seen) or (
                 isinstance(parsed_result, dict) and parsed_result.get("stop_reason") == "refusal"
+            ) or (
+                kind is None and is_session_latch_refusal_text(parsed_result, reply, turn.error)
             ):
                 kind = "provider_refusal"
             if kind is not None:

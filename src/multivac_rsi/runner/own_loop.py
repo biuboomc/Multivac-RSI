@@ -566,10 +566,38 @@ def _record_wait(workdir: Path, session_id: str, turn: int, planned_s: float, wa
         pass
 
 
-def _rotate_session_on_refusal(harness: Any, session_id: str | None) -> int | None:
-    """Rotate to a fresh engine session when the harness supports refusal rotation."""
+def _classify_session_latch_refusal(result: Any) -> Any:
+    """Classify failed turns carrying permanent session-latch refusal text for any harness."""
+    if getattr(result, "status", None) == "ok" or getattr(result, "error_kind", None) is not None:
+        return result
+    from dataclasses import is_dataclass, replace
+    from multivac_rsi.runner.driver_errors import is_session_latch_refusal_text
+
+    msg_texts = tuple(getattr(m, "content", "") for m in (getattr(result, "messages", None) or ()))
+    if not is_session_latch_refusal_text(getattr(result, "error", None), *msg_texts):
+        return result
+    if is_dataclass(result):
+        return replace(result, error_kind="provider_refusal")
+    try:
+        result.error_kind = "provider_refusal"
+    except Exception:
+        pass
+    return result
+
+
+def _rotate_session_on_refusal(harness: Any, session_id: str | None) -> tuple[bool, int | None]:
+    """Rotate to a fresh engine session for any harness supporting refusal rotation or fresh sessions."""
     rotator = getattr(harness, "reset_session_for_refusal", None)
-    return rotator(session_id) if callable(rotator) else None
+    if callable(rotator):
+        epoch = rotator(session_id)
+        if epoch is not None:
+            return True, epoch
+    inner = getattr(harness, "harness", harness)
+    prep = getattr(harness, "prepare_fresh_session", None)
+    if callable(prep) and callable(getattr(inner, "prepare_fresh_session", None)):
+        prep(session_id)
+        return True, None
+    return False, None
 
 
 def _retry_on_provider_refusal(
@@ -583,7 +611,12 @@ def _retry_on_provider_refusal(
     fresh_parts: Sequence[str],
 ) -> str:
     """Rotate the session when supported, record the retry, and return the next prompt."""
-    new_epoch = _rotate_session_on_refusal(harness, session_id)
+    rotated, new_epoch = _rotate_session_on_refusal(harness, session_id)
+    extra: dict[str, Any] = {}
+    if rotated:
+        extra["session_rotated"] = True
+        if new_epoch is not None:
+            extra["session_epoch"] = new_epoch
     _record_retry(
         workdir,
         "provider_refusal_retry",
@@ -591,9 +624,9 @@ def _retry_on_provider_refusal(
         turn,
         retry_count,
         error,
-        **({"session_rotated": True, "session_epoch": new_epoch} if new_epoch is not None else {}),
+        **extra,
     )
-    if new_epoch is not None:
+    if rotated:
         return "\n\n".join([*(part for part in fresh_parts if part), PROVIDER_REFUSAL_FRESH_SESSION_NOTICE])
     return PROVIDER_REFUSAL_NOTICE.format(error=error or "unknown")
 
@@ -691,6 +724,7 @@ def run_owned_session(
     handle_probe: Callable[[str, str], Mapping[str, Any]] | None = None,
     handle_poll_s: float = 15.0,
     pending_job_policy: str = "async",
+    max_inflight_jobs: int | None = None,
     _finish_stopper=None,
 ) -> dict[str, Any]:
     """Follow Agent-authored continuation under the configured stop policy.
@@ -749,6 +783,8 @@ def run_owned_session(
         raise ValueError("handle_poll_s must be a positive finite number of seconds")
     if pending_job_policy not in PENDING_JOB_POLICIES:
         raise ValueError("pending_job_policy must be 'async' or 'wait'")
+    if max_inflight_jobs is not None and (type(max_inflight_jobs) is not int or max_inflight_jobs < 1):
+        raise ValueError("max_inflight_jobs must be a positive integer or None")
 
     def progress() -> dict[str, Any]:
         if progress_reader is not None:
@@ -902,6 +938,7 @@ def run_owned_session(
                 "turn_error": getattr(result, "error", None) or "turn interrupted at operator finish grace deadline",
             }
 
+        result = _classify_session_latch_refusal(result)
         if getattr(result, "error_kind", None) == "provider_refusal":
             if consecutive_refusals < provider_refusal_retries and refusals_retried < max_total_refusals:
                 consecutive_refusals += 1
@@ -1286,9 +1323,11 @@ def run_owned_session(
                 if parked_wait:
                     empty_wait = None
                     baseline = progress_fingerprint(state)
-        elif pending_job_policy == "wait":
+        elif pending_job_policy == "wait" or max_inflight_jobs is not None:
             pending_now, active_jobs_now, finished_jobs_now, completed_now = _extract_pending_snapshot(state)
-            if pending_now or active_jobs_now > 0:
+            inflight_now = len(pending_now) + active_jobs_now
+            inflight_cap = int(max_inflight_jobs) if max_inflight_jobs is not None else 1
+            if inflight_now >= inflight_cap and (pending_now or active_jobs_now > 0):
                 waited_s = 0.0
                 tracked_handles = tuple(
                     [f"eval:{aid}" for aid in sorted(pending_now)]
@@ -1588,6 +1627,7 @@ def run_layer_session(
             turns += 1
             if after_turn is not None:
                 after_turn(turns)
+            result = _classify_session_latch_refusal(result)
             this_turn_answered = getattr(result, "status", None) == "ok"
             answered = answered or this_turn_answered
             if this_turn_answered:

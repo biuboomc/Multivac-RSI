@@ -164,6 +164,7 @@ class AgentGateHandler:
         self._storage_guard = None
         self._as_host = False
         self._pending_job_policy: str = "async"
+        self._max_inflight_jobs: int | None = None
         self._serial_poll_lock = threading.Lock()
         self._serial_poll_counts: dict[tuple[str, str], int] = {}
 
@@ -195,6 +196,71 @@ class AgentGateHandler:
         if normalized not in {"async", "wait"}:
             raise ValueError("pending_job_policy must be 'async' or 'wait'")
         self._pending_job_policy = normalized
+
+    def set_max_inflight_jobs(self, limit: int | None) -> None:
+        if limit is None or (isinstance(limit, str) and not limit.strip()):
+            self._max_inflight_jobs = None
+            return
+        if isinstance(limit, bool):
+            raise ValueError("max_inflight_jobs must be a positive integer or null")
+        try:
+            val = int(limit)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("max_inflight_jobs must be a positive integer or null") from exc
+        if val < 1:
+            raise ValueError("max_inflight_jobs must be a positive integer or null")
+        self._max_inflight_jobs = val
+
+    def _active_inflight_count(self) -> int:
+        active = int(self._agent_jobs().get("active") or 0)
+        broker = self._eval_broker
+        if broker is not None:
+            try:
+                marks = broker.idle_marks() if callable(getattr(broker, "idle_marks", None)) else None
+                if isinstance(marks, Mapping):
+                    evals = marks.get("evaluations") or ()
+                    for item in evals:
+                        if isinstance(item, Mapping):
+                            st = str(item.get("status") or "").strip().lower()
+                            if st in {"pending", "queued", "running", "starting"}:
+                                active += 1
+            except Exception:
+                pass
+        return active
+
+    def _check_inflight_cap_before_submit(self, req: Mapping[str, Any]) -> None:
+        if (self._max_inflight_jobs is None or self._as_host
+                or req.get("requester") == RUNNER_REQUESTER):
+            return
+        active = self._active_inflight_count()
+        if active >= self._max_inflight_jobs:
+            raise LeaseRejected(
+                f"bounded concurrency limit (max_inflight_jobs={self._max_inflight_jobs}) reached: "
+                f"{active} job(s)/evaluation(s) are currently in flight; end your turn so the runner "
+                "parks at zero token cost until a slot frees up",
+                "policy",
+            )
+
+    def _annotate_inflight_cap_after_submit(self, kind: str, ident: str, result: Any,
+                                            req: Mapping[str, Any]) -> Any:
+        if (self._max_inflight_jobs is None or self._as_host
+                or req.get("requester") == RUNNER_REQUESTER
+                or not isinstance(result, Mapping)
+                or not self._is_non_terminal_handle(kind, result)):
+            return result
+        active = max(1, self._active_inflight_count())
+        if active < self._max_inflight_jobs:
+            return result
+        handle = f"{kind}:{ident}" if ident else kind
+        return {
+            **result,
+            "max_inflight_jobs": self._max_inflight_jobs,
+            "inflight_jobs": active,
+            "next_step": (
+                f"Bounded concurrency cap reached ({active}/{self._max_inflight_jobs} in flight, latest={handle}). "
+                "End your turn now so the runner parks at zero token cost and wakes you as soon as any job completes."
+            ),
+        }
 
     _READONLY_PROBE_OPS = frozenset({"eval.attempt_status", "train.status", "infer.status", "lease.state"})
 
@@ -396,6 +462,8 @@ class AgentGateHandler:
                 if selected is None:raise TaskActionError('research operation is not configured')
                 if self._storage_guard is not None and action_op=='submit':self._storage_guard.check(op)
                 serial_wait = self._is_agent_serial_wait(req)
+                if action_op == 'submit':
+                    self._check_inflight_cap_before_submit(req)
                 if serial_wait and action_op == 'submit':
                     activity_fn = getattr(selected, 'activity', None)
                     if callable(activity_fn):
@@ -431,6 +499,9 @@ class AgentGateHandler:
                         res = self._serial_annotate_submit(kind, jid, res)
                     elif action_op in {'status', 'wait'}:
                         res = self._serial_observe_or_refuse(kind, jid, res)
+                elif action_op == 'submit' and isinstance(res, Mapping):
+                    jid = str(res.get('job_id') or clean_payload.get('job_id') or '')
+                    res = self._annotate_inflight_cap_after_submit(kind, jid, res, req)
                 return _ok(res)
             if op.startswith("layer."):
                 from multivac_rsi.child_runs import ChildRunError
@@ -602,10 +673,14 @@ class AgentGateHandler:
                 raise LeaseRejected(
                     "attempt_id " + str(identifier) + " belongs to a training evaluation handoff; "
                     "observe it with eval.attempt_status, or submit a candidate under a new attempt_id", "policy")
+            self._check_inflight_cap_before_submit(req)
             submitted = broker.submit_attempt(req, requester=Requester.HOST if self._as_host else Requester.AGENT)
             if self._is_agent_serial_wait(req) and isinstance(submitted, Mapping):
                 aid = str(submitted.get("attempt_id") or "")
                 submitted = self._serial_annotate_submit("eval", aid, submitted)
+            elif isinstance(submitted, Mapping):
+                aid = str(submitted.get("attempt_id") or "")
+                submitted = self._annotate_inflight_cap_after_submit("eval", aid, submitted, req)
             return _ok(submitted)
         if op == "eval.submit_reference":
             return _ok(broker.submit_reference(req, requester=Requester.HOST if self._as_host else Requester.AGENT))
@@ -1037,6 +1112,9 @@ class AgentGateServer:
 
     def set_pending_job_policy(self, policy: str) -> None:
         self._handler.set_pending_job_policy(policy)
+
+    def set_max_inflight_jobs(self, limit: int | None) -> None:
+        self._handler.set_max_inflight_jobs(limit)
 
     def set_trajectory(self, journal: Any | None) -> None:
         """Attach the Host Monitor journal. Gate audit JSONL stays argv-free."""

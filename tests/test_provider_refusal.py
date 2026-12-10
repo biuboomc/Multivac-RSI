@@ -371,3 +371,50 @@ def test_layer_session_rotates_on_activation_2_and_calls_turn_end_when_exhausted
     assert [c for c in exhaust_calls if c.get('op') == 'layer.turn_end'] == [
         {'op': 'layer.turn_end', 'answered': False, 'error_kind': 'provider_refusal', 'error': 'still refused'}
     ]
+
+
+def test_session_latch_refusal_text_rotates_any_harness_with_prepare_fresh_session(tmp_path):
+    """Any harness exposing prepare_fresh_session rotates on session-latch text; ordinary errors keep session."""
+    calls = []
+    fresh_calls = []
+
+    class GenericHarness:
+        def prepare_fresh_session(self, session_id=None):
+            fresh_calls.append(session_id)
+
+        def run_turn(self, prompt, session_id=None):
+            calls.append(prompt)
+            if len(calls) == 1:
+                return HarnessTurnResult(
+                    (),
+                    status="error",
+                    error="I can\u2019t help with this. Start a new session to continue.",
+                    error_kind=None,
+                )
+            if len(calls) == 2:
+                return HarnessTurnResult(
+                    (),
+                    status="error",
+                    error="API Error: 502 Bad Gateway",
+                    error_kind="driver_upstream_failed",
+                )
+            return HarnessTurnResult((), status="ok")
+
+    report = run_owned_session(
+        GenericHarness(),
+        prompt="initial task",
+        workdir=tmp_path,
+        session_id="agent",
+        max_turns=6,
+        stop=IterationStop.from_mapping({"mode": "attempts", "min_attempts": 1, "max_attempts": 5}),
+        progress_reader=lambda: {"completed_attempts": 1},
+        provider_refusal_retries=1,
+        driver_retries=1,
+        driver_backoff_s=0.0,
+    )
+    assert report["stop"] == "continuation_missing"
+    assert fresh_calls == ["agent"]
+    assert len(calls) == 3
+    assert "initial task" in calls[1]
+    assert "rotated to a" in calls[1].lower()
+    assert "previous model request" in calls[2].lower() or "upstream" in calls[2].lower() or "continue" in calls[2].lower()

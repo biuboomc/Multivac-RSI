@@ -611,3 +611,72 @@ def test_start_config_reads_pending_job_policy_from_staged_start_json(tmp_path: 
     args = SimpleNamespace(harness="codex", start_config=None, resume_checkpoint=None)
     cfg = runner_main._start_config(args, workdir=tmp_path)
     assert cfg["pending_job_policy"] == "wait"
+
+
+def test_runner_main_max_inflight_jobs_validation(monkeypatch):
+    monkeypatch.delenv("RSI_MAX_INFLIGHT_JOBS", raising=False)
+    assert runner_main._max_inflight_jobs() is None
+    monkeypatch.setenv("RSI_MAX_INFLIGHT_JOBS", "2")
+    assert runner_main._max_inflight_jobs() == 2
+    assert runner_main._max_inflight_jobs(3) == 3
+    assert runner_main._max_inflight_jobs("") is None
+    for bad in (0, -1, True, "abc"):
+        with pytest.raises(ValueError, match="max_inflight_jobs"):
+            runner_main._max_inflight_jobs(bad)
+
+
+def test_max_inflight_jobs_parks_only_at_cap_and_wakes_on_any_completion(tmp_path: Path):
+    """With max_inflight_jobs=2, 1 in-flight job stays async; 2 in-flight auto-parks at 0 tokens until 1 finishes."""
+    from multivac_rsi.iteration_stop import IterationStop
+    from multivac_rsi.runner.harness import HarnessTurnResult
+    from multivac_rsi.runner.own_loop import run_owned_session
+
+    sleeps = []
+    state_holder = {"active": 1, "finished": 0, "completed": 0}
+    prompts_seen = []
+
+    class BoundedHarness:
+        def run_turn(self, prompt, session_id=None):
+            prompts_seen.append(prompt)
+            next_file = tmp_path / ".rsi" / "agent_next.json"
+            next_file.parent.mkdir(parents=True, exist_ok=True)
+            if len(prompts_seen) == 1:
+                # 1 active job (< cap 2): should NOT park before turn 2
+                next_file.write_text(json.dumps({"prompt": "submit second job"}), encoding="utf-8")
+            elif len(prompts_seen) == 2:
+                # Now 2 active jobs (== cap 2): should park until 1 finishes
+                state_holder["active"] = 2
+                next_file.write_text(json.dumps({"prompt": "continue after slot frees"}), encoding="utf-8")
+            else:
+                state_holder["completed"] = 1
+            return HarnessTurnResult((), status="ok")
+
+    def fake_sleep(dt):
+        sleeps.append(dt)
+        if state_holder["active"] >= 2:
+            state_holder["active"] = 1
+            state_holder["finished"] = 1
+
+    def fake_progress():
+        return {
+            "completed_attempts": state_holder["completed"],
+            "evaluations": [],
+            "agent_jobs": {"active": state_holder["active"], "finished": state_holder["finished"]},
+        }
+
+    report = run_owned_session(
+        BoundedHarness(),
+        prompt="start",
+        workdir=tmp_path,
+        session_id="agent",
+        max_turns=6,
+        stop=IterationStop.from_mapping({"mode": "attempts", "min_attempts": 1, "max_attempts": 5}),
+        progress_reader=fake_progress,
+        pending_job_policy="async",
+        max_inflight_jobs=2,
+        handle_poll_s=0.01,
+        sleep=fake_sleep,
+    )
+    assert len(prompts_seen) == 3
+    assert len(sleeps) == 1, f"expected exactly 1 park (when hitting cap=2), got sleeps={sleeps}"
+    assert report["stop"] == "continuation_missing"

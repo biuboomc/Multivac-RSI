@@ -295,6 +295,7 @@ class Host:
     _storage_guard: object | None = field(default=None, repr=False)
     _layer_action: object | None = field(default=None, repr=False)
     _pending_job_policy: str = field(default="async", repr=False)
+    _max_inflight_jobs: int | None = field(default=None, repr=False)
     #: This run's observation writer, so that losing the directory stops it too.
     _runtime_observer: object | None = field(default=None, repr=False)
     _loop_action: object | None = field(default=None, repr=False)
@@ -685,6 +686,7 @@ class Host:
         if self._layer_action is not None:
             gate.set_layer_action(self._layer_action)
         gate.set_pending_job_policy(self._pending_job_policy)
+        gate.set_max_inflight_jobs(self._max_inflight_jobs)
         if self._loop_action is not None:
             gate.set_loop_action(self._loop_action)
         if self._observation_action is not None:
@@ -737,6 +739,19 @@ class Host:
         self._pending_job_policy = normalized
         if self._agent_gate is not None:
             self._agent_gate.set_pending_job_policy(normalized)
+
+    def bind_max_inflight_jobs(self, limit: int | None) -> None:
+        if limit is None or (isinstance(limit, str) and not limit.strip()):
+            self._max_inflight_jobs = None
+        else:
+            if isinstance(limit, bool):
+                raise ValueError("max_inflight_jobs must be a positive integer or null")
+            val = int(limit)
+            if val < 1:
+                raise ValueError("max_inflight_jobs must be a positive integer or null")
+            self._max_inflight_jobs = val
+        if self._agent_gate is not None:
+            self._agent_gate.set_max_inflight_jobs(self._max_inflight_jobs)
 
     def bind_training_action(self,action):
         """Trusted startup binds training; no Agent reconfiguration operation."""

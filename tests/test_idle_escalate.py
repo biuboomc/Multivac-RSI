@@ -621,3 +621,109 @@ def test_the_probe_mark_on_a_submit_is_ignored(tmp_path, monkeypatch):
     assert _gate(action, broker).handle({"op": "eval.submit_attempt", "attempt_id": "att-new",
                                          PROBE_FIELD: True})["ok"]
     assert link.boundary["released_by"] == "progress"
+
+
+def test_escalate_after_absorptions_is_optional_and_penetrates_when_configured(tmp_path, monkeypatch):
+    """Default None preserves local absorption; setting K escalates on the (K+1)-th unproductive absorption."""
+    from multivac_rsi.loop_operations.layer import LayerCoordinator, check_settings
+    from test_layers import _declare, _Host as _UpperHost, _Service
+
+    # Validation checks
+    check_settings({"escalate_after_absorptions": 2, "max_unproductive_wall_s": 600}, "L1")
+    check_settings({"escalate_after_absorptions": None, "max_unproductive_wall_s": None}, "L1")
+    for bad in (0, -1, True, "2"):
+        with pytest.raises(ValueError, match="escalate_after_absorptions"):
+            check_settings({"escalate_after_absorptions": bad}, "L1")
+    for bad in (0, -5, True, "60"):
+        with pytest.raises(ValueError, match="max_unproductive_wall_s"):
+            check_settings({"max_unproductive_wall_s": bad}, "L1")
+
+    broker = _StatusBroker(completed=1, stop=NO_TARGET)
+    broker.submitted = 1
+    base = _Host(tmp_path / "L0", broker)
+    base.layer_link = LayerLink(base, AgentProfile(base, "dsh", _harness(tmp_path / "bh")), index=0)
+
+    def make_coord(name, extra_settings):
+        host = _UpperHost(tmp_path / name)
+        host.layer_link = LayerLink(host, AgentProfile(host, "dsh", _harness(tmp_path / f"{name}_h")), index=1)
+        settings = {"activation": {"plugin": "never"}, "max_turns_per_activation": 40,
+                    "activation_timeout_s": 30, **extra_settings}
+        coord = LayerCoordinator(
+            host, structure=_declare(1, settings), index=1,
+            service=_Service(base, lambda: False), lower_harness=tmp_path / "bh",
+            workspace=host.workspace, profile=AgentProfile(host, "dsh", None),
+            link=host.layer_link, poll_s=0.02, final_review=False,
+        )
+        return host, coord
+
+    # 1. Default None: repeated local continue answers are absorbed locally, never waking L2.
+    host_default, coord_default = make_coord("L1_default", {})
+    l2_default = _L2(host_default.layer_link, "from L2")
+    try:
+        for seq in (1, 2, 3):
+            coord_default._idle = {"seq": seq, "facts": {"accepted_submits": 1, "on_exhausted": "escalate"}}
+            coord_default.activations.append({"idle": {"seq": seq}, "decision": {"kind": "continue", "note": f"local-{seq}"}})
+            assert coord_default._idle_answer(seq, len(coord_default.activations) - 1) == f"local-{seq}"
+        assert l2_default.seen == {}
+    finally:
+        l2_default.stop.set()
+
+    # 2. escalate_after_absorptions=1: 1st absorption stays local, 2nd penetrates to L2 with prior_absorptions.
+    host_esc, coord_esc = make_coord("L1_esc", {"escalate_after_absorptions": 1})
+    l2_esc = _L2(host_esc.layer_link, "L2 breakthrough guidance")
+    try:
+        coord_esc._idle = {"seq": 1, "facts": {"accepted_submits": 1, "on_exhausted": "escalate"}}
+        coord_esc.activations.append({"idle": {"seq": 1}, "decision": {"kind": "continue", "note": "try A"}})
+        assert coord_esc._idle_answer(1, len(coord_esc.activations) - 1) == "try A"
+        assert l2_esc.seen == {}
+
+        coord_esc._idle = {"seq": 2, "facts": {"accepted_submits": 1, "on_exhausted": "escalate"}}
+        coord_esc.activations.append({"idle": {"seq": 2}, "decision": {"kind": "continue", "note": "try B"}})
+        ans = coord_esc._idle_answer(2, len(coord_esc.activations) - 1)
+        assert ans == "L2 breakthrough guidance"
+        assert l2_esc.seen.get("escalated") is True
+        assert len(l2_esc.seen.get("prior_absorptions") or ()) == 2
+
+        # After progress (accepted_submits increased), absorption streak resets.
+        l2_esc.seen.clear()
+        coord_esc._idle = {"seq": 3, "facts": {"accepted_submits": 2, "on_exhausted": "escalate"}}
+        coord_esc.activations.append({"idle": {"seq": 3}, "decision": {"kind": "continue", "note": "try C"}})
+        assert coord_esc._idle_answer(3, len(coord_esc.activations) - 1) == "try C"
+        assert l2_esc.seen == {}
+    finally:
+        l2_esc.stop.set()
+
+
+def test_max_unproductive_wall_s_wakes_upper_layer(tmp_path):
+    """When max_unproductive_wall_s elapses without new rounds, coordinator wakes the layer above."""
+    from multivac_rsi.loop_operations.layer import LayerCoordinator
+    from test_layers import _declare, _Host as _UpperHost, _Service
+
+    broker = _StatusBroker(completed=1, stop=NO_TARGET)
+    base = _Host(tmp_path / "L0", broker)
+    base.layer_link = LayerLink(base, AgentProfile(base, "dsh", _harness(tmp_path / "bh")), index=0)
+    host = _UpperHost(tmp_path / "L1_wall")
+    host.layer_link = LayerLink(host, AgentProfile(host, "dsh", _harness(tmp_path / "L1_wall_h")), index=1)
+    coord = LayerCoordinator(
+        host,
+        structure=_declare(1, {"activation": {"plugin": "never"}, "max_turns_per_activation": 40,
+                               "activation_timeout_s": 30, "max_unproductive_wall_s": 0.05}),
+        index=1,
+        service=_Service(base, lambda: True),
+        lower_harness=tmp_path / "bh",
+        workspace=host.workspace,
+        profile=AgentProfile(host, "dsh", None),
+        link=host.layer_link,
+        poll_s=0.02,
+        final_review=False,
+    )
+    coord.lower_id = "lx-L0"
+    l2 = _L2(host.layer_link, "L2 wall watchdog advice")
+    try:
+        coord._last_progress_mono = _real_time.monotonic() - 1.0
+        coord._maybe_escalate_unproductive_wall()
+        assert l2.seen.get("watchdog") is True
+        assert l2.seen.get("max_unproductive_wall_s") == 0.05
+        assert any("L2 wall watchdog advice" in str(u.get("note", "")) for u in coord.own_updates)
+    finally:
+        l2.stop.set()

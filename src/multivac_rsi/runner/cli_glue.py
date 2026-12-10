@@ -387,7 +387,8 @@ class CliHarnessGlue:
                                      error=f"{self.engine_id} engine is not installed: searched for "
                                            f"{searched} on PATH and under {places}"
                                            + (f"; ${unset} is not set" if unset else ""))
-        return self._run_engine(binary, prompt, session_id=session_id, surface_files=files)
+        turn = self._run_engine(binary, prompt, session_id=session_id, surface_files=files)
+        return self.classified_session_latch_refusal(turn)
 
     def turn_timeout_s(self) -> int | None:
         """Wall kill for one harness exec. ``RSI_TURN_TIMEOUT_S<=0`` means no kill.
@@ -642,6 +643,18 @@ class CliHarnessGlue:
             " ".join(str(part or "") for part in spoke),
             self._engine_env().get("RSI_DRIVER_PROXY_SCOPE_ID"))
         return turn if kind is None else replace(turn, error_kind=kind)
+
+    def classified_session_latch_refusal(self, turn: HarnessTurnResult, *extra: object) -> HarnessTurnResult:
+        """Classify permanent session-latch refusal text on failed turns for any CLI harness."""
+        if turn.status == "ok" or turn.error_kind is not None:
+            return turn
+        from dataclasses import replace
+        from multivac_rsi.runner.driver_errors import is_session_latch_refusal_text
+
+        msg_texts = tuple(getattr(m, "content", "") for m in (turn.messages or ()))
+        if is_session_latch_refusal_text(turn.error, *msg_texts, *extra):
+            return replace(turn, error_kind="provider_refusal")
+        return turn
 
     def _run_engine(
         self,
