@@ -362,7 +362,7 @@ class FrameworkTaskGroup:
         if self.spec.fingerprint_fn is None:
             return self._base_runtime(fingerprint=fingerprint)
         rt = self._base_runtime()
-        target = {"suite": ",".join(self.tasks), "evaluator_runtime": rt}
+        target = {"suite": ",".join(self.tasks), "candidate_kind": self.candidate_kind, "evaluator_runtime": rt}
         if self.split is not None:
             target["split"] = self.split
         expected = self.spec.fingerprint_fn(target)

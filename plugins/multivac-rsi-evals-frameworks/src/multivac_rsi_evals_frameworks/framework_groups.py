@@ -162,6 +162,11 @@ class VlmevalkitTaskGroup(FrameworkTaskGroup):
         include_python=True,
     )
 
+    def _prepare_native(self, *, candidate_kind: str, execution: str, native: dict[str, object],
+                        lease: dict[str, object]) -> None:
+        if execution == "compute" and not native.get("api_key_env"):
+            native.setdefault("allow_unauthenticated_judge", True)
+
 
 class SwebenchTaskGroup(FrameworkTaskGroup):
     """SWE-bench task group (isolated compute evaluation of patch candidates)."""
