@@ -293,24 +293,38 @@ class WildClawBenchWeightsScorer:
         run_dir = Path(run_dir)
         repeats = max(1, int(repeats_per_task or 1))
         cand_rep_scores: list[float] = []
+        base_rep_scores: list[float] = []
+        cand_all_passes: list[list[TaskResult]] = []
+        base_all_passes: list[list[TaskResult]] = []
+
+        def _ev_dir(is_base: bool, rep_idx: int) -> Path:
+            if is_base:
+                return (run_dir / PAIRED_BASE_DIR) if rep_idx == 0 else (run_dir / f"{PAIRED_BASE_DIR}_rep_{rep_idx}")
+            return run_dir if rep_idx == 0 else (run_dir / f"rep_{rep_idx}")
 
         def _run_pass(base_url, model, _facts, is_base):
-            if is_base or repeats == 1:
+            if repeats == 1:
                 return self._pass(
                     tasks,
                     base_url=base_url,
                     model=model,
-                    evidence_dir=(run_dir / PAIRED_BASE_DIR) if is_base else run_dir,
+                    evidence_dir=_ev_dir(is_base, 0),
                 )
             first_results = None
             for rep_idx in range(repeats):
-                ev_dir = run_dir if rep_idx == 0 else (run_dir / f"rep_{rep_idx}")
+                ev_dir = _ev_dir(is_base, rep_idx)
                 rep_res = self._pass(tasks, base_url=base_url, model=model, evidence_dir=ev_dir)
                 if rep_idx == 0:
                     first_results = rep_res
                 rep_metrics = aggregate_task_results(rep_res)
-                if "overall_score" in rep_metrics:
-                    cand_rep_scores.append(float(rep_metrics["overall_score"]))
+                if is_base:
+                    base_all_passes.append(rep_res)
+                    if "overall_score" in rep_metrics:
+                        base_rep_scores.append(float(rep_metrics["overall_score"]))
+                else:
+                    cand_all_passes.append(rep_res)
+                    if "overall_score" in rep_metrics:
+                        cand_rep_scores.append(float(rep_metrics["overall_score"]))
             return first_results if first_results is not None else []
 
         results, paired, facts = run_paired_served_passes(
@@ -322,9 +336,15 @@ class WildClawBenchWeightsScorer:
             journal_fields={"split": split, "round_dir": run_dir.name},
             run_pass=_run_pass,
         )
-        extra_facts = {"split": split, "fixed_harness_sha256": self.harness_sha256}
+        extra_facts: dict[str, object] = {"split": split, "fixed_harness_sha256": self.harness_sha256}
+        if repeats > 1:
+            extra_facts["repeats_per_task"] = repeats
         if len(cand_rep_scores) > 1:
             extra_facts["replicate_scores"] = cand_rep_scores
+            extra_facts["_cand_all_passes"] = cand_all_passes
+        if len(base_rep_scores) > 1:
+            extra_facts["base_replicate_scores"] = base_rep_scores
+            extra_facts["_base_all_passes"] = base_all_passes
         return results, paired, {**facts, **extra_facts}
 
 
@@ -381,8 +401,25 @@ class WildClawBenchWeightsAdapter:
         if repeats > 1:
             scorer_kwargs["repeats_per_task"] = repeats
         results, paired, facts = self.scorer(candidate_path, **scorer_kwargs)
-        metrics = aggregate_task_results(results)
+        cand_all_passes = facts.get("_cand_all_passes")
+        base_all_passes = facts.get("_base_all_passes")
+
+        def _mean_pass_metrics(passes: Sequence[list[TaskResult]]) -> dict[str, float]:
+            per_pass = [aggregate_task_results(p) for p in passes]
+            keys = list(per_pass[0].keys()) if per_pass else []
+            out: dict[str, float] = {}
+            for k in keys:
+                vals = [float(m[k]) for m in per_pass if isinstance(m.get(k), (int, float)) and not isinstance(m.get(k), bool)]
+                if vals:
+                    out[k] = sum(vals) / len(vals)
+            return out
+
+        if isinstance(cand_all_passes, list) and len(cand_all_passes) > 1:
+            metrics = _mean_pass_metrics(cand_all_passes)
+        else:
+            metrics = aggregate_task_results(results)
         paired_tasks = None
+        rep_paired_gains: list[float] = []
         pairing = "reference"
         if reference:
             metrics["overall_score_gain"] = 0.0
@@ -394,17 +431,40 @@ class WildClawBenchWeightsAdapter:
                     "this WildClaw weights round measured no base of its own, so it has no paired "
                     "gain: pair_base is off. A difference against a round measured earlier carries "
                     "that round's drift and is not what " + PAIRED_GAIN + " names.")
-            base_dir = Path(run_dir) / PAIRED_BASE_DIR
-            gain, paired_tasks = paired_scored_gain(results, base_dir)
-            if paired_tasks == 0:
-                scored = sum(1 for item in results if item.scored)
-                raise ValueError(
-                    "WildClaw paired comparison has nothing to compare: no task was scored by both "
-                    "this round's candidate pass (" + str(scored) + " of " + str(len(results))
-                    + " scored) and its base pass. A paired gain of 0.0 would read as 'no change'; "
-                    "the comparison was not made.")
+            if (isinstance(cand_all_passes, list) and len(cand_all_passes) > 1
+                    and isinstance(base_all_passes, list) and len(base_all_passes) == len(cand_all_passes)):
+                total_paired = 0
+                for rep_idx, rep_cand in enumerate(cand_all_passes):
+                    bdir = (Path(run_dir) / PAIRED_BASE_DIR) if rep_idx == 0 else (Path(run_dir) / f"{PAIRED_BASE_DIR}_rep_{rep_idx}")
+                    g, pt = paired_scored_gain(rep_cand, bdir)
+                    if pt > 0:
+                        rep_paired_gains.append(float(g))
+                        total_paired += pt
+                if not rep_paired_gains:
+                    scored = sum(1 for p in cand_all_passes for item in p if item.scored)
+                    raise ValueError(
+                        "WildClaw paired comparison has nothing to compare: no task was scored by both "
+                        "this round's candidate passes (" + str(scored) + " scored) and its base passes.")
+                gain = sum(rep_paired_gains) / len(rep_paired_gains)
+                paired_tasks = total_paired
+            else:
+                base_dir = Path(run_dir) / PAIRED_BASE_DIR
+                gain, paired_tasks = paired_scored_gain(results, base_dir)
+                if paired_tasks == 0:
+                    scored = sum(1 for item in results if item.scored)
+                    raise ValueError(
+                        "WildClaw paired comparison has nothing to compare: no task was scored by both "
+                        "this round's candidate pass (" + str(scored) + " of " + str(len(results))
+                        + " scored) and its base pass. A paired gain of 0.0 would read as 'no change'; "
+                        "the comparison was not made.")
             metrics[PAIRED_GAIN] = gain
             pairing = "same_round_base"
+        paired_base_metrics = None
+        if paired is not None:
+            if isinstance(base_all_passes, list) and len(base_all_passes) > 1:
+                paired_base_metrics = _mean_pass_metrics(base_all_passes)
+            else:
+                paired_base_metrics = aggregate_task_results(paired)
         receipt = EvaluationReceipt(
             self.name,
             self.fingerprint,
@@ -421,14 +481,17 @@ class WildClawBenchWeightsAdapter:
                 "pairing": pairing,
                 **({} if paired_tasks is None else {"paired_scored_tasks": paired_tasks}),
                 **({} if paired is None else
-                   {"paired_base": aggregate_task_results(paired),
+                   {"paired_base": paired_base_metrics,
                     "paired_base_scored_tasks": sum(result.scored for result in paired)}),
                 "served": {key: facts[key] for key in ("form", "adapter_rank", "served_model", "gpu")
                            if key in facts},
                 "fixed_harness_sha256": facts.get("fixed_harness_sha256"),
                 **({} if self.container_unit_facts is None else {"container_unit": dict(self.container_unit_facts)}),
                 "outcomes": task_outcomes(results),
+                **({"repeats_per_task": int(facts["repeats_per_task"])} if facts.get("repeats_per_task") else {}),
                 **({"replicate_scores": list(facts["replicate_scores"])} if facts.get("replicate_scores") else {}),
+                **({"base_replicate_scores": list(facts["base_replicate_scores"])} if facts.get("base_replicate_scores") else {}),
+                **({"replicate_paired_gains": list(rep_paired_gains)} if rep_paired_gains else {}),
             },
         )
         Path(run_dir).mkdir(parents=True, exist_ok=True)
@@ -513,6 +576,7 @@ class WildClawBenchWeightsEvaluation(ServedAgenticWeightsBase):
                  judge_driver_transport: Mapping[str, object] | None = None,
                  judge_driver: Mapping[str, object] | None = None, concurrency: object = None,
                  base_revision: str | None = None, pair_base: bool = True,
+                 repeats_per_task: int = 1,
                  package_root: str | Path | None = None):
         for name, value in (("source", source), ("split", split), ("harness_source", harness_source)):
             if not isinstance(value, str) or not value:
@@ -538,8 +602,11 @@ class WildClawBenchWeightsEvaluation(ServedAgenticWeightsBase):
             raise ValueError("WildClaw base_revision must be a non-empty string")
         self.source_name, self.split, self.target_runtime = source, split, target_runtime
         self.harness_source, self.base_model_option = harness_source, str(base_model)
+        if type(repeats_per_task) is not int or repeats_per_task < 1:
+            raise ValueError("WildClaw repeats_per_task must be a positive integer")
         self.base_revision = base_revision
         self.pair_base = pair_base
+        self.repeats_per_task = repeats_per_task
         self._task_profiles = TaskSets.validate_names(task_profiles, gate=split)
         self._package_root = Path(package_root) if package_root is not None else None
         self.task_sets = (
@@ -623,6 +690,7 @@ class WildClawBenchWeightsEvaluation(ServedAgenticWeightsBase):
             "serve": self.serve.protocol(), "base_revision": self.base_revision,
             "concurrency": self.concurrency,
             "pair_base": self.pair_base,
+            **({"repeats_per_task": self.repeats_per_task} if self.repeats_per_task > 1 else {}),
             "driver": {key: self.driver[key] for key in DRIVER_PROTOCOL_KEYS
                        if key in self.driver},
             "driver_transport": {key: self.driver_transport[key] for key in
@@ -648,6 +716,7 @@ class WildClawBenchWeightsEvaluation(ServedAgenticWeightsBase):
                                   "serve_image": self.serve.image},
             "baseline": {"required": True, "reference_id": REFERENCE_ID,
                          "comparison": "matched_base_model", "metric": "overall_score"},
+            **({"repeats_per_task": self.repeats_per_task} if self.repeats_per_task > 1 else {}),
         }
 
     def freeze(self, context):

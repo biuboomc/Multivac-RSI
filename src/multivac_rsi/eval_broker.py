@@ -1968,9 +1968,14 @@ class EvalBroker:
             if payload_digest(kind=str(self.evaluation_target["candidate_kind"]), answers={}, path=path) != digest:
                 raise EvalBrokerError("bound reference content changed", "runtime")
             aid = "ref-" + uuid.uuid4().hex
+            effective_repeats = self._effective_repeats()
             target = thaw_json(self.evaluation_target)
-            target["execution_context"] = {"attempt_id": aid, "candidate_sha256": digest,
-                                           "purpose": "reference", "reference_id": rid, "requester": requester.value}
+            ref_ctx = {"attempt_id": aid, "candidate_sha256": digest,
+                       "purpose": "reference", "reference_id": rid, "requester": requester.value}
+            if effective_repeats > 1:
+                ref_ctx["repeats_per_task"] = effective_repeats
+                target["repeats_per_task"] = effective_repeats
+            target["execution_context"] = ref_ctx
             handle = self.evaluation_backend.evaluate(path, target,
                                                       run_dir=self._evaluation_run_dir(aid))
             self._validate_handle(aid, handle)
