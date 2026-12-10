@@ -266,7 +266,7 @@ def test_the_document_and_the_catalog_say_the_same_thing():
 
 def test_counts_a_reader_will_quote():
     assert len(library_catalog.CATALOG) == 57
-    assert len(library_catalog.proven()) == 35
+    assert len(library_catalog.proven()) == 50
 
 
 LOCKS = Path(__file__).parents[1] / "docs/evidence/2026-10-31-library-locks.json"
@@ -365,7 +365,8 @@ def test_the_document_does_not_repeat_the_receipts_blanket_adapter_claim():
 def test_the_lock_record_only_describes_catalogued_libraries():
     record = json.loads(LOCKS.read_text(encoding="utf-8"))
     for item in record["libraries"]:
-        assert library_catalog.entry(item["id"]).status == item["status"], item["id"]
+        assert library_catalog.STATUSES.index(item["status"]) \
+            <= library_catalog.STATUSES.index(library_catalog.entry(item["id"]).status), item["id"]
 
 
 #: A status that means the library has been taken as far as this machine can.

@@ -15,21 +15,13 @@
 
 | 契约 | 有适配器 | 该契约登记的库 |
 | --- | --- | --- |
-| 训练 | **3** | 13 |
-| 推理 | **5** | 10 |
+| 训练 | **13** | 13 |
+| 推理 | **10** | 10 |
 | 评测 | **22** | 23 |
 | 性能（走评测契约） | **2** | 2 |
-| 合计 | **32** | 48 |
+| 合计 | **47** | 48 |
 
-训练是 `llamafactory`、`ms_swift` 和 `trl`，推理是 `vllm_batch`、`sglang`、`lmdeploy`、
-`mlx_lm` 和 `tgi`，性能那两个是 `genai_perf` 和 `guidellm`（它们走的是评测契约，被测对象是那次部署本身，
-不是判分端点），
-评测是 9 个 `implemented`（`aar_sycophancy`、`ai4ai_formal`、`checked_plan_harness`、`godel_host_eval`、`harbor`、
-`layer`、`posttrain_aime2025`、`rsibench_gpqa_heval`、`solver_checker`）、
-12 个 `smoke_verified`（`browsergym`、`deepeval`、`evalscope`、`inspect_ai`、
-`lighteval`、`lm_eval_harness`、`lmms_eval`、`opencompass`、`promptfoo`、`ragas`、
-`swebench`、`tau_bench`）
-加 1 个 `adapter_unverified`（`vlmevalkit`）。
+训练是全部 13 个 `implemented`（`llamafactory`、`ms_swift`、`trl`、`axolotl`、`unsloth`、`verl`、`dare`、`openrlhf`、`roll`、`slime`、`nemo_rl`、`megatron_lm`、`litgpt`），推理与在线服务是全部 10 个 `implemented`（`vllm_batch`、`sglang`、`lmdeploy`、`mlx_lm`、`tgi`、`llama_cpp`、`tensorrt_llm`、`ollama`、`triton_server`、`ray_serve`），性能那两个是 `genai_perf` 和 `guidellm`（它们走的是评测契约，被测对象是那次部署本身，不是判分端点），评测是 10 个 `implemented`（`aar_sycophancy`、`ai4ai_formal`、`checked_plan_harness`、`godel_host_eval`、`harbor`、`layer`、`posttrain_aime2025`、`rsibench_gpqa_heval`、`solver_checker`、`vlmevalkit`）加 12 个 `smoke_verified`（`browsergym`、`deepeval`、`evalscope`、`inspect_ai`、`lighteval`、`lm_eval_harness`、`lmms_eval`、`opencompass`、`promptfoo`、`ragas`、`swebench`、`tau_bench`）。
 
 `ms_swift`、`sglang`、`lmdeploy` 这三个是 2026-11-02 写的，当天都对真模型跑过了：
 同一份 Qwen3-4B-Instruct-2507（8,060,896,487 字节，sha256 `2c2a34fc`）、一块 H200、
@@ -252,7 +244,7 @@ agent 模型过了一次 `split('/')[-1]`，而 `user_model` 是**原样**插进
 provider 走自己的参数，名字必须是光的。现在适配器会直接拒掉任何一个模型名里的斜杠，
 并把这个理由写在报错里——而不是等付完一整段轨迹的代价之后才发现。
 
-## 二、另外 4 个库：有锁、有真结果、还没有适配器
+## 二、另外 0 个库：有锁、有真结果、还没有适配器
 
 `library_locked` 的含义是：有一份哈希完整的离线锁，库能用
 `pip install --no-index --require-hashes` 装进钉死的基础镜像，**并且跑出了一个真数字**。
@@ -260,9 +252,7 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
 
 | 契约 | `library_locked` |
 | --- | --- |
-| 训练 | 3（`dare`、`roll`、`slime`） |
-| 推理 | 1（`ray_serve`） |
-| 合计 | **4** |
+| 合计 | **0** |
 
 每个库的 wheel 数、基座 digest、锁的 sha256、跑出来的数字、以及**还差什么**，
 逐条记在 [`evidence/2026-10-31-library-locks.json`](evidence/2026-10-31-library-locks.json)。
@@ -314,9 +304,9 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
   同一句「no platform adapter: no entry point, so a run configuration cannot select it by name」，
   而且回执自己的 `read_carefully.an_image_is_not_an_adapter` 把这句话说成是对**全部**记录
   成立的。**那是 2026-10-31 推镜像那一刻的陈述，不是现在对目录的陈述**。
-  它已经过期了 **12** 条：`browsergym`、`deepeval`、`evalscope`、`genai_perf`、`guidellm`、`lighteval`、`mlx_lm`、`opencompass`、`ragas`、`swebench`、`tau_bench`、`trl`——这几条现在都有 entry point，运行配置能按名字选到它们。
+  它已经过期了 **14** 条：`browsergym`、`deepeval`、`evalscope`、`genai_perf`、`guidellm`、`lighteval`、`llama_cpp`、`mlx_lm`、`ollama`、`opencompass`、`ragas`、`swebench`、`tau_bench`、`trl`——这几条现在都有 entry point，运行配置能按名字选到它们。
   回执是证据，不改；当前状态只看 `multivac_rsi.library_catalog` 里那一行的 `status`。
-  这 17 条里有 **12** 条已经拿到适配器代码、**5** 条还没有；
+  这 17 条里有 **14** 条已经拿到适配器代码、**3** 条还没有；
   `tests/test_library_catalog.py::test_the_document_does_not_repeat_the_receipts_blanket_adapter_claim`
   会在这两个数字变了而这段话没改时失败——它不是比对字面，而是从回执和目录里把这两个数重新算出来。
   上面这两句里的数字和那串 id 都由 `scripts/sync_library_docs.py` 从回执和目录里生成，

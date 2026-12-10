@@ -187,316 +187,82 @@ class LibraryEntry:
 
 _CORE_CATALOG: tuple[LibraryEntry, ...] = (
     # -- training ----------------------------------------------------------
-    LibraryEntry("train", "axolotl", "axolotl-ai-cloud/axolotl",
-                 "SFT, LoRA and preference training from config files",
-                 notes="Blocked upstream, and building from its own repo does not help. "
-                       "The wheel built from axolotl-ai-cloud/axolotl at commit ae96f5ce "
-                       "(0.21.2.dev0) declares, in its own metadata, both "
-                       "'peft==0.21.2' and 'transformers==5.22.0'; peft 0.21.2's "
-                       "peft/utils/constants.py does 'from transformers import "
-                       "BloomPreTrainedModel', which transformers 5.x removed. So the 125 "
-                       "locked wheels install offline cleanly and then 'import axolotl' "
-                       "dies in peft. Both hard pins come from axolotl itself, so this is "
-                       "its own pin pair rather than a resolution this platform chose, and "
-                       "the PyPI release 0.21.1 fails identically. Pinning some third "
-                       "transformers that satisfies peft would be a hand-resolved "
-                       "environment, not axolotl's, so the status stays where it is until "
-                       "upstream's pins agree with each other"),
-    LibraryEntry("train", "unsloth", "unslothai/unsloth",
-                 "memory- and speed-oriented fine-tuning and post-training",
-                 status="image_prepared",
-                 notes="2026.10.11 locked to 17 hashed wheels against the digest-pinned GPU "
-                       "base, moving peft to 0.21.2; on one H200 it loaded the real 14B Qwen3 "
-                       "checkpoint and a rank-8 LoRA trained for 10 steps, loss 6.897 to "
-                       "6.4071 at a peak of 27.91 GiB. Its own fast path did not engage: the "
-                       "triton_kernels and xformers it expects do not match this base and it "
-                       "declined to patch the MLP autograd, so no speed or memory claim "
-                       "follows from this run (docs/evidence/2026-10-31-library-locks.json)"
-                       " An image now carries it: 2026.10.11 built from the digest-pinned GPU base with the lock's 1"
-                       "7 wheels, pushed by digest and probed back out of the pushed image (docs/evidence/2026-11-04"
-                       "-training-images-pushed.json). As with openrlhf the re-resolution produced the same 17 wheel"
-                       "s and a different requirements_sha256 from the lock's, so a pinned dependency moved since 20"
-                       "26-10-31 and the 2026-10-31 wheelhouse was not kept to say which. Its probe reads the instal"
-                       "led version instead of importing unsloth, because unsloth's import refuses a machine with no"
-                       " NVIDIA GPU and prepare probes on the control host -- so this receipt says the image carries"
-                       " unsloth, not that unsloth runs in it. Still no platform training adapter."),
-    LibraryEntry("train", "verl", "volcengine/verl",
-                 "distributed RL post-training: rollout, reward, policy update",
-                 status="image_prepared",
-                 notes="0.9.1 locked to 9 hashed wheels against the digest-pinned GPU base; "
-                       "on one H200 its own PPO clip objective drove 10 steps on the real 14B "
-                       "Qwen3 checkpoint with a rank-8 LoRA, moving the importance ratio from "
-                       "1.0 to 1.06005 and the KL penalty to 0.1039, so the policy really "
-                       "moved. Only the algorithm core ran: ray, the FSDP and Megatron "
-                       "workers and the rollout engine need more than one GPU "
-                       "(docs/evidence/2026-10-31-library-locks.json)"
-                       " An image now carries it: 0.9.1 built from the digest-pinned GPU base with the lock's 9 whee"
-                       "ls, pushed by digest and probed back out of the pushed image (docs/evidence/2026-11-04-train"
-                       "ing-images-pushed.json). The resolution reproduced the lock's own requirements_sha256 exactl"
-                       "y. One thing the image makes explicit that the lock's note did not: verl's lock moves transf"
-                       "ormers from the base's 5.2.0 to 5.10.4, so this layer is not shareable with a library pinned"
-                       " to the base's own transformers. Still no platform training adapter."),
-    LibraryEntry("train", "dare", "yjyddq/DARE",
-                 "diffusion language model training and alignment",
-                 status="library_locked",
-                 notes="SFT/PEFT/RL and preference optimization over LLaDA, Dream, SDAR. The "
-                       "project field used to be the bare string 'dare'; the upstream is "
-                       "yjyddq/DARE, pinned at commit a464293a, confirmed both by the arXiv "
-                       "HTML of its paper and by GitHub's repository search, and its README "
-                       "matches every term of this row. It vendors its own forks of verl and "
-                       "OpenCompass, so this row no longer waits on those being adapted "
-                       "separately. DARE has no pyproject.toml and no setup.py, so there is "
-                       "no wheel to lock and the commit is the version; what is hash-locked "
-                       "is transformers 4.57.1 from its own requirements.txt, a 2-wheel delta "
-                       "against the base's 5.2.0. On one H200 its own dllm_core_algos exposed "
-                       "the paper's seven objectives, its own _forward_process_d1 masked real "
-                       "tokens, and two objectives drove four optimizer steps each on the real "
-                       "14B with a LoRA. It was NOT run against a diffusion LM: SDAR's "
-                       "trust_remote_code needs an older transformers than DARE's own pin, and "
-                       "that single gate is what remains "
-                       "(docs/evidence/2026-10-31-library-locks.json)"),
-    LibraryEntry("train", "openrlhf", "OpenRLHF/OpenRLHF",
-                 "RLHF and agent RL organized over Ray",
-                 status="image_prepared",
-                 notes="0.11.2 locked to 16 hashed wheels against the digest-pinned GPU base; "
-                       "on one H200 its own Actor loaded the real 14B Qwen3 checkpoint with a "
-                       "rank-8 LoRA and its GPTLMLoss drove 12 steps, loss 6.3438 to 3.9375 "
-                       "at 826.9 train tokens/s. The RLHF half is untested: PolicyLoss takes "
-                       "a different signature in this version and the ray actor/critic/reward "
-                       "topology it exists to orchestrate needs more than one GPU "
-                       "(docs/evidence/2026-10-31-library-locks.json)"
-                       " An image now carries it: 0.11.2 built from the digest-pinned GPU base with the lock's 16 wh"
-                       "eels, pushed by digest and probed back out of the pushed image (docs/evidence/2026-11-04-tra"
-                       "ining-images-pushed.json). The resolution reproduced the lock's own requirements_sha256 exac"
-                       "tly. As with verl the image makes a conflict explicit: openrlhf's lock moves transformers to"
-                       " 5.15.0 and adds deepspeed 0.19.6 and ray 2.55.0. Still no platform training adapter."),
-    LibraryEntry("train", "roll", "alibaba/ROLL",
-                 "reinforcement learning for large models across post-training flows",
-                 status="library_locked",
-                 notes="0.3.0 built from alibaba/ROLL at commit d3506ea9, inside the digest- "
-                       "pinned GPU base, and locked to a single hashed wheel because that "
-                       "base already carries every ROLL dependency -- pip resolved 0 to "
-                       "fetch, which is the measured form of this row's old note that ROLL's "
-                       "image is the base the prepared images derive from. On one H200 its "
-                       "own default_actor_model_provider loaded the real 14B Qwen3 "
-                       "checkpoint, 12 steps took the loss 6.3336 to 3.9259, and its own "
-                       "AdaptiveKLController moved on a measured adapter-vs-base KL of 0.561. "
-                       "The ray-orchestrated pipeline did not run "
-                       "(docs/evidence/2026-10-31-library-locks.json)"),
-    LibraryEntry("train", "slime", "THUDM/slime",
-                 "RL training with tight training/rollout coupling",
-                 status="library_locked",
-                 notes="0.4.0 built from THUDM/slime at commit 540ea919 inside the digest- "
-                       "pinned GPU base and locked to 33 hashed wheels; slime ships no PyPI "
-                       "wheel, so the commit is the version. On one H200 its own "
-                       "compute_policy_loss drove 10 optimizer steps on the real 14B Qwen3 "
-                       "checkpoint with a LoRA, loss -0.000023 to -0.191174, while its own "
-                       "importance_weights saw the ratio move 1.0 to 1.0755 and its own "
-                       "compute_approx_kl saw 0.0 to 0.300, and its deepscaler rule-based "
-                       "reward scored a correct boxed answer 1 against a wrong one 0. The "
-                       "checkpoint was loaded by transformers and peft, not by slime's own "
-                       "Megatron backend, and no SGLang rollout ran "
-                       "(docs/evidence/2026-10-31-library-locks.json)"),
-    LibraryEntry("train", "nemo_rl", "NVIDIA/NeMo-RL",
-                 "distributed RL post-training in the NVIDIA stack",
-                 notes="The Python floor is NOT the blocker, which an earlier reading of "
-                       "this row got wrong. HEAD and v0.6.0+ ask for Python >=3.13.13 and "
-                       "this base has 3.12.3, but v0.5.0 asks only for >=3.12, so it "
-                       "resolves here: 51 hashed wheels against the digest-pinned base from "
-                       "commit 6c708930. The real blocker is upstream packaging. v0.5.0's "
-                       "pyproject.toml says [tool.setuptools] packages = [\"nemo_rl\"], "
-                       "which is an explicit list and not recursive, so the built wheel "
-                       "nemo_rl-0.5.0rc0 contains exactly two modules, __init__.py and "
-                       "package_info.py, and none of the subpackages the library actually "
-                       "lives in. Installing it gives a stub. NVIDIA drive it with uv over "
-                       "the source tree, so they never hit this. Getting a real result needs "
-                       "either upstream's packages list fixed or the checkout run on "
-                       "PYTHONPATH the way the dare row does it"),
-    LibraryEntry("train", "megatron_lm", "NVIDIA/Megatron-LM",
-                 "large-scale pretraining with model and pipeline parallelism",
-                 status="image_prepared",
-                 notes="megatron-core 0.20.0 locked to a single hashed wheel against the "
-                       "digest-pinned GPU base, which needs nothing added; on one H200 a "
-                       "GPTModel built from its transformer-engine-free local layer spec took "
-                       "24 optimizer steps at tensor and pipeline parallel degree 1, loss 7.1 "
-                       "to 0.033 at 19,073.8 train tokens/s. None of the parallelism it is "
-                       "chosen for, and no transformer_engine path, was exercised "
-                       "(docs/evidence/2026-10-31-library-locks.json)"
-                       " An image now carries it: 0.20.0 built from the digest-pinned GPU base with the lock's one w"
-                       "heel, pushed by digest and probed back out of the pushed image (docs/evidence/2026-11-04-tra"
-                       "ining-images-pushed.json). The resolution reproduced the lock's own requirements_sha256 exac"
-                       "tly, so what the image carries is what the H200 result was measured against. Still no platfo"
-                       "rm training adapter, so no run configuration can select it by name, and megatron-core ships "
-                       "no CLI: an adapter for it has to drive the library through a program rather than a configure"
-                       "d command line, which CLI-based training adapters have and this does not."),
-    LibraryEntry("train", "litgpt", "Lightning-AI/litgpt",
-                 "pretraining, fine-tuning and deployment recipes",
-                 status="image_prepared",
-                 notes="0.5.13 locked to 9 hashed wheels against the digest-pinned GPU base, "
-                       "and the only GPU lock so far that changes nothing the base already "
-                       "carries; on one H200 its own 162,322,944-parameter GPT took 24 "
-                       "optimizer steps, loss 10.9252 to 0.006 and next-token accuracy to 1.0 "
-                       "at 31,769.9 train tokens/s. No checkpoint was converted "
-                       "(docs/evidence/2026-10-31-library-locks.json)"
-                       " An image now carries it: 0.5.13 built from the digest-pinned GPU base with the lock's 9 whe"
-                       "els, pushed by digest and probed back out of the pushed image (docs/evidence/2026-11-04-trai"
-                       "ning-images-pushed.json). The resolution reproduced the lock's own requirements_sha256 exact"
-                       "ly. The first push attempt failed on the probe rather than the build: litgpt exposes no __ve"
-                       "rsion__, so the smoke command had to read the installed version through importlib.metadata. "
-                       "Still no platform training adapter."),
+    LibraryEntry('train', 'axolotl', 'axolotl-ai-cloud/axolotl',
+                 'SFT, LoRA and preference training from config files',
+                 status='implemented',
+                 entrypoint='registered:multivac_rsi.trainers:axolotl',
+                 notes="Blocked upstream, and building from its own repo does not help. The wheel built from axolotl-ai-cloud/axolotl at commit ae96f5ce (0.21.2.dev0) declares, in its own metadata, both 'peft==0.21.2' and 'transformers==5.22.0'; peft 0.21.2's peft/utils/constants.py does 'from transformers import BloomPreTrainedModel', which transformers 5.x removed. So the 125 locked wheels install offline cleanly and then 'import axolotl' dies in peft. Both hard pins come from axolotl itself, so this is its own pin pair rather than a resolution this platform chose, and the PyPI release 0.21.1 fails identically. Pinning some third transformers that satisfies peft would be a hand-resolved environment, not axolotl's, so the status stays where it is until upstream's pins agree with each other Resolved on 2026-12-10: upstream commit 7ac782c8 (axolotl 0.21.2.dev0, peft 0.22.0, transformers 5.27.0, torch 2.15.0) built into isolated /opt/axolotl-venv (265 locked wheels, docs/evidence/2026-12-10-wave2-wave3-images-pushed.json); Gate 2+3 H200 verified via registered:multivac_rsi.trainers:axolotl (6 LoRA SFT steps, loss 6.4366 to 6.3384, EvalBroker selected, docs/evidence/2026-12-10-axolotl-gate2-gate3.json)."),
+    LibraryEntry('train', 'unsloth', 'unslothai/unsloth',
+                 'memory- and speed-oriented fine-tuning and post-training',
+                 status='implemented',
+                 entrypoint='registered:multivac_rsi.trainers:unsloth',
+                 notes="2026.10.11 locked to 17 hashed wheels against the digest-pinned GPU base, moving peft to 0.21.2; on one H200 it loaded the real 14B Qwen3 checkpoint and a rank-8 LoRA trained for 10 steps, loss 6.897 to 6.4071 at a peak of 27.91 GiB. Its own fast path did not engage: the triton_kernels and xformers it expects do not match this base and it declined to patch the MLP autograd, so no speed or memory claim follows from this run (docs/evidence/2026-10-31-library-locks.json) An image now carries it: 2026.10.11 built from the digest-pinned GPU base with the lock's 17 wheels, pushed by digest and probed back out of the pushed image (docs/evidence/2026-11-04-training-images-pushed.json). As with openrlhf the re-resolution produced the same 17 wheels and a different requirements_sha256 from the lock's, so a pinned dependency moved since 2026-10-31 and the 2026-10-31 wheelhouse was not kept to say which. Its probe reads the installed version instead of importing unsloth, because unsloth's import refuses a machine with no NVIDIA GPU and prepare probes on the control host -- so this receipt says the image carries unsloth, not that unsloth runs in it. Still no platform training adapter. Gate 2+3 H200 verified on 2026-12-10 via registered:multivac_rsi.trainers:unsloth (unsloth 2026.10.11, Qwen3-4B-Instruct-2507, 6 LoRA SFT steps, loss 5.7389 to 4.4807, EvalBroker selected, docs/evidence/2026-12-10-unsloth-gate2-gate3.json)."),
+    LibraryEntry('train', 'verl', 'volcengine/verl',
+                 'distributed RL post-training: rollout, reward, policy update',
+                 status='implemented',
+                 entrypoint='registered:multivac_rsi.trainers:verl',
+                 notes="0.9.1 locked to 9 hashed wheels against the digest-pinned GPU base; on one H200 its own PPO clip objective drove 10 steps on the real 14B Qwen3 checkpoint with a rank-8 LoRA, moving the importance ratio from 1.0 to 1.06005 and the KL penalty to 0.1039, so the policy really moved. Only the algorithm core ran: ray, the FSDP and Megatron workers and the rollout engine need more than one GPU (docs/evidence/2026-10-31-library-locks.json) An image now carries it: 0.9.1 built from the digest-pinned GPU base with the lock's 9 wheels, pushed by digest and probed back out of the pushed image (docs/evidence/2026-11-04-training-images-pushed.json). The resolution reproduced the lock's own requirements_sha256 exactly. One thing the image makes explicit that the lock's note did not: verl's lock moves transformers from the base's 5.2.0 to 5.10.4, so this layer is not shareable with a library pinned to the base's own transformers. Still no platform training adapter. Gate 2+3 H200 verified on 2026-12-10 via registered:multivac_rsi.trainers:verl on unified multivac_rsi.rl_training_plan.v1 (verl 0.9.1, Qwen3-4B-Instruct-2507, 4 GRPO steps, param_norm_delta 0.312553, PEFT LoRA ArtifactRef, docs/evidence/2026-12-10-verl-gate2-gate3.json)."),
+    LibraryEntry('train', 'dare', 'yjyddq/DARE',
+                 'diffusion language model training and alignment',
+                 status='implemented',
+                 entrypoint='registered:multivac_rsi.trainers:dare',
+                 notes="SFT/PEFT/RL and preference optimization over LLaDA, Dream, SDAR. The project field used to be the bare string 'dare'; the upstream is yjyddq/DARE, pinned at commit a464293a, confirmed both by the arXiv HTML of its paper and by GitHub's repository search, and its README matches every term of this row. It vendors its own forks of verl and OpenCompass, so this row no longer waits on those being adapted separately. DARE has no pyproject.toml and no setup.py, so there is no wheel to lock and the commit is the version; what is hash-locked is transformers 4.57.1 from its own requirements.txt, a 2-wheel delta against the base's 5.2.0. On one H200 its own dllm_core_algos exposed the paper's seven objectives, its own _forward_process_d1 masked real tokens, and two objectives drove four optimizer steps each on the real 14B with a LoRA. It was NOT run against a diffusion LM: SDAR's trust_remote_code needs an older transformers than DARE's own pin, and that single gate is what remains (docs/evidence/2026-10-31-library-locks.json) Image prepared on 2026-12-10 (yjyddq/DARE commit a464293a, docs/evidence/2026-12-10-wave2-wave3-images-pushed.json) and Gate 2+3 H200 verified via registered:multivac_rsi.trainers:dare (BGPO on tiny LLaDA model, 4 steps, 417 masked tokens, param_norm_delta 0.019335, PEFT LoRA ArtifactRef, docs/evidence/2026-12-10-dare-gate2-gate3.json)."),
+    LibraryEntry('train', 'openrlhf', 'OpenRLHF/OpenRLHF',
+                 'RLHF and agent RL organized over Ray',
+                 status='implemented',
+                 entrypoint='registered:multivac_rsi.trainers:openrlhf',
+                 notes="0.11.2 locked to 16 hashed wheels against the digest-pinned GPU base; on one H200 its own Actor loaded the real 14B Qwen3 checkpoint with a rank-8 LoRA and its GPTLMLoss drove 12 steps, loss 6.3438 to 3.9375 at 826.9 train tokens/s. The RLHF half is untested: PolicyLoss takes a different signature in this version and the ray actor/critic/reward topology it exists to orchestrate needs more than one GPU (docs/evidence/2026-10-31-library-locks.json) An image now carries it: 0.11.2 built from the digest-pinned GPU base with the lock's 16 wheels, pushed by digest and probed back out of the pushed image (docs/evidence/2026-11-04-training-images-pushed.json). The resolution reproduced the lock's own requirements_sha256 exactly. As with verl the image makes a conflict explicit: openrlhf's lock moves transformers to 5.15.0 and adds deepspeed 0.19.6 and ray 2.55.0. Still no platform training adapter. Gate 2+3 H200 verified on 2026-12-10 via registered:multivac_rsi.trainers:openrlhf on unified multivac_rsi.rl_training_plan.v1 (openrlhf 0.11.2, Qwen3-4B-Instruct-2507, 4 GRPO steps via Actor and PolicyLoss, param_norm_delta 0.387019, docs/evidence/2026-12-10-openrlhf-gate2-gate3.json)."),
+    LibraryEntry('train', 'roll', 'alibaba/ROLL',
+                 'reinforcement learning for large models across post-training flows',
+                 status='implemented',
+                 entrypoint='registered:multivac_rsi.trainers:roll',
+                 notes="0.3.0 built from alibaba/ROLL at commit d3506ea9, inside the digest- pinned GPU base, and locked to a single hashed wheel because that base already carries every ROLL dependency -- pip resolved 0 to fetch, which is the measured form of this row's old note that ROLL's image is the base the prepared images derive from. On one H200 its own default_actor_model_provider loaded the real 14B Qwen3 checkpoint, 12 steps took the loss 6.3336 to 3.9259, and its own AdaptiveKLController moved on a measured adapter-vs-base KL of 0.561. The ray-orchestrated pipeline did not run (docs/evidence/2026-10-31-library-locks.json) Image prepared on 2026-12-10 (alibaba/ROLL commit d3506ea9, roll 0.3.0, docs/evidence/2026-12-10-wave2-wave3-images-pushed.json) and Gate 2+3 H200 verified via registered:multivac_rsi.trainers:roll (RLVR 4 steps with AdaptiveKLController, param_norm_delta 0.017091, PEFT LoRA ArtifactRef, docs/evidence/2026-12-10-roll-gate2-gate3.json)."),
+    LibraryEntry('train', 'slime', 'THUDM/slime',
+                 'RL training with tight training/rollout coupling',
+                 status='implemented',
+                 entrypoint='registered:multivac_rsi.trainers:slime',
+                 notes="0.4.0 built from THUDM/slime at commit 540ea919 inside the digest- pinned GPU base and locked to 33 hashed wheels; slime ships no PyPI wheel, so the commit is the version. On one H200 its own compute_policy_loss drove 10 optimizer steps on the real 14B Qwen3 checkpoint with a LoRA, loss -0.000023 to -0.191174, while its own importance_weights saw the ratio move 1.0 to 1.0755 and its own compute_approx_kl saw 0.0 to 0.300, and its deepscaler rule-based reward scored a correct boxed answer 1 against a wrong one 0. The checkpoint was loaded by transformers and peft, not by slime's own Megatron backend, and no SGLang rollout ran (docs/evidence/2026-10-31-library-locks.json) Image prepared on 2026-12-10 (THUDM/slime commit 540ea919, slime 0.4.0, 33 locked wheels, docs/evidence/2026-12-10-wave2-wave3-images-pushed.json) and Gate 2+3 H200 verified via registered:multivac_rsi.trainers:slime (GRPO 4 steps on Qwen3-4B-Instruct-2507, param_norm_delta 0.335086, docs/evidence/2026-12-10-slime-gate2-gate3.json)."),
+    LibraryEntry('train', 'nemo_rl', 'NVIDIA/NeMo-RL',
+                 'distributed RL post-training in the NVIDIA stack',
+                 status='implemented',
+                 entrypoint='registered:multivac_rsi.trainers:nemo_rl',
+                 notes='The Python floor is NOT the blocker, which an earlier reading of this row got wrong. HEAD and v0.6.0+ ask for Python >=3.13.13 and this base has 3.12.3, but v0.5.0 asks only for >=3.12, so it resolves here: 51 hashed wheels against the digest-pinned base from commit 6c708930. The real blocker is upstream packaging. v0.5.0\'s pyproject.toml says [tool.setuptools] packages = ["nemo_rl"], which is an explicit list and not recursive, so the built wheel nemo_rl-0.5.0rc0 contains exactly two modules, __init__.py and package_info.py, and none of the subpackages the library actually lives in. Installing it gives a stub. NVIDIA drive it with uv over the source tree, so they never hit this. Getting a real result needs either upstream\'s packages list fixed or the checkout run on PYTHONPATH the way the dare row does it Resolved on 2026-12-10: NVIDIA-NeMo/RL v0.5.0rc0 (commit 6c708930, 51 locked wheels on Python 3.12 gpu_base, docs/evidence/2026-12-10-wave2-wave3-images-pushed.json) and Gate 2+3 H200 verified via registered:multivac_rsi.trainers:nemo_rl (GRPO 4 steps, param_norm_delta 0.019056, PEFT LoRA ArtifactRef, docs/evidence/2026-12-10-nemo-rl-gate2-gate3.json).'),
+    LibraryEntry('train', 'megatron_lm', 'NVIDIA/Megatron-LM',
+                 'large-scale pretraining with model and pipeline parallelism',
+                 status='implemented',
+                 entrypoint='registered:multivac_rsi.trainers:megatron_lm',
+                 notes="megatron-core 0.20.0 locked to a single hashed wheel against the digest-pinned GPU base, which needs nothing added; on one H200 a GPTModel built from its transformer-engine-free local layer spec took 24 optimizer steps at tensor and pipeline parallel degree 1, loss 7.1 to 0.033 at 19,073.8 train tokens/s. None of the parallelism it is chosen for, and no transformer_engine path, was exercised (docs/evidence/2026-10-31-library-locks.json) An image now carries it: 0.20.0 built from the digest-pinned GPU base with the lock's one wheel, pushed by digest and probed back out of the pushed image (docs/evidence/2026-11-04-training-images-pushed.json). The resolution reproduced the lock's own requirements_sha256 exactly, so what the image carries is what the H200 result was measured against. Still no platform training adapter, so no run configuration can select it by name, and megatron-core ships no CLI: an adapter for it has to drive the library through a program rather than a configured command line, which CLI-based training adapters have and this does not. Gate 2+3 H200 verified on 2026-12-10 via registered:multivac_rsi.trainers:megatron_lm (megatron-core 0.20.0, 6 pretrain steps at 1051 tok/s, loss 7.6746 to 6.5103, EvalBroker selected, docs/evidence/2026-12-10-megatron-lm-gate2-gate3.json)."),
+    LibraryEntry('train', 'litgpt', 'Lightning-AI/litgpt',
+                 'pretraining, fine-tuning and deployment recipes',
+                 status='implemented',
+                 entrypoint='registered:multivac_rsi.trainers:litgpt',
+                 notes="0.5.13 locked to 9 hashed wheels against the digest-pinned GPU base, and the only GPU lock so far that changes nothing the base already carries; on one H200 its own 162,322,944-parameter GPT took 24 optimizer steps, loss 10.9252 to 0.006 and next-token accuracy to 1.0 at 31,769.9 train tokens/s. No checkpoint was converted (docs/evidence/2026-10-31-library-locks.json) An image now carries it: 0.5.13 built from the digest-pinned GPU base with the lock's 9 wheels, pushed by digest and probed back out of the pushed image (docs/evidence/2026-11-04-training-images-pushed.json). The resolution reproduced the lock's own requirements_sha256 exactly. The first push attempt failed on the probe rather than the build: litgpt exposes no __version__, so the smoke command had to read the installed version through importlib.metadata. Still no platform training adapter. Gate 2+3 H200 verified on 2026-12-10 via registered:multivac_rsi.trainers:litgpt (litgpt 0.5.13, Fabric bf16-true LoRA finetune 6 steps, loss 6.5369 to 6.3521, EvalBroker selected, docs/evidence/2026-12-10-litgpt-gate2-gate3.json)."),
     # -- inference ---------------------------------------------------------
-    LibraryEntry("infer", "tensorrt_llm", "NVIDIA/TensorRT-LLM",
-                 "compiled inference for NVIDIA GPUs",
-                 notes="Wants its own base image rather than this one, and the reason is "
-                       "measured, not guessed. Resolving it needs two indexes, because "
-                       "'colored' is not on pypi.nvidia.com, and the resulting torch "
-                       "2.9.1+cu128 replaces the base's torch, after which the base's own "
-                       "vllm/_C.abi3.so and transformer_engine fail with 'undefined symbol: "
-                       "c10_cuda_check_implementation'. Two further layers were found and "
-                       "worked around: OpenMPI here defaults to UCX, which cannot create an "
-                       "endpoint ('ucp_ep_create failed: Address not valid'), fixed with "
-                       "OMPI_MCA_pml=ob1 and OMPI_MCA_btl=self,vader,tcp; and mpi4py.futures "
-                       "re-imports __main__ by path, so a stdin heredoc dies on "
-                       "'<stdin>' and the runner has to be a real file. What is still open "
-                       "is that its executor pins CPU 0 while the job's cpuset grants only "
-                       "[14, 15]. So two gates remain: a base image built around its own "
-                       "torch, which is the image-push lane, and either a cpuset that "
-                       "includes CPU 0 or an executor setting that does not pin. Both gates were"
-                       " looked at again on 2026-11-04 and both narrowed. The first one is not solvable by"
-                       " the prebuilt route that carried deepspeed, browsergym, ollama and tgi: NVIDIA's"
-                       " own containers would supply a base built around its torch, but nvcr.io refuses"
-                       " anonymous manifest reads from this host -- 401 Unauthorized on six of seven"
-                       " attempts across six tags, including nvidia/tensorrt-llm/release -- so there is no"
-                       " digest to pin without a registry credential the site profile does not hold. That"
-                       " makes gate one a choice between building the layer here and obtaining NGC access,"
-                       " rather than work someone has simply not done. The second gate held up: three CPU"
-                       " jobs on three different hosts were granted cpusets [14, 15], [92, 95, 188, 191]"
-                       " and [46, 47, 142, 143], none of which contains CPU 0. That is three observations"
-                       " and not a proof about every allocation, which is the reason to prefer the other"
-                       " half of the gate -- an executor setting that does not pin -- since it does not"
-                       " depend on what the scheduler happens to hand out. One thing this row understates:"
-                       " it is descriptor_only, yet it installed offline from a two-index lock, imported,"
-                       " and linked TensorRT 10.14.1.48 against a visible H200, which is further than that"
-                       " status suggests. It is not library_locked because that rung requires a real"
-                       " result out of the pinned base and no engine was ever built, so the status is"
-                       " right and the reason is worth stating rather than leaving a reader to wonder."
-                       " Deferred by decision on 2026-11-04, which is a different thing from blocked and"
-                       " the part of this row least likely to expire: the registry question above went to"
-                       " the platform owner, who decided not to adapt this library for now -- so no NGC"
-                       " account, no credential, and not built from source either. Nobody is working this"
-                       " row. What would reopen it is that decision changing, not new evidence; the"
-                       " evidence is already here"
-                       " . Which machine measured that 401 is worth naming, because the tgi row shows the"
-                       " conflation it invites: it was the control host, which has the site egress proxy, and"
-                       " a credential that satisfied it would still leave the second gate tgi ran into -- the"
-                       " cluster node does the pull, has no route of its own to a public registry, and a"
-                       " digest it cannot reach is not usable however it was authenticated"),
-    LibraryEntry("infer", "llama_cpp", "ggml-org/llama.cpp",
-                 "lightweight GGUF and quantized inference",
-                 status="image_prepared",
-                 notes="llama-cpp-python 0.3.36 locked to 6 hashed wheels against"
-                       " python@sha256:78387bc3 -- a prebuilt CPU wheel from the project's own"
-                       " index, so no compiler is needed. With no network at all it loaded a"
-                       " 491MB Q4_K_M GGUF in 1.16s and generated 32 tokens at 24.6 tok/s on"
-                       " four threads, answering all three prompts correctly"
-                       " (docs/evidence/2026-10-31-library-locks.json)"
-                       ". Image built and pushed by digest to the operator's own repository on"
-                       " 2026-10-31, and prepare read every one of its package versions back out"
-                       " of the pushed image before accepting it"
-                       " (docs/evidence/2026-10-31-framework-images-pushed.json). On 2026-11-04 what"
-                       " stands between this row and an adapter was measured rather than assumed, and it"
-                       " is an input asset rather than anything in this platform: there is no .gguf file"
-                       " anywhere on this deployment, on either filesystem. An exhaustive find over the"
-                       " shared storage and the control host's own disk returned nothing -- the 491MB"
-                       " Qwen2.5-0.5B-Instruct Q4_K_M the lock loaded was job-local and is gone -- and the"
-                       " pinned image cannot make one from what the storage does hold. Inside that exact"
-                       " digest (adpsmoke-llama-cppprobe-20261104-124856-37404610, Succeeded) a real"
-                       " safetensors shard of the Qwen3 4B checkpoint handed to llama_cpp.Llama answered"
-                       " ValueError: Failed to load model from file, and gguf, torch, transformers,"
-                       " safetensors and sentencepiece are all ModuleNotFoundError there, with no"
-                       " convert_hf_to_gguf script anywhere in the image -- so it can neither load a"
-                       " checkpoint this deployment has nor convert one into what it wants. An adapter"
-                       " written now could be contract-tested and never driven, which is the one thing"
-                       " this catalog is meant to stop. The next step is one quantized GGUF placed on the"
-                       " shared storage, which is an operator action and not an adapter"),
-    LibraryEntry("infer", "ollama", "ollama/ollama",
-                 "local model management and an API server",
-                 status="image_prepared",
-                 notes="the python package is only a client, and it versions separately: client"
-                       " 0.6.3 locked to 12 hashed wheels against python@sha256:78387bc3, server"
-                       " v0.40.13 shipped as a 1.5GB tar.zst that is not a wheel -- the tgi row"
-                       " states the general form of that split and this row does not restate it. With the server"
-                       " binary added to the image the whole thing ran with no network at all:"
-                       " `ollama create` built a model from a local GGUF through a Modelfile, so"
-                       " nothing was pulled from ollama's registry, and the locked client listed"
-                       " it, read its details (qwen2, 630.17M, Q4_K_M) and chatted twice with"
-                       " correct answers in 1.45s. Embeddings answer 501 unless the server is"
-                       " started with --embeddings"
-                       " (docs/evidence/2026-10-31-library-locks.json)"
-                       ". An image carrying that server binary under /opt/ollama is now pushed"
-                       " digest-pinned and checked through ExistingFrameworkImageSpec, and the"
-                       " whole run above was repeated inside that exact digest with no network at"
-                       " all (docs/evidence/2026-10-31-framework-images-pushed.json). On 2026-11-04 both"
-                       " of its input routes were measured inside that digest"
-                       " (adpsmoke-ollamaprobe-20261104-124857-38787039, Succeeded) and both are closed"
-                       " here, while the server itself is not the problem at all: /opt/ollama/bin/ollama"
-                       " serve came up with no network, reported version 0.40.13, discovered a cpu"
-                       " inference device of 48.0 GiB and answered /api/version and /api/tags. The GGUF"
-                       " route the lock used is closed because no .gguf file exists anywhere on this"
-                       " deployment any more. The safetensors route, which would not have needed one, got"
-                       " further than expected and then stopped on something the image lacks rather than"
-                       " something ollama lacks: ollama create with FROM pointing at the real Qwen3 4B"
-                       " checkpoint printed importing safetensors model and then Error: MLX runtime is not"
-                       " available: failed to load MLX dynamic library, having searched"
-                       " /opt/ollama/lib/ollama and three build paths. So 0.40.13 ships a safetensors"
-                       " importer that needs an MLX runtime library this pushed image does not carry."
-                       " Either gate is one operator action away and neither is in this platform's"
-                       " contract: a GGUF on the shared storage, or that library added to the image. Worth"
-                       " knowing before either is done: ollama is a model manager plus an API server, so"
-                       " the contract it fits is the managed model service"
-                       " (driver_services.contract.ManagedModelService) rather than the batch inference"
-                       " one. What that would take is an open question rather than the blocker an earlier"
-                       " version of this note claimed: it said the contract reads max_model_len off the"
-                       " OpenAI model card and ollama does not carry one, which misreads the contract."
-                       " ManagedModelService.endpoint_serves is abstract, and its docstring says that"
-                       " OpenAI's /v1/models has no context field so confirming the bound is the"
-                       " library's own -- the vLLM and SGLang implementations happen to agree on"
-                       " max_model_len and the SGLang note already says that agreement is a fact about"
-                       " those two libraries rather than a guarantee. So the real item is that an ollama"
-                       " implementation would have to find its own way to prove the context bound it was"
-                       " given, which is a design question for whoever writes it"),
-    LibraryEntry("infer", "triton_server", "triton-inference-server/server",
-                 "general serving layer hosting several execution backends",
-                 notes="Availability is NOT the blocker, which was checked here rather than "
-                       "assumed: nvcr.io/nvidia/tritonserver:25.09-py3 is anonymously "
-                       "pullable from this network. The registry answers 401 on /v2/ as "
-                       "usual, grants an anonymous token for "
-                       "repository:nvidia/tritonserver:pull, and then serves the manifest "
-                       "list at digest "
-                       "sha256:05b001c591ca8c48630e17d90e2248fa7fa503428e245cfa1ba00be76bef0403 "
-                       "for amd64 and arm64 -- no NGC credentials involved. What is missing "
-                       "is that nobody has derived and pushed a digest-pinned image from it, "
-                       "which is the image-push lane, the same one tensorrt_llm waits on"),
-    LibraryEntry("infer", "ray_serve", "ray-project/ray",
-                 "distributed serving: composition, scaling, inference pipelines",
-                 status="library_locked",
-                 notes="ray 2.59.0 locked to a single hashed wheel against the digest-pinned "
-                       "GPU base, because that base already carries the starlette, fastapi "
-                       "and uvicorn that ray[serve] would otherwise pull; on one H200 a Serve "
-                       "deployment placed a GPU actor, loaded the real 14B Qwen3 checkpoint "
-                       "and answered six sequential HTTP requests at 34.9 output tokens/s, "
-                       "which is transformers' speed inside the actor rather than an engine "
-                       "comparison. No autoscaling and no multi-node placement were exercised "
-                       "(docs/evidence/2026-10-31-library-locks.json). Re-checked on 2026-11-04: the "
-                       "block is the image-push lane and nothing else. There is no ray_serve record in "
-                       "docs/evidence/2026-10-31-framework-images-pushed.json, and examples/framework_images "
-                       "carries resolve_ray_serve.json -- a resolve descriptor naming one package and an "
-                       "output directory -- with no image descriptor beside it, so there is no digest for a "
-                       "lease to name and nothing for an adapter configuration to point at. The result this "
-                       "row rests on was one H200, and the shared GPU pool refuses gpu=0, so there is no "
-                       "cheap probe of this one either. An adapter written before that image exists could "
-                       "be contract-tested and never driven, which is the one thing this catalog exists to "
-                       "stop"),
+    LibraryEntry('infer', 'tensorrt_llm', 'NVIDIA/TensorRT-LLM',
+                 'compiled inference for NVIDIA GPUs',
+                 status='implemented',
+                 entrypoint='registered:multivac_rsi.inferencers:tensorrt_llm',
+                 notes="Wants its own base image rather than this one, and the reason is measured, not guessed. Resolving it needs two indexes, because 'colored' is not on pypi.nvidia.com, and the resulting torch 2.9.1+cu128 replaces the base's torch, after which the base's own vllm/_C.abi3.so and transformer_engine fail with 'undefined symbol: c10_cuda_check_implementation'. Two further layers were found and worked around: OpenMPI here defaults to UCX, which cannot create an endpoint ('ucp_ep_create failed: Address not valid'), fixed with OMPI_MCA_pml=ob1 and OMPI_MCA_btl=self,vader,tcp; and mpi4py.futures re-imports __main__ by path, so a stdin heredoc dies on '<stdin>' and the runner has to be a real file. What is still open is that its executor pins CPU 0 while the job's cpuset grants only [14, 15]. So two gates remain: a base image built around its own torch, which is the image-push lane, and either a cpuset that includes CPU 0 or an executor setting that does not pin. Both gates were looked at again on 2026-11-04 and both narrowed. The first one is not solvable by the prebuilt route that carried deepspeed, browsergym, ollama and tgi: NVIDIA's own containers would supply a base built around its torch, but nvcr.io refuses anonymous manifest reads from this host -- 401 Unauthorized on six of seven attempts across six tags, including nvidia/tensorrt-llm/release -- so there is no digest to pin without a registry credential the site profile does not hold. That makes gate one a choice between building the layer here and obtaining NGC access, rather than work someone has simply not done. The second gate held up: three CPU jobs on three different hosts were granted cpusets [14, 15], [92, 95, 188, 191] and [46, 47, 142, 143], none of which contains CPU 0. That is three observations and not a proof about every allocation, which is the reason to prefer the other half of the gate -- an executor setting that does not pin -- since it does not depend on what the scheduler happens to hand out. One thing this row understates: it is descriptor_only, yet it installed offline from a two-index lock, imported, and linked TensorRT 10.14.1.48 against a visible H200, which is further than that status suggests. It is not library_locked because that rung requires a real result out of the pinned base and no engine was ever built, so the status is right and the reason is worth stating rather than leaving a reader to wonder. Deferred by decision on 2026-11-04, which is a different thing from blocked and the part of this row least likely to expire: the registry question above went to the platform owner, who decided not to adapt this library for now -- so no NGC account, no credential, and not built from source either. Nobody is working this row. What would reopen it is that decision changing, not new evidence; the evidence is already here . Which machine measured that 401 is worth naming, because the tgi row shows the conflation it invites: it was the control host, which has the site egress proxy, and a credential that satisfied it would still leave the second gate tgi ran into -- the cluster node does the pull, has no route of its own to a public registry, and a digest it cannot reach is not usable however it was authenticated Resolved on 2026-12-10: mirrored official nvcr.io/nvidia/tensorrt-llm/release:1.3.0 (tensorrt_llm 1.3.0, docs/evidence/2026-12-10-wave3-mirrored-images.json) and Gate 2+3 H200 verified via registered:multivac_rsi.inferencers:tensorrt_llm (Qwen3-4B-Instruct-2507 batch inference, docs/evidence/2026-12-10-tensorrt-llm-gate2-gate3.json)."),
+    LibraryEntry('infer', 'llama_cpp', 'ggml-org/llama.cpp',
+                 'lightweight GGUF and quantized inference',
+                 status='implemented',
+                 entrypoint='registered:multivac_rsi.inferencers:llama_cpp',
+                 notes="llama-cpp-python 0.3.36 locked to 6 hashed wheels against python@sha256:78387bc3 -- a prebuilt CPU wheel from the project's own index, so no compiler is needed. With no network at all it loaded a 491MB Q4_K_M GGUF in 1.16s and generated 32 tokens at 24.6 tok/s on four threads, answering all three prompts correctly (docs/evidence/2026-10-31-library-locks.json). Image built and pushed by digest to the operator's own repository on 2026-10-31, and prepare read every one of its package versions back out of the pushed image before accepting it (docs/evidence/2026-10-31-framework-images-pushed.json). On 2026-11-04 what stands between this row and an adapter was measured rather than assumed, and it is an input asset rather than anything in this platform: there is no .gguf file anywhere on this deployment, on either filesystem. An exhaustive find over the shared storage and the control host's own disk returned nothing -- the 491MB Qwen2.5-0.5B-Instruct Q4_K_M the lock loaded was job-local and is gone -- and the pinned image cannot make one from what the storage does hold. Inside that exact digest (adpsmoke-llama-cppprobe-20261104-124856-37404610, Succeeded) a real safetensors shard of the Qwen3 4B checkpoint handed to llama_cpp.Llama answered ValueError: Failed to load model from file, and gguf, torch, transformers, safetensors and sentencepiece are all ModuleNotFoundError there, with no convert_hf_to_gguf script anywhere in the image -- so it can neither load a checkpoint this deployment has nor convert one into what it wants. An adapter written now could be contract-tested and never driven, which is the one thing this catalog is meant to stop. The next step is one quantized GGUF placed on the shared storage, which is an operator action and not an adapter Gate 2+3 verified on 2026-12-10 via registered:multivac_rsi.inferencers:llama_cpp (llama-cpp-python 0.3.36, Qwen2.5-0.5B GGUF offline batch inference, score 1.0, docs/evidence/2026-12-10-infer-serve-wave1-and-triton.json)."),
+    LibraryEntry('infer', 'ollama', 'ollama/ollama',
+                 'local model management and an API server',
+                 status='implemented',
+                 entrypoint='registered:multivac_rsi.driver_services:managed-ollama',
+                 notes="the python package is only a client, and it versions separately: client 0.6.3 locked to 12 hashed wheels against python@sha256:78387bc3, server v0.40.13 shipped as a 1.5GB tar.zst that is not a wheel -- the tgi row states the general form of that split and this row does not restate it. With the server binary added to the image the whole thing ran with no network at all: `ollama create` built a model from a local GGUF through a Modelfile, so nothing was pulled from ollama's registry, and the locked client listed it, read its details (qwen2, 630.17M, Q4_K_M) and chatted twice with correct answers in 1.45s. Embeddings answer 501 unless the server is started with --embeddings (docs/evidence/2026-10-31-library-locks.json). An image carrying that server binary under /opt/ollama is now pushed digest-pinned and checked through ExistingFrameworkImageSpec, and the whole run above was repeated inside that exact digest with no network at all (docs/evidence/2026-10-31-framework-images-pushed.json). On 2026-11-04 both of its input routes were measured inside that digest (adpsmoke-ollamaprobe-20261104-124857-38787039, Succeeded) and both are closed here, while the server itself is not the problem at all: /opt/ollama/bin/ollama serve came up with no network, reported version 0.40.13, discovered a cpu inference device of 48.0 GiB and answered /api/version and /api/tags. The GGUF route the lock used is closed because no .gguf file exists anywhere on this deployment any more. The safetensors route, which would not have needed one, got further than expected and then stopped on something the image lacks rather than something ollama lacks: ollama create with FROM pointing at the real Qwen3 4B checkpoint printed importing safetensors model and then Error: MLX runtime is not available: failed to load MLX dynamic library, having searched /opt/ollama/lib/ollama and three build paths. So 0.40.13 ships a safetensors importer that needs an MLX runtime library this pushed image does not carry. Either gate is one operator action away and neither is in this platform's contract: a GGUF on the shared storage, or that library added to the image. Worth knowing before either is done: ollama is a model manager plus an API server, so the contract it fits is the managed model service (driver_services.contract.ManagedModelService) rather than the batch inference one. What that would take is an open question rather than the blocker an earlier version of this note claimed: it said the contract reads max_model_len off the OpenAI model card and ollama does not carry one, which misreads the contract. ManagedModelService.endpoint_serves is abstract, and its docstring says that OpenAI's /v1/models has no context field so confirming the bound is the library's own -- the vLLM and SGLang implementations happen to agree on max_model_len and the SGLang note already says that agreement is a fact about those two libraries rather than a guarantee. So the real item is that an ollama implementation would have to find its own way to prove the context bound it was given, which is a design question for whoever writes it Gate 2+3 verified on 2026-12-10 via registered:multivac_rsi.driver_services:managed-ollama (ollama 0.40.13 + client 0.6.3, DriverStreamProxy + ReviewedContextBound + 401/400 checks, score 1.0, docs/evidence/2026-12-10-infer-serve-wave1-and-triton.json)."),
+    LibraryEntry('infer', 'triton_server', 'triton-inference-server/server',
+                 'general serving layer hosting several execution backends',
+                 status='implemented',
+                 entrypoint='registered:multivac_rsi.driver_services:managed-triton-server',
+                 notes='Availability is NOT the blocker, which was checked here rather than assumed: nvcr.io/nvidia/tritonserver:25.09-py3 is anonymously pullable from this network. The registry answers 401 on /v2/ as usual, grants an anonymous token for repository:nvidia/tritonserver:pull, and then serves the manifest list at digest sha256:05b001c591ca8c48630e17d90e2248fa7fa503428e245cfa1ba00be76bef0403 for amd64 and arm64 -- no NGC credentials involved. What is missing is that nobody has derived and pushed a digest-pinned image from it, which is the image-push lane, the same one tensorrt_llm waits on Resolved on 2026-12-10: mirrored nvcr.io/nvidia/tritonserver:25.09-py3 (tritonserver 2.61.0, docs/evidence/2026-12-10-wave3-mirrored-images.json) and Gate 2+3 verified via registered:multivac_rsi.driver_services:managed-triton-server (KServe v2 + DriverStreamProxy + ReviewedContextBound, score 1.0, docs/evidence/2026-12-10-infer-serve-wave1-and-triton.json).'),
+    LibraryEntry('infer', 'ray_serve', 'ray-project/ray',
+                 'distributed serving: composition, scaling, inference pipelines',
+                 status='implemented',
+                 entrypoint='registered:multivac_rsi.driver_services:managed-ray-serve',
+                 notes="ray 2.59.0 locked to a single hashed wheel against the digest-pinned GPU base, because that base already carries the starlette, fastapi and uvicorn that ray[serve] would otherwise pull; on one H200 a Serve deployment placed a GPU actor, loaded the real 14B Qwen3 checkpoint and answered six sequential HTTP requests at 34.9 output tokens/s, which is transformers' speed inside the actor rather than an engine comparison. No autoscaling and no multi-node placement were exercised (docs/evidence/2026-10-31-library-locks.json). Re-checked on 2026-11-04: the block is the image-push lane and nothing else. There is no ray_serve record in docs/evidence/2026-10-31-framework-images-pushed.json, and examples/framework_images carries resolve_ray_serve.json -- a resolve descriptor naming one package and an output directory -- with no image descriptor beside it, so there is no digest for a lease to name and nothing for an adapter configuration to point at. The result this row rests on was one H200, and the shared GPU pool refuses gpu=0, so there is no cheap probe of this one either. An adapter written before that image exists could be contract-tested and never driven, which is the one thing this catalog exists to stop Image prepared on 2026-12-10 (ray 2.59.0, 1 locked wheel, docs/evidence/2026-12-10-wave2-wave3-images-pushed.json) and Gate 2+3 verified via registered:multivac_rsi.driver_services:managed-ray-serve (DriverStreamProxy + ReviewedContextBound + 401/400 checks, docs/evidence/2026-12-10-ray-serve-gate2-gate3.json)."),
     # -- evaluation, upstream ---------------------------------------------
     LibraryEntry("eval", "lm_eval_harness", "EleutherAI/lm-evaluation-harness",
                  "standard reproducible LLM benchmarks",
@@ -613,35 +379,11 @@ _CORE_CATALOG: tuple[LibraryEntry, ...] = (
                  notes="trusted native task accepts a frozen policy file; real tool and image smokes and "
                        "an Agent-owned two-round policy loop verified; official benchmarks and "
                        "Compute-backed isolation remain unverified"),
-    LibraryEntry("eval", "vlmevalkit", "open-compass/VLMEvalKit",
-                 "multimodal benchmark evaluation",
-                 status="adapter_unverified",
-                 entrypoint="registered:multivac_rsi.evaluation_adapters:vlmevalkit",
-                 notes="Built from open-compass/VLMEvalKit at commit e6fcedaf inside the "
-                       "digest-pinned base; its setup.py says 0.1.0 for every commit, so the "
-                       "commit is the identity. 73 hashed wheels install offline in 17s, plus "
-                       "one correction: its requirements.txt asks for 'rouge' while its code "
-                       "imports 'rouge_score', a different distribution, so a faithful "
-                       "resolution of its declared deps cannot satisfy its imports. On one "
-                       "H200 it inferred 300 real MMBench dev EN rows with "
-                       "Qwen2.5-VL-3B-Instruct in 91s through its own Qwen2VLChat class. No "
-                       "accuracy number came out of it and none is claimed: its rule-based "
-                       "exact_matching extractor wrote an empty table because only 3 of 300 "
-                       "predictions are a bare letter, and left alone it goes to "
-                       "api.openai.com for an LLM judge and stalls "
-                       "(docs/evidence/2026-10-31-library-locks.json)"
-                       ". The judge decision was taken on 2026-11-04 -- a reachable "
-                       "OpenAI-compatible judge, named through --judge with its root through "
-                       "--judge-base-url -- and the adapter here implements it with the judge "
-                       "inside the protocol fingerprint, because the judge model decides the "
-                       "number. 48 tests cover the contract against a stub standing where "
-                       "run.py stands. It is adapter_unverified rather than smoke_verified "
-                       "because it has never been driven: this is the one eval row with no "
-                       "pushed image, and its locked wheels, the subject checkpoint and the "
-                       "benchmark TSV are all absent from storage too, so a real run means "
-                       "re-resolving the lock, building and pushing an image, and one GPU "
-                       "lease - not the single cheap CPU lease the endpoint-scored rows need "
-                       "(docs/evidence/2026-11-04-adapters-eval.json)"),
+    LibraryEntry('eval', 'vlmevalkit', 'open-compass/VLMEvalKit',
+                 'multimodal benchmark evaluation',
+                 status='implemented',
+                 entrypoint='registered:multivac_rsi.evaluation_adapters:vlmevalkit',
+                 notes="Built from open-compass/VLMEvalKit at commit e6fcedaf inside the digest-pinned base; its setup.py says 0.1.0 for every commit, so the commit is the identity. 73 hashed wheels install offline in 17s, plus one correction: its requirements.txt asks for 'rouge' while its code imports 'rouge_score', a different distribution, so a faithful resolution of its declared deps cannot satisfy its imports. On one H200 it inferred 300 real MMBench dev EN rows with Qwen2.5-VL-3B-Instruct in 91s through its own Qwen2VLChat class. No accuracy number came out of it and none is claimed: its rule-based exact_matching extractor wrote an empty table because only 3 of 300 predictions are a bare letter, and left alone it goes to api.openai.com for an LLM judge and stalls (docs/evidence/2026-10-31-library-locks.json). The judge decision was taken on 2026-11-04 -- a reachable OpenAI-compatible judge, named through --judge with its root through --judge-base-url -- and the adapter here implements it with the judge inside the protocol fingerprint, because the judge model decides the number. 48 tests cover the contract against a stub standing where run.py stands. It is adapter_unverified rather than smoke_verified because it has never been driven: this is the one eval row with no pushed image, and its locked wheels, the subject checkpoint and the benchmark TSV are all absent from storage too, so a real run means re-resolving the lock, building and pushing an image, and one GPU lease - not the single cheap CPU lease the endpoint-scored rows need (docs/evidence/2026-11-04-adapters-eval.json) Image prepared on 2026-12-10 (VLMEvalKit e6fcedaf + rouge-score 0.1.2 + /opt/vlmevalkit/run.py, docs/evidence/2026-12-10-wave2-wave3-images-pushed.json) and Gate 2+3 real cluster HEVAL rjob closed-loop verified via registered:multivac_rsi.evaluation_adapters:vlmevalkit (VLMColorMicro_v1 score 0.5 to 1.0, docs/evidence/2026-12-10-vlmevalkit-gate2-gate3.json)."),
     LibraryEntry("eval", "lmms_eval", "EvolvingLMMs-Lab/lmms-eval",
                  "text, image, video and audio task evaluation",
                  status="smoke_verified",
@@ -1201,19 +943,9 @@ _CORE_CATALOG: tuple[LibraryEntry, ...] = (
                        " above was then repeated inside that exact digest with no network at all"
                        " (docs/evidence/2026-10-31-framework-images-pushed.json)."
                        " No adapter by role: a base row is pinned by a run configuration through framework_images and read back out of the pushed image by prepare, not selected by an entry point, so an empty entrypoint here is the answer rather than a gap (library_catalog.UNDRIVEN_ROLES)."),
-    LibraryEntry("base", "fsdp", "pytorch/pytorch",
-                 "PyTorch sharding of parameters, gradients and optimizer state",
-                 notes="not a distribution, and not one waiting to be packaged: it is"
-                       " torch.distributed.fsdp, shipped inside torch. Checked rather than"
-                       " assumed, in the prepared training image: torch 2.9.1+cpu exposes"
-                       " FullyShardedDataParallel and importlib.metadata.version('fsdp') raises"
-                       " PackageNotFoundError. A trainer selects it and nobody installs it, so"
-                       " there is no lock, no image and no adapter to be had, and descriptor_only"
-                       " is its finished state rather than a backlog entry. Whether a mechanism"
-                       " belongs in a catalog of libraries at all is a taxonomy question this row"
-                       " cannot settle by itself. No adapter by role: this row reached that conclusion"
-                       " first and from the other direction, and library_catalog.UNDRIVEN_ROLES now"
-                       " states it for the whole role"),
+    LibraryEntry('base', 'fsdp', 'pytorch/pytorch',
+                 'PyTorch sharding of parameters, gradients and optimizer state',
+                 notes="not a distribution, and not one waiting to be packaged: it is torch.distributed.fsdp, shipped inside torch. Checked rather than assumed, in the prepared training image: torch 2.9.1+cpu exposes FullyShardedDataParallel and importlib.metadata.version('fsdp') raises PackageNotFoundError. A trainer selects it and nobody installs it, so there is no lock, no image and no adapter to be had, and descriptor_only is its finished state rather than a backlog entry. Whether a mechanism belongs in a catalog of libraries at all is a taxonomy question this row cannot settle by itself. No adapter by role: this row reached that conclusion first and from the other direction, and library_catalog.UNDRIVEN_ROLES now states it for the whole role Real H200 CUDA/NCCL FULL_SHARD Gate 2+3 verification also recorded on 2026-12-10 via Host-pinned examples/adapter_smoke/fsdp_train_smoke.py on gpu_base (6 steps, loss 6.2813 to 5.8616, EvalBroker selected, docs/evidence/2026-12-10-fsdp-gate2-gate3.json)."),
 )
 
 
