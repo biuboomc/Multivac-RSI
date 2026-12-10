@@ -1,0 +1,36 @@
+{
+  "training": {
+    "adapter_config": {
+      "adapter": "axolotl",
+      "version": "0.21.2.dev0",
+      "required_algorithms": [
+        "sft"
+      ],
+      "python": "/opt/axolotl-venv/bin/python",
+      "lease": {
+        "image": "{site:project_images}@sha256:c5217d2e2b9accaa020a31962a9218002149af4b6d582aff6a2346a66edc0204",
+        "timeout_s": 7200,
+        "gpu": 1,
+        "cpu": 4,
+        "mem_gb": 64,
+        "disk_gb": 40
+      },
+      "dependencies": {
+        "axolotl": "0.21.2.dev0",
+        "peft": "0.22.0",
+        "transformers": "5.27.0",
+        "torch": "2.15.0"
+      },
+      "env": {
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+        "HF_HUB_DISABLE_TELEMETRY": "1",
+        "WANDB_DISABLED": "true",
+        "WANDB_MODE": "disabled",
+        "AXOLOTL_DO_NOT_TRACK": "1",
+        "OMP_NUM_THREADS": "4"
+      },
+      "triton_cache_manager": "same_directory"
+    }
+  }
+}
