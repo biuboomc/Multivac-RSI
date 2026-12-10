@@ -540,6 +540,8 @@ def test_vlmevalkit_task_group_compute_heval_and_eval_broker_end_to_end(tmp_path
             "args = p.parse_args()",
             'tsv = Path(os.environ["LMUData"]) / f"{args.data[0]}.tsv"',
             'assert tsv.is_file(), f"missing {tsv}"',
+            '(Path(os.environ["LMUData"]) / "images" / args.data[0]).mkdir(parents=True, exist_ok=True)',
+            '(Path(os.environ["LMUData"]) / "images" / args.data[0] / "0.jpg").write_bytes(b"img")',
             "def call(root_url, model, prompt):",
             "    req = urllib.request.Request(",
             '        root_url.rstrip("/") + "/chat/completions",',
@@ -551,9 +553,12 @@ def test_vlmevalkit_task_group_compute_heval_and_eval_broker_end_to_end(tmp_path
             'pred = call(args.base_url, args.model[0], "What color?")',
             'judged = call(args.judge_base_url, args.judge, f"Answer: {pred}")',
             'score = 1.0 if judged.strip() == "A" else 0.0',
-            "out = Path(args.work_dir) / args.model[0]",
+            "out = Path(args.work_dir) / args.model[0] / \"T20261210_test\"",
             "out.mkdir(parents=True, exist_ok=True)",
-            '(out / f"{args.model[0]}_{args.data[0]}_acc.csv").write_text(f"split,Overall\\nnone,{score}\\n", encoding="utf-8")',
+            'acc_file = out / f"{args.model[0]}_{args.data[0]}_acc.csv"',
+            'acc_file.write_text(f"split,Overall\\nnone,{score}\\n", encoding="utf-8")',
+            '# Simulate run.py:1056 top-level convenience symlink',
+            '(out.parent / acc_file.name).symlink_to(Path(out.name) / acc_file.name)',
         ]) + "\n", encoding="utf-8")
 
         digest = "a" * 64

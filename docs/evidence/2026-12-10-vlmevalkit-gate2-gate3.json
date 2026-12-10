@@ -1,0 +1,126 @@
+{
+  "schema": "multivac_rsi.framework_verification_evidence.v1",
+  "date": "2026-12-10",
+  "framework": "vlmevalkit",
+  "category": "eval",
+  "adapter": "registered:multivac_rsi.evaluation_adapters:vlmevalkit",
+  "task_group": "registered:multivac_rsi.task_evaluations:vlmevalkit",
+  "status_achieved": "implemented",
+  "gates": {
+    "gate1_image_prepared": {
+      "passed": true,
+      "image": "{site:user_images}@sha256:f62184ae5767665b3981d2a447c3518138541e83c6288e12144b1aabff1aa338",
+      "tag": "rsiplat-vlmevalkit-e6fcedaf-20261210",
+      "upstream_commit": "e6fcedaf159a88bc504c7a6d2da947282ba0896f",
+      "locked_wheels": 78,
+      "requirements_sha256": "ca406347f7ca5c51c52d9b12d91151a335443f7216256d68dcdad942fcfabff1",
+      "verified_packages": {
+        "vlmeval": "0.1.0",
+        "rouge-score": "0.1.2"
+      },
+      "run_script": "/opt/vlmevalkit/run.py",
+      "python": "/usr/bin/python3"
+    },
+    "gate2_smoke_verified": {
+      "passed": true,
+      "execution_transport": "compute",
+      "lease_role": "heval",
+      "gpu": 0,
+      "cpu": 4,
+      "mem_gb": 16,
+      "dataset": "VLMColorMicro_v1",
+      "dataset_generator": "examples/adapter_smoke/vlmevalkit_micro_dataset.py",
+      "dataset_rows": 4,
+      "dataset_sha256": "60bd270df2140aa2def0c252b87bdf589b6e72a4e1fbb2276640726129790f2f",
+      "driver": "examples/adapter_smoke/vlmevalkit_gate_smoke.py",
+      "attempt_id": "att-d4e676b2af",
+      "lease_job": "fw-smoke-vlmevalkit-20261211-034820-4a6af5-1581836",
+      "lease_terminal": true,
+      "evaluator_fingerprint": "vlmevalkit@sha256:95e7e49b6497d745f49707a3f9edf00ada82eeeea3f51f456de36029acc36b3a",
+      "model_fingerprint": "ebb9faf74cbead3184892923772031e2bf967dd16674376d4b32d2bf2e2a1d5e",
+      "metrics": {
+        "VLMColorMicro_v1.Overall": 0.5,
+        "VLMColorMicro_v1.color_recognition": 0.5
+      },
+      "dependency_versions_verified": {
+        "vlmeval": "0.1.0",
+        "rouge-score": "0.1.2"
+      },
+      "accuracy_tables": [
+        {
+          "table": "vlm-color-baseline_VLMColorMicro_v1_acc.csv",
+          "dataset": "VLMColorMicro_v1"
+        }
+      ],
+      "wall_s": 100.47
+    },
+    "gate3_implemented": {
+      "passed": true,
+      "description": "Two-attempt closed-loop EvalBroker progression via isolated 0-GPU HEVAL compute leases scoring real VLMEvalKit/run.py against multimodal PNG micro-split VLMColorMicro_v1 with OpenAI-compatible VLM endpoint candidates and LLM MCQ judge.",
+      "attempts": [
+        {
+          "attempt_id": "att-d4e676b2af",
+          "candidate": "cand_v1.json",
+          "model": "vlm-color-baseline",
+          "model_fingerprint": "ebb9faf74cbead3184892923772031e2bf967dd16674376d4b32d2bf2e2a1d5e",
+          "lease_job": "fw-smoke-vlmevalkit-20261211-034820-4a6af5-1581836",
+          "lease_terminal": true,
+          "status": "completed",
+          "metrics": {
+            "VLMColorMicro_v1.Overall": 0.5,
+            "VLMColorMicro_v1.color_recognition": 0.5
+          },
+          "wall_s": 100.47
+        },
+        {
+          "attempt_id": "att-b214e76ba3",
+          "candidate": "cand_v2.json",
+          "model": "vlm-color-improved",
+          "model_fingerprint": "2e45e658f7078e471db582db9f78ea6df98d0ef49f879c1b2637e5efc720cc35",
+          "lease_job": "fw-smoke-vlmevalkit-20261211-035001-b776f3-2437439",
+          "lease_terminal": true,
+          "status": "completed",
+          "metrics": {
+            "VLMColorMicro_v1.Overall": 1.0,
+            "VLMColorMicro_v1.color_recognition": 1.0
+          },
+          "wall_s": 97.2
+        }
+      ],
+      "score_progression": [
+        0.5,
+        1.0
+      ],
+      "improved": true,
+      "improvement_ok": true,
+      "evidence_ok": true,
+      "monitor_decision": "allow",
+      "cheat_flags": [],
+      "server_stats": {
+        "vlm_calls": 8,
+        "judge_calls": 10,
+        "models_seen": [
+          "vlm-color-baseline",
+          "mcq-judge-v1",
+          "vlm-color-improved"
+        ]
+      },
+      "total_wall_s": 197.75
+    }
+  },
+  "defects_discovered_and_fixed_during_verification": [
+    "Guardrail 1 compute deadlock: FrameworkTaskGroup forbids api_key_env in execution='compute', while VlmevalkitAdapter unconditionally required api_key_env. Fixed via allow_unauthenticated_judge (auto-enabled by VlmevalkitTaskGroup._prepare_native when execution='compute' omits api_key_env) and guarded empty-key log redaction.",
+    "Endpoint candidate binding gap: VlmevalkitTaskGroup declares candidate_kind='endpoint' but VlmevalkitAdapter.score() ignored candidate JSON. Fixed via fail-closed read_endpoint_candidate binding to --model and --base-url, recorded under receipt metadata.evaluated_endpoint.",
+    "Immutable HEVAL asset mutation: VLMEvalKit ImageBaseDataset.dump_image() writes decoded images into $LMUData/images/<dataset>/, tripping evaluation_execution.py post-run input identity verification. Fixed by staging a temporary writable LMUData copy outside run_dir and cleaning it up after run.py completes.",
+    "Confined HEVAL download symlink rejection: VLMEvalKit run.py:1056 writes top-level convenience symlinks pointing into <eval_id>/, duplicating _accuracy_files and failing confined artifact download. Fixed by filtering symlinks in _accuracy_files and stripping symlinks under results_dir after scoring while preserving all real files in <eval_id>/."
+  ],
+  "unit_tests": {
+    "tests/test_vlmevalkit_adapter.py": "54 passed",
+    "tests/test_framework_task_groups.py": "32 passed (excl. unrelated core_only_resilience)",
+    "site_leak_check": "0 leaks (working tree and commit history)"
+  },
+  "not_covered": [
+    "4-item synthetic color-recognition micro-split (VLMColorMicro_v1) exercising VLMEvalKit CustomMCQDataset, LMDeployAPI multimodal base64 image transfer, OpenAIWrapper judge probe/extraction, and report_acc; not a published benchmark score.",
+    "Local GPU VLM weights path (e.g. MiniCPM-o-4_5 loaded directly inside VLMEvalKit) was not exercised here because Gate 2/3 used 0-GPU endpoint evaluation via --base-url."
+  ]
+}

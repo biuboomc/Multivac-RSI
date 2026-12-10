@@ -75,7 +75,9 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
+import tempfile
 import sys
 from typing import Mapping
 
@@ -227,9 +229,21 @@ def protocol_fingerprint(target: Mapping) -> str:
         json.dumps(identity, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
+def _strip_symlinks(root: Path) -> None:
+    """Remove convenience symlinks created by VLMEvalKit's run.py inside work_dir.
+
+    ``run.py`` creates top-level symlinks pointing into ``<eval_id>/`` alongside
+    the real files.  Confined compute downloads refuse symlinks, and the real
+    files already live under ``<eval_id>/``.
+    """
+    for item in list(Path(root).rglob("*")):
+        if item.is_symlink():
+            item.unlink()
+
+
 def _accuracy_files(results_dir: Path) -> list[Path]:
     """VLMEvalKit's own accuracy tables, named ``<predictions>_acc.csv``."""
-    found = sorted(path for path in Path(results_dir).rglob("*_acc.csv"))
+    found = sorted(path for path in Path(results_dir).rglob("*_acc.csv") if not path.is_symlink())
     if not found:
         raise VlmevalkitRuntimeError(
             "VLMEvalKit wrote no accuracy table; evaluate_heuristic dumps one as "
@@ -515,20 +529,36 @@ class VlmevalkitAdapter:
         # The one place the key is handled, and it is a child environment rather
         # than an argv element or anything written to disk.
         env[KEY_VARIABLE] = key if key else "EMPTY"
+        temp_lmu: tempfile.TemporaryDirectory | None = None
         if self.lmudata:
-            env[DATA_VARIABLE] = self.lmudata
-        observed_versions = self._verify_versions(run, env)
+            lmu_src = Path(self.lmudata)
+            if lmu_src.is_dir():
+                # VLMEvalKit writes decoded images under $LMUData/images/<dataset>/.
+                # Stage a temporary writable copy outside run_dir so immutable HEVAL
+                # assets stay untouched and decoded images are not uploaded back.
+                temp_lmu = tempfile.TemporaryDirectory(prefix="vlmevalkit_lmudata_")
+                lmu_work = Path(temp_lmu.name) / "LMUData"
+                shutil.copytree(lmu_src, lmu_work)
+                env[DATA_VARIABLE] = str(lmu_work)
+            else:
+                env[DATA_VARIABLE] = self.lmudata
         try:
-            proc = subprocess.run(
-                self._argv(results_dir=results_dir, endpoint_override=endpoint_override),
-                cwd=str(run), env=env, capture_output=True, text=True,
-                timeout=self.timeout_s, check=False)
-        except subprocess.TimeoutExpired as exc:
-            for name, value in (("stdout.log", exc.stdout), ("stderr.log", exc.stderr)):
-                text = value.decode("utf-8", errors="replace") if isinstance(value, bytes) else (value or "")
-                (run / name).write_text(_redact(text), encoding="utf-8")
-            raise VlmevalkitRuntimeError(
-                f"VLMEvalKit timed out after {self.timeout_s}s") from exc
+            observed_versions = self._verify_versions(run, env)
+            try:
+                proc = subprocess.run(
+                    self._argv(results_dir=results_dir, endpoint_override=endpoint_override),
+                    cwd=str(run), env=env, capture_output=True, text=True,
+                    timeout=self.timeout_s, check=False)
+            except subprocess.TimeoutExpired as exc:
+                for name, value in (("stdout.log", exc.stdout), ("stderr.log", exc.stderr)):
+                    text = value.decode("utf-8", errors="replace") if isinstance(value, bytes) else (value or "")
+                    (run / name).write_text(_redact(text), encoding="utf-8")
+                raise VlmevalkitRuntimeError(
+                    f"VLMEvalKit timed out after {self.timeout_s}s") from exc
+        finally:
+            if temp_lmu is not None:
+                temp_lmu.cleanup()
+            _strip_symlinks(results_dir)
         combined = (proc.stdout or "") + (proc.stderr or "")
         for name, text in (("stdout.log", proc.stdout), ("stderr.log", proc.stderr)):
             (run / name).write_text(_redact(text), encoding="utf-8")

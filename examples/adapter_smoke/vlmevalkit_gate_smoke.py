@@ -171,7 +171,7 @@ def main() -> int:
     parser.add_argument("--local", action="store_true", help="Dry-run on LocalProcessBackend")
     parser.add_argument("--namespace", default="", help="Override rjob namespace (from site profile cpu_namespace)")
     parser.add_argument("--charged-group", default="", help="Override rjob charged group (from site profile cpu_charged_group)")
-    parser.add_argument("--private-machine", default="", help="Override rjob private_machine selector")
+    parser.add_argument("--private-machine", default=None, help="Override rjob private_machine selector")
     parser.add_argument("--cpu", type=int, default=4)
     parser.add_argument("--mem-gb", type=int, default=16)
     parser.add_argument("--timeout-s", type=int, default=600)
@@ -223,9 +223,11 @@ def main() -> int:
         "lease": {"gpu": 0, "cpu": args.cpu, "mem_gb": args.mem_gb, "timeout_s": args.timeout_s + 120},
         "timeout_s": args.timeout_s,
         "ready_timeout_s": args.ready_timeout_s,
+        "env": {"LITELLM_LOCAL_MODEL_COST_MAP": "True"},
         "assets": assets,
         "vlmevalkit": {
             "commit": args.commit,
+            "dependencies": {"vlmeval": "0.1.0", "rouge-score": "0.1.2"},
             "script": script_ref,
             "lmudata": "{asset:lmudata}",
             "judge": "mcq-judge-v1",
@@ -277,8 +279,9 @@ def main() -> int:
         if args.namespace:
             rjob_opts["namespace"] = args.namespace
             rjob_opts["ssh_namespace"] = args.namespace
-        if args.private_machine:
+        if args.private_machine is not None:
             rjob_opts["private_machine"] = args.private_machine
+        rjob_opts["rsi_host_root"] = str(out)
         rjob_opts["job_prefix"] = "fw-smoke-vlmevalkit"
         rjob_opts["worker_python_by_image"] = {args.image: args.python}
         backend = RjobRlaunchBackend(**rjob_opts)
