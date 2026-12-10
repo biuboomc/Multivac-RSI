@@ -5,13 +5,14 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "multivac-rsi-trainers-builtin"
 version = "0.1.0"
-description = "Built-in training framework adapters (LLaMA-Factory, ms-swift, TRL, Unsloth, Megatron-LM, LitGPT) for multivac_rsi."
+description = "Built-in training framework adapters (LLaMA-Factory, ms-swift, TRL, Unsloth, Megatron-LM, LitGPT, Axolotl) for multivac_rsi."
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "biuboomc" }]
 dependencies = ["multivac-rsi"]
 
 [project.entry-points."multivac_rsi.trainers"]
+axolotl = "multivac_rsi_trainers_builtin.axolotl:registration"
 litgpt = "multivac_rsi_trainers_builtin.litgpt:registration"
 llamafactory = "multivac_rsi_trainers_builtin.llamafactory:registration"
 megatron_lm = "multivac_rsi_trainers_builtin.megatron_lm:registration"
