@@ -144,7 +144,7 @@ def test_inference_ep_discovery_and_fail_closed_duplicates(monkeypatch):
     assert empty_registry.names("inference") == ()
 
     registry = inference_runtime.default_inference_registry(discover=True)
-    assert registry.names("inference") == ("llama_cpp", "lmdeploy", "mlx_lm", "sglang", "tgi", "vllm_batch")
+    assert registry.names("inference") == ("llama_cpp", "lmdeploy", "mlx_lm", "sglang", "tensorrt_llm", "tgi", "vllm_batch")
 
     dup_eps = [
         SimpleNamespace(name="vllm_batch", value="a:reg", load=lambda: (lambda cfg: None)),
