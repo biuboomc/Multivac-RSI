@@ -736,6 +736,10 @@ def offline_plan_env(
         if key in merged and merged[key] != '1':
             raise ValueError(f'{key} must be "1" (or omitted) for offline training units')
         merged[key] = '1'
+    # Avoid EXDEV cross-device link errors from Triton/Inductor FileCacheManager on
+    # overlay/GPFS $HOME mounts when RL kernels use @torch.compile (e.g. slime).
+    merged.setdefault('TRITON_CACHE_DIR', '/tmp/rsi_triton_cache')
+    merged.setdefault('TORCHINDUCTOR_CACHE_DIR', '/tmp/rsi_inductor_cache')
     if extra:
         for k, v in extra.items():
             merged.setdefault(str(k), str(v))
@@ -884,6 +888,41 @@ def rl_input_contract(
 
 #: Shared container-side helper snippet embedded into RL adapter preludes.
 RL_CONTAINER_HELPERS = '''
+def _patch_triton_same_dir_cache():
+    try:
+        import os, pathlib, tempfile
+        from triton.runtime.cache import FileCacheManager
+    except Exception:
+        return
+    if getattr(FileCacheManager, "_rsi_same_dir_patched", False):
+        return
+    def _same_dir_put(self, data, filename, binary=True):
+        if not self.cache_dir:
+            raise RuntimeError("Triton cache directory is unavailable")
+        binary = isinstance(data, bytes)
+        if not binary:
+            data = str(data)
+        destination = pathlib.Path(self._make_path(filename))
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="wb" if binary else "w",
+                dir=destination.parent,
+                prefix=".rsi-triton-",
+                delete=False,
+                **({} if binary else {"encoding": "utf-8"}),
+            ) as stream:
+                temporary = pathlib.Path(stream.name)
+                stream.write(data)
+            os.replace(temporary, destination)
+            return str(destination)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+    FileCacheManager.put = _same_dir_put
+    FileCacheManager._rsi_same_dir_patched = True
+
 def _strip_output_symlinks(root):
     import os
     for cur, dirs, files in os.walk(root):
