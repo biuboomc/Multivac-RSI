@@ -373,3 +373,72 @@ def test_integration_provision_exec_copy_destroy(tmp_path):
         if h is not None:
             backend.destroy(h)
             assert backend.status(h) == BackendState.GONE
+
+
+def test_write_normalized_tar_normalizes_uid_gid_and_owner_permissions(tmp_path):
+    import io
+    import tarfile
+    from multivac_rsi.compute.backends.docker import _write_normalized_tar
+
+    src_dir = tmp_path / "inst"
+    src_dir.mkdir()
+    script = src_dir / "run.sh"
+    script.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+    script.chmod(0o555)
+    readonly = src_dir / "data.txt"
+    readonly.write_text("hello", encoding="utf-8")
+    readonly.chmod(0o444)
+
+    buf = io.BytesIO()
+    _write_normalized_tar(src_dir, arcname="inst", uid=0, gid=0, stream=buf)
+    with tarfile.open(fileobj=buf, mode="r") as tar:
+        members = {m.name: m for m in tar.getmembers()}
+    assert set(members) == {"inst", "inst/run.sh", "inst/data.txt"}
+    for m in members.values():
+        assert m.uid == 0 and m.gid == 0
+        assert m.uname == "" and m.gname == ""
+    assert (members["inst"].mode & 0o700) == 0o700
+    assert (members["inst/run.sh"].mode & 0o700) == 0o700
+    assert (members["inst/data.txt"].mode & 0o600) == 0o600
+
+
+def test_copy_in_streams_normalized_tar_for_container_runtime_uid(tmp_path):
+    import io
+    import tarfile
+    import time
+    from multivac_rsi.compute.backend import Handle
+    from multivac_rsi.compute.backends.docker import _Unit, build_cp_in_stream_argv
+
+    backend = DockerSiblingBackend(docker_bin=["docker"], detect=False)
+    h = Handle("docker-norm")
+    backend._units[h] = _Unit(
+        container_id="cid123", name="n", image="img", created=time.monotonic(),
+        state=BackendState.RUNNING,
+    )
+    src = tmp_path / "inst"
+    src.mkdir()
+    (src / "a.txt").write_text("payload", encoding="utf-8")
+
+    seen_calls: list[list[str]] = []
+    captured_members: list[tarfile.TarInfo] = []
+
+    def fake_run(argv, **kwargs):
+        seen_calls.append(list(argv))
+        if "exec" in argv and "id -u; id -g" in " ".join(argv):
+            return MagicMock(returncode=0, stdout="10001\n10001\n", stderr="")
+        if "cp" in argv and "-" in argv:
+            with tarfile.open(fileobj=io.BytesIO(kwargs["stdin"].read()), mode="r") as tar:
+                captured_members.extend(tar.getmembers())
+            return MagicMock(returncode=0, stdout="", stderr="")
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    with patch("multivac_rsi.compute.backends.docker.subprocess.run", side_effect=fake_run):
+        backend.copy_in(h, str(src), "/job/instances/a")
+        backend.copy_in(h, str(src), "/job/instances/b")
+
+    assert build_cp_in_stream_argv(
+        docker_bin=["docker"], container_id="cid123", dst_parent="/job/instances"
+    ) in seen_calls
+    assert sum(1 for c in seen_calls if "id -u; id -g" in " ".join(c)) == 1
+    assert captured_members
+    assert all(m.uid == 10001 and m.gid == 10001 for m in captured_members)

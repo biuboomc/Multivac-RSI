@@ -1079,6 +1079,17 @@ class RunConfig:
             raise ValueError("compute plugins cannot shadow built-in backend names")
         if self.backend not in set(available()) | selected:
             raise ValueError("compute.backend is neither built-in nor explicitly selected")
+        ws_root = (self.backend_options or {}).get("workspace_root")
+        if isinstance(ws_root, str) and ws_root.strip():
+            resolved_ws = Path(ws_root).expanduser().resolve(strict=False)
+            resolved_run = Path(self.run_dir).expanduser().resolve(strict=False)
+            if resolved_ws != resolved_run:
+                raise ValueError(
+                    "compute.options.workspace_root must resolve to run_dir (%s), got %s "
+                    "(each lease allocates a direct child under workspace_root, which "
+                    "submission_workspace requires to be a direct child of run_dir)"
+                    % (resolved_run, resolved_ws)
+                )
         # Two things a run owner could not learn from a configuration that
         # checks out, printed rather than refused because neither is an error.
         #

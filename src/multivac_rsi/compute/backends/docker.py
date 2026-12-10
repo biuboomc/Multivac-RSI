@@ -27,6 +27,8 @@ from __future__ import annotations
 import os
 import shlex
 import subprocess
+import tarfile
+import tempfile
 import threading
 import time
 import uuid
@@ -225,6 +227,46 @@ def build_cp_in_argv(
     return [*docker_bin, "cp", src, f"{container_id}:{dst}"]
 
 
+def build_cp_in_stream_argv(
+    *, docker_bin: Sequence[str], container_id: str, dst_parent: str
+) -> list[str]:
+    return [*docker_bin, "cp", "-", f"{container_id}:{dst_parent}"]
+
+
+def _write_normalized_tar(
+    src_path: Path,
+    *,
+    arcname: str,
+    uid: int,
+    gid: int,
+    stream,
+) -> None:
+    """Pack ``src_path`` into ``stream`` with container-consistent ownership.
+
+    Raw ``docker cp <host_path> <cid>:<dst>`` preserves the host user's UID/GID
+    inside the container. Under ``--cap-drop ALL`` (no ``CAP_DAC_OVERRIDE``),
+    container processes running as a different UID (including UID 0 when the
+    host user is non-root) get ``EACCES`` when modifying or deleting copied
+    directories. Normalizing tar ownership to the container's runtime UID/GID
+    preserves ``--cap-drop ALL`` across all host/container UID combinations.
+    """
+    def _normalize(info: tarfile.TarInfo) -> tarfile.TarInfo:
+        info.uid = uid
+        info.gid = gid
+        info.uname = ""
+        info.gname = ""
+        if info.isdir():
+            info.mode = (info.mode & 0o7777) | 0o700
+        elif info.isfile():
+            info.mode = (info.mode & 0o7777) | 0o600
+        return info
+
+    with tarfile.open(fileobj=stream, mode="w") as archive:
+        archive.add(str(src_path), arcname=arcname, recursive=True, filter=_normalize)
+    stream.flush()
+    stream.seek(0)
+
+
 def build_cp_out_argv(
     *, docker_bin: Sequence[str], container_id: str, src: str, dst: str
 ) -> list[str]:
@@ -310,6 +352,7 @@ class _Unit:
     policy_env: dict[str, str] = field(default_factory=dict)
     workspace: Path | None = None
     logs: list[tuple[float, str]] = field(default_factory=list)
+    runtime_uid_gid: tuple[int, int] | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
 
 
@@ -441,16 +484,19 @@ class DockerSiblingBackend:
         timeout_s: float | None = 60,
         check: bool = False,
         text: bool = True,
+        stdin=None,
     ) -> subprocess.CompletedProcess[str]:
+        run_kwargs = dict(
+            capture_output=True,
+            text=text,
+            encoding="utf-8" if text else None,
+            errors="replace" if text else None,
+            timeout=timeout_s,
+        )
+        if stdin is not None:
+            run_kwargs["stdin"] = stdin
         try:
-            proc = subprocess.run(
-                argv,
-                capture_output=True,
-                text=text,
-                encoding="utf-8" if text else None,
-                errors="replace" if text else None,
-                timeout=timeout_s,
-            )
+            proc = subprocess.run(argv, **run_kwargs)
         except FileNotFoundError as e:
             raise BackendError(f"docker CLI missing: {e}") from e
         except subprocess.TimeoutExpired as e:
@@ -634,13 +680,37 @@ class DockerSiblingBackend:
             exit_code=code, stdout=out, stderr=err, duration_s=dt, timed_out=timed_out
         )
 
+    def _runtime_uid_gid(self, u: _Unit) -> tuple[int, int]:
+        if u.runtime_uid_gid is not None:
+            return u.runtime_uid_gid
+        argv = build_exec_argv(
+            docker_bin=self._bin(),
+            container_id=u.container_id,
+            argv=["sh", "-c", "id -u; id -g"],
+            env={},
+            workdir=None,
+        )
+        try:
+            proc = self._run_cli(argv, timeout_s=15, check=False)
+        except BackendError:
+            u.runtime_uid_gid = (0, 0)
+            return u.runtime_uid_gid
+        lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
+        if proc.returncode == 0 and len(lines) >= 2 and lines[0].isdigit() and lines[1].isdigit():
+            u.runtime_uid_gid = (int(lines[0]), int(lines[1]))
+        else:
+            u.runtime_uid_gid = (0, 0)
+        return u.runtime_uid_gid
+
     def copy_in(self, h: Handle, src: str, dst: str) -> None:
         u = self._unit(h)
         src_path = Path(src)
         if not src_path.exists():
             raise BackendError(f"copy_in: {src} missing")
+        dst_posix = PurePosixPath(dst.replace("\\", "/"))
+        parent = dst_posix.parent.as_posix()
+        arcname = dst_posix.name
         # Ensure parent directory exists inside the container (docker cp requires it).
-        parent = str(Path(dst).parent).replace("\\", "/")
         if parent and parent not in (".", "/"):
             mkdir_argv = build_exec_argv(
                 docker_bin=self._bin(),
@@ -650,10 +720,22 @@ class DockerSiblingBackend:
                 workdir=None,
             )
             self._run_cli(mkdir_argv, timeout_s=30, check=True)
-        argv = build_cp_in_argv(
-            docker_bin=self._bin(), container_id=u.container_id, src=src, dst=dst
-        )
-        self._run_cli(argv, timeout_s=120, check=True)
+        if not arcname:
+            argv = build_cp_in_argv(
+                docker_bin=self._bin(), container_id=u.container_id, src=src, dst=dst
+            )
+            self._run_cli(argv, timeout_s=120, check=True)
+        else:
+            uid, gid = self._runtime_uid_gid(u)
+            target_parent = parent if parent and parent != "." else "/"
+            argv = build_cp_in_stream_argv(
+                docker_bin=self._bin(), container_id=u.container_id, dst_parent=target_parent
+            )
+            with tempfile.TemporaryFile() as tar_stream:
+                _write_normalized_tar(
+                    src_path, arcname=arcname, uid=uid, gid=gid, stream=tar_stream
+                )
+                self._run_cli(argv, timeout_s=120, check=True, stdin=tar_stream)
         self._append_log(u, f"copy_in {src} -> {dst}")
 
     def copy_out(self, h: Handle, src: str, dst: str) -> None:
@@ -760,6 +842,7 @@ __all__ = [
     "DEFAULT_RUNNER_IMAGE",
     "DockerSiblingBackend",
     "build_cp_in_argv",
+    "build_cp_in_stream_argv",
     "build_cp_out_argv",
     "build_exec_argv",
     "build_inspect_status_argv",
