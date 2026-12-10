@@ -15,5 +15,6 @@
   "bf16": true,
   "save_strategy": "steps",
   "logging_steps": 1,
-  "save_steps": 6
+  "save_steps": 6,
+  "chat_template": "chatml"
 }
