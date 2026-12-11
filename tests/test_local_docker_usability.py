@@ -376,3 +376,46 @@ def test_launch_example_allows_external_base_config_for_caller_config_and_base_p
     lower_bound = bound["task_setup"]["options"]["evaluation"]["options"]["base_config"]
     assert isinstance(lower_bound, dict)
     assert "REPLACE_WITH_EGRESS_PROXY" not in json.dumps(lower_bound)
+# --- PITFALL-024: Unexpanded template options must not silently break capability/image probing ---
+
+def test_backend_capabilities_and_resolve_image_handle_unexpanded_template_options():
+    # Regression guard for PITFALL-024: RunConfig.load passes {"workspace_root": "{run_dir}"}
+    # before path expansion; probing static capabilities must not swallow ValueError and return False.
+    assert backend_supports_local_image_ids("docker", {"workspace_root": "{run_dir}"}) is True
+    assert backend_supports_direct_ssh("docker", {"workspace_root": "{run_dir}"}) is False
+
+    fake_id = subprocess.CompletedProcess(
+        args=["docker", "image", "inspect"], returncode=0, stdout=f"[]|{LOCAL_IMAGE_ID}\n", stderr=""
+    )
+    with patch("multivac_rsi.compute.backends.docker.subprocess.run", return_value=fake_id):
+        resolved = resolve_backend_image(
+            "docker",
+            "multivac-rsi-agent-runner:codex",
+            {"workspace_root": "{run_dir}", "docker_bin": ["docker"]},
+        )
+    assert resolved == LOCAL_IMAGE_ID
+
+
+def test_run_config_load_with_unexpanded_workspace_root_accepts_local_image_id(tmp_path):
+    from multivac_rsi.run_config import SCHEMA, RunConfig
+
+    run_dir = tmp_path / "run1"
+    cfg_path = tmp_path / "local_docker_run.json"
+    cfg_path.write_text(json.dumps({
+        "schema_version": SCHEMA,
+        "package": str(REPO_ROOT / "examples/task_packages/fewshots_p006"),
+        "run_dir": str(run_dir),
+        "compute": {"backend": "docker", "options": {"workspace_root": "{run_dir}"}},
+        "agent": {
+            "transport": "compute_worker",
+            "harness": "codex",
+            "driver": {"kind": "openai_compatible", "base_url": "https://api.example/v1", "model": "m", "api_key_env": "K", "api_protocol": "responses", "output_limit_parameter": "max_output_tokens"},
+            "worker": {
+                "image": LOCAL_IMAGE_ID,
+                "gate": {"listen": "tcp://127.0.0.1:0", "advertise_host": "host.docker.internal"},
+            },
+        },
+        "task_setup": {"plugin": "configured", "options": {}},
+    }), encoding="utf-8")
+    loaded = RunConfig.load(cfg_path)
+    assert loaded.worker["image"] == LOCAL_IMAGE_ID

@@ -501,3 +501,79 @@ server-proxy 或 Web 框架的引用，`pyproject.toml` 里也没有。所以下
 | 运行用的是旧代码 | 启动器只归档已提交的 HEAD；先提交，再启动 |
 | 控制器机器内存不足 | 一次只启动一个运行或一个层栈，用 `free -m` 自查 |
 | worker 镜像里的平台版本与控制器不一致 | 同步 `docker/agent-runner/wheels/` 下的 wheel，或用 `agent.worker.runtime_source_root` 下发快照源码 |
+---
+
+## 11. 单机本地容器部署与 42 套框架镜像实战手册
+
+如果你是外部开发者，想在自己的 Linux 机器或 macOS（Apple Silicon）笔记本上**免私有镜像仓库**快速跑起单层或 L3 多层 RSI 闭环，直接按下面 4 步即可：
+
+### 11.1 环境准备（macOS Colima / Linux Docker）
+1. **Python >= 3.10**（推荐 3.12；macOS 自带 Python 3.9 不满足要求，请用 `brew install python@3.12` 或 `uv` 建虚拟环境）。
+2. **安装平台与内置插件**：
+   ```bash
+   git clone https://github.com/biuboomc/rsi-platform.git && cd rsi-platform
+   pip install -e .      -e plugins/multivac-rsi-trainers-builtin      -e plugins/multivac-rsi-inferencers-builtin      -e plugins/multivac-rsi-serving-builtin      -e plugins/multivac-rsi-evals-frameworks      -e plugins/multivac-rsi-evals-solvers
+   ```
+3. **macOS 使用 Colima 时的两个关键参数**：
+   - Colima 默认只挂载 `$HOME` 且磁盘偏小；如果工作目录不在 `$HOME` 下或要构建多个镜像，启动时务必指定：
+     ```bash
+     colima start --cpu 4 --memory 8 --disk 20 --mount /path/to/your/rsi-workspace:w
+     ```
+   - 清理掉环境变量里可能残留的旧集群变量（如 `unset RSIPLAT_RJOB_SSH_IDENTITY`）。
+
+### 11.2 写一份最小可用本地 `site.json`
+复制到 `~/.config/multivac-rsi/site.json`（笔记本磁盘通常为 256–512 GiB，记得调低默认的 300 GiB 空间下限）：
+```json
+{
+  "schema_version": "multivac_rsi.site.v1",
+  "control_host": "127.0.0.1",
+  "snapshots_root": "/abs/path/to/snapshots",
+  "runs_root": "/abs/path/to/runs",
+  "records_root": "/abs/path/to/records",
+  "tmp_root": "/abs/path/to/tmp",
+  "python": "/abs/path/to/.venv/bin/python",
+  "credential_files": {
+    "RSI_DRIVER_KEY": "/abs/path/to/your_api_key.txt"
+  },
+  "storage": {
+    "min_free_bytes": 5368709120,
+    "warn_free_bytes": 10737418240
+  },
+  "values": {
+    "llm_gateway": "https://your-openai-or-anthropic-gateway/v1"
+  }
+}
+```
+
+### 11.3 构建 Agent 沙箱镜像（5 套内置 Harness，双架构 `amd64` / `arm64`）
+按习惯挑一个目标构建（或一次构齐全部 5 个的 `full-online`）：
+```bash
+# 可选目标：pi | codex | opencode | claude-code | dsh | full-online
+docker build -f docker/agent-runner/Dockerfile --target codex   -t multivac-rsi-agent-runner:codex .
+```
+- **免私有 `registry:2`**：当算力后端声明 `Capabilities.local_image_ids=True`（如内置 `docker` 后端）时，在配置里直接写本地 tag（如 `"multivac-rsi-agent-runner:codex"`）或本地不可变 Image ID（`docker image inspect --format '{{.Id}}' ...` 得到的 `sha256:<64位hex>`）即可；启动时平台会通过后端协议自动解析并钉死为不可变摘要写入 `launch.json`。
+- **多机集群（如 `rjob`）**：远程后端不支持裸本地 Image ID，仍需 `docker push` 到集群仓库并填写 `<registry>/<repo>@sha256:<64位hex>`。
+
+### 11.4 按需获取 42 套训练 / 推理 / 评测框架镜像（用哪个建哪个）
+所有 42 个框架均已在 [`docker/frameworks/`](../docker/frameworks/README.md)（索引表 [`manifest.json`](../docker/frameworks/manifest.json)）提供**零私有仓库依赖**的公开构建配方：
+- **纯 CPU 框架**（`llama_cpp`、`ollama`、`triton_server`、`lm_eval_harness`、`opencompass`、`evalscope`、`lighteval`、`inspect_ai`、`harbor`、`ragas`、`deepeval`、`promptfoo`、`guidellm`、`genai_perf`）：直接一行构建，Mac 与普通 Linux 均可运行：
+  ```bash
+  docker build -f docker/frameworks/Dockerfile.evaluation --target evalscope     -t multivac-rsi-framework:evalscope .
+  ```
+- **GPU 训练 / 推理框架**（13 个训练 + `lmdeploy`/`ray_serve`/`vlmevalkit`/`lmms_eval`）：在 NVIDIA GPU Linux 机器上先建一次共享底座，再按需构建目标框架：
+  ```bash
+  docker build -f docker/frameworks/Dockerfile.gpu-base --target gpu-base     -t multivac-rsi-framework:gpu-base .
+  docker build -f docker/frameworks/Dockerfile.training --target verl     -t multivac-rsi-framework:verl .
+  ```
+- **上游已有官方大镜像的框架**（`vllm`、`sglang`、`tensorrt_llm`、`triton_server`、`tgi`、`ollama`）：可直接 `docker pull` 官方地址，或用 `docker/frameworks/Dockerfile.inference` 对应 target 构建验证。
+
+### 11.5 本地容器运行配置要点与高频排障速查
+
+| 场景 / 报错 | 原因与标准配法 |
+| :--- | :--- |
+| `evaluation workspace must be a separate direct run child` | `compute.options.workspace_root` 必须设为 `"{run_dir}"`（不能设成 `"{run_dir}/workspace"`）。 |
+| 多层 L2/L3 预检报 `lower_ssh=true` 不兼容 | 本地容器无 `sshd`（后端不实现 `DirectSshBackend`），在多层配置中设 `"lower_ssh": false`。 |
+| 容器内连宿主代理失败 | `DockerSiblingBackend` 已对非离线容器自动注入 `--add-host host.docker.internal:host-gateway`；配置中 `advertise_host` 填 `"host.docker.internal"` 即可。 |
+| 复用内置示例作 L3 `base_config` 报缺少 `egress_proxy` | 通过 `--config <外部配置>` 启动时，既可以直接把 `base_config` 指向自己的外部 `.json` 文件，也可以在 `base_patch` 中将 `HTTP_PROXY`/`HTTPS_PROXY` 置为 `null`（平台会在占位符检查前先应用清理）。 |
+| 笔记本提示剩余磁盘低于 `300 GiB` | 在 `site.json` 的 `storage` 块调低 `min_free_bytes` 与 `warn_free_bytes`。 |
+| 推送代码前检查隐私与站点信息泄露 | 运行 `python scripts/site_leak_check.py .` 与 `python scripts/site_leak_check.py --history HEAD`。 |

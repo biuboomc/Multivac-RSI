@@ -1132,6 +1132,14 @@ Said plainly, because it decides what you can claim from a run:
   [supported tasks](SUPPORTED_TASKS.md), and
   [release notes](RELEASE_NOTES.md), where what is unproven comes first.
 
+### Local container deployments & public framework Dockerfiles
+
+- **Zero-registry local container runs**: any compute backend declaring `Capabilities.local_image_ids=True` (such as the built-in `docker` backend) accepts locally built tags or immutable local Image IDs (`sha256:<64hex>`). At launch time `scripts/launch_example.py` asks the backend's `resolve_image()` method to pin local tags to their immutable digest/ID before writing `launch.json`; remote backends (`rjob`, etc.) continue to require registry-qualified `<registry>/<repo>@sha256:<64hex>` references.
+- **Multi-arch Agent runner targets**: `docker/agent-runner/Dockerfile` provides `linux/amd64` + `linux/arm64` targets for all 5 built-in harnesses (`pi`, `codex`, `opencode`, `claude-code`, `dsh`, and `full-online`) with `--cap-drop ALL`-compatible `/workspace` permissions.
+- **Public Dockerfiles for all 42 frameworks**: see [`docker/frameworks/README.md`](../docker/frameworks/README.md) and [`docker/frameworks/manifest.json`](../docker/frameworks/manifest.json) for self-contained `Dockerfile.gpu-base`, `Dockerfile.training`, `Dockerfile.inference`, and `Dockerfile.evaluation` recipes (no private registry required).
+- **Local Docker config checklist**: set `compute.options.workspace_root` to `"{run_dir}"`, set `lower_ssh: false` for layered runs on backends without `DirectSshBackend`, lower `storage.min_free_bytes` in `site.json` on 256–512 GiB laptops, and on macOS Colima pass `--disk 20 --mount <workspace>:w` when your workspace lives outside `$HOME`. See [`docs/DEPLOYMENT_GUIDE.md`](DEPLOYMENT_GUIDE.md) §11 for the full walkthrough.
+
+
 ## Appendix A — command names with and without an install
 
 Both forms run the same entry point. The module form needs `PYTHONPATH=src` and

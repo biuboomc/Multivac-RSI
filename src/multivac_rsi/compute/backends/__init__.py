@@ -104,24 +104,49 @@ def backend_factory(name: str) -> Callable[..., ComputeBackend]:
     return factory
 
 
+def _has_unexpanded_template(value: Any) -> bool:
+    """True when an option value still contains an unexpanded {placeholder} template string."""
+    if isinstance(value, str):
+        return "{" in value and "}" in value
+    if isinstance(value, dict):
+        return any(_has_unexpanded_template(v) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_has_unexpanded_template(v) for v in value)
+    return False
+
+
 def _probe_backend_instance(name: str, options: Any = None, *, for_cli: bool = False) -> Any:
-    """Instantiate a backend conservatively for static capability or image-resolution queries."""
+    """Instantiate a backend conservatively for static capability or image-resolution queries.
+
+    Unexpanded template options such as ``{"workspace_root": "{run_dir}"}`` are
+    omitted during probing so capability/image-resolution queries succeed before
+    runtime path expansion.
+    """
     import inspect
     factory = backend_factory(name)
     kwargs: dict[str, Any] = {}
+    fallback_kwargs: dict[str, Any] = {}
     opts = dict(options) if isinstance(options, dict) else {}
     try:
         sig = inspect.signature(factory)
         params = sig.parameters
         accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
         for k, v in opts.items():
+            if _has_unexpanded_template(v):
+                continue
             if accepts_var_kw or k in params:
                 kwargs[k] = v
-        if not for_cli and "detect" in params and "detect" not in kwargs:
-            kwargs["detect"] = False
+        if not for_cli and "detect" in params:
+            kwargs.setdefault("detect", False)
+            fallback_kwargs["detect"] = False
     except (TypeError, ValueError):
         pass
-    return factory(**kwargs)
+    try:
+        return factory(**kwargs)
+    except (TypeError, ValueError):
+        if kwargs != fallback_kwargs:
+            return factory(**fallback_kwargs)
+        raise
 
 
 def backend_capabilities(name: str, options: Any = None):
