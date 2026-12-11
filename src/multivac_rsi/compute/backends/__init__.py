@@ -115,37 +115,52 @@ def _has_unexpanded_template(value: Any) -> bool:
     return False
 
 
+def _is_probe_filesystem_option(key: str) -> bool:
+    """True for option keys that name host/run directories a backend __init__ may mkdir."""
+    lowered = key.lower()
+    return lowered == "root" or lowered.endswith(("_root", "_dir", "_path", "_mount", "_base"))
+
+
 def _probe_backend_instance(name: str, options: Any = None, *, for_cli: bool = False) -> Any:
     """Instantiate a backend conservatively for static capability or image-resolution queries.
 
-    Unexpanded template options such as ``{"workspace_root": "{run_dir}"}`` are
-    omitted during probing so capability/image-resolution queries succeed before
-    runtime path expansion.
+    Capability/image-resolution probing runs during read-only config validation
+    (before a fresh ``run_dir`` exists), so probing must never pass filesystem
+    directory options (such as ``root``, ``workspace_root``, or
+    ``transfer_temp_root``) or unexpanded ``{placeholder}`` templates that could
+    cause a backend constructor to ``mkdir`` inside ``run_dir``.
     """
     import inspect
     factory = backend_factory(name)
     kwargs: dict[str, Any] = {}
-    fallback_kwargs: dict[str, Any] = {}
+    minimal_kwargs: dict[str, Any] = {}
     opts = dict(options) if isinstance(options, dict) else {}
     try:
         sig = inspect.signature(factory)
         params = sig.parameters
         accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
         for k, v in opts.items():
-            if _has_unexpanded_template(v):
+            if _is_probe_filesystem_option(k) or _has_unexpanded_template(v):
                 continue
             if accepts_var_kw or k in params:
                 kwargs[k] = v
         if not for_cli and "detect" in params:
             kwargs.setdefault("detect", False)
-            fallback_kwargs["detect"] = False
+            minimal_kwargs["detect"] = False
     except (TypeError, ValueError):
         pass
+    if not for_cli:
+        try:
+            return factory(**minimal_kwargs)
+        except (TypeError, ValueError):
+            if kwargs != minimal_kwargs:
+                return factory(**kwargs)
+            raise
     try:
         return factory(**kwargs)
     except (TypeError, ValueError):
-        if kwargs != fallback_kwargs:
-            return factory(**fallback_kwargs)
+        if kwargs != minimal_kwargs:
+            return factory(**minimal_kwargs)
         raise
 
 
@@ -154,6 +169,10 @@ def backend_capabilities(name: str, options: Any = None):
     if not isinstance(name, str) or not name.strip():
         return None
     try:
+        factory = backend_factory(name.strip())
+        static_caps = getattr(factory, "static_capabilities", None)
+        if callable(static_caps):
+            return static_caps()
         inst = _probe_backend_instance(name.strip(), options, for_cli=False)
         caps_fn = getattr(inst, "capabilities", None)
         return caps_fn() if callable(caps_fn) else None

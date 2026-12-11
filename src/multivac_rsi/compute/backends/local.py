@@ -202,7 +202,8 @@ class LocalProcessBackend:
         return False
 
     # ---- Capabilities ----------------------------------------------------
-    def capabilities(self) -> Capabilities:
+    @classmethod
+    def static_capabilities(cls) -> Capabilities:
         return Capabilities(
             name="local-process",
             env_out_of_band=True,
@@ -219,6 +220,9 @@ class LocalProcessBackend:
             # A local process sees this machine's devices directly.
             devices=detect_host_devices(),
         )
+
+    def capabilities(self) -> Capabilities:
+        return self.static_capabilities()
 
     # ---- helpers -----------------------------------------------------------
     def _unit(self, h: Handle) -> _Unit:

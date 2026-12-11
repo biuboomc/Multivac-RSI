@@ -403,13 +403,12 @@ class RunConfig:
                 backend_supports_local_image_ids,
                 resolve_backend_image,
             )
-            expanded_compute_options = expand(options)
-            supports_local_ids = backend_supports_local_image_ids(backend, expanded_compute_options)
+            supports_local_ids = backend_supports_local_image_ids(backend, options)
             worker["image"] = resolve_agent_runner_image(
                 worker.get("image"),
                 allow_local_id=supports_local_ids,
                 image_resolver=(
-                    (lambda img: resolve_backend_image(backend, img, expanded_compute_options))
+                    (lambda img: resolve_backend_image(backend, img, options))
                     if supports_local_ids else None
                 ),
             )

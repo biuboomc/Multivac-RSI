@@ -419,3 +419,40 @@ def test_run_config_load_with_unexpanded_workspace_root_accepts_local_image_id(t
     }), encoding="utf-8")
     loaded = RunConfig.load(cfg_path)
     assert loaded.worker["image"] == LOCAL_IMAGE_ID
+
+
+def test_backend_capability_probing_does_not_create_run_dir_paths(tmp_path):
+    """Probing backend capabilities or image resolution during config.check() must never
+    instantiate a backend with filesystem directory options that mkdir inside a fresh run_dir."""
+    from multivac_rsi.compute.backends import _REGISTRY, register
+
+    nonexistent_root = tmp_path / "fresh-run"
+    nonexistent_transfer = nonexistent_root / "transfer_temp"
+    assert not nonexistent_root.exists()
+
+    assert backend_supports_local_image_ids("local", {"root": str(nonexistent_root)}) is False
+    assert not nonexistent_root.exists()
+
+    class _MkdirOnPathBackend:
+        def __init__(self, *, transfer_temp_root=None, workspace_root=None):
+            if transfer_temp_root:
+                Path(transfer_temp_root).mkdir(parents=True, exist_ok=True)
+            if workspace_root:
+                Path(workspace_root).mkdir(parents=True, exist_ok=True)
+
+        def capabilities(self):
+            return Capabilities(name="mkdir-test", local_image_ids=False)
+
+    register("mkdir-probe-test", _MkdirOnPathBackend)
+    try:
+        assert backend_supports_local_image_ids(
+            "mkdir-probe-test",
+            {
+                "transfer_temp_root": str(nonexistent_transfer),
+                "workspace_root": str(nonexistent_root),
+            },
+        ) is False
+        assert not nonexistent_root.exists()
+        assert not nonexistent_transfer.exists()
+    finally:
+        _REGISTRY.pop("mkdir-probe-test", None)
