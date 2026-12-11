@@ -8,7 +8,8 @@
       "api_key_env": "RSI_DRIVER_KEY",
       "timeout_s": 7200,
       "api_protocol": "messages",
-      "output_limit_parameter": "max_tokens"
+      "output_limit_parameter": "max_tokens",
+      "image_input": true
     },
     "env": {
       "DSH_PERMISSION_MODE": null,
@@ -23,6 +24,11 @@
     },
     "worker": {
       "image": "{site:agent_runner_image}"
+    },
+    "driver_transport": {
+      "options": {
+        "image_tokens_per_image": 5120
+      }
     }
   }
 }

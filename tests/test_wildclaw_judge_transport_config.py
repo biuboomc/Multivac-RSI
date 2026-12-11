@@ -77,3 +77,61 @@ def test_wildclaw_judge_transport_admits_bounded_thinking_across_all_five_config
         }).encode("utf-8")
         with pytest.raises(ValueError):
             bound.bound_request("/chat/completions", oversized_req)
+
+
+def test_vision_agent_fragments_and_wildclaw_accept_configs_admit_inline_images():
+    """Claude Code and Codex agent configs must declare image_input + image_tokens_per_image
+    so multimodal workspace inspection (e.g. Claude Code Read on generated PNGs) is not
+    refused with 400 driver_request_or_usage_invalid by DeclaredApiBound."""
+    from multivac_rsi import declared_driver_bounds
+    from multivac_rsi.agent_driver import AgentDriverSpec
+
+    png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    base_wcw = json.loads((ROOT / "examples/run_configs/wildclawbench_openclaw_weights_27b.json").read_text(encoding="utf-8"))
+
+    for frag_name in ("accept_agent_claude_code.json", "accept_agent_gpt_codex.json"):
+        frag = json.loads((ROOT / "examples/config_fragments" / frag_name).read_text(encoding="utf-8"))
+        drv_cfg = dict(frag["agent"]["driver"])
+        drv_cfg["base_url"] = "https://example.invalid/v1"
+        assert drv_cfg.get("image_input") is True, frag_name
+        dt_opts = dict(base_wcw["agent"]["driver_transport"]["options"])
+        dt_opts.update(frag["agent"]["driver_transport"]["options"])
+        assert dt_opts.get("image_tokens_per_image", 0) >= 1024, frag_name
+        driver = AgentDriverSpec(**drv_cfg)
+        bound = declared_driver_bounds.create(driver=driver, **dt_opts)
+        if driver.api_protocol == "messages":
+            req = json.dumps({
+                "model": driver.model,
+                "max_tokens": 1024,
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": png_b64}},
+                        {"type": "text", "text": "inspect chart"},
+                    ],
+                }],
+            }).encode("utf-8")
+            assert bound.bound_request("/messages", req) >= dt_opts["image_tokens_per_image"]
+        else:
+            req = json.dumps({
+                "model": driver.model,
+                "max_output_tokens": 1024,
+                "input": [{
+                    "role": "user",
+                    "content": [
+                        {"type": "input_image", "image_url": f"data:image/png;base64,{png_b64}"},
+                        {"type": "input_text", "text": "inspect chart"},
+                    ],
+                }],
+            }).encode("utf-8")
+            assert bound.bound_request("/responses", req) >= dt_opts["image_tokens_per_image"]
+
+    for cfg_name in (
+        "accept_17_wildclaw_layer2_data27b_gpt_codex.json",
+        "accept_18_wildclaw_layer2_data27b_sonnet_claudecode.json",
+        "smoke_accept_17_wildclaw_layer2_data27b_gpt_codex.json",
+        "smoke_accept_18_wildclaw_layer2_data27b_sonnet_claudecode.json",
+    ):
+        cfg = json.loads((ROOT / "examples/run_configs" / cfg_name).read_text(encoding="utf-8"))
+        assert cfg["agent"]["driver"].get("image_input") is True, cfg_name
+        assert cfg["agent"]["driver_transport"]["options"].get("image_tokens_per_image", 0) >= 1024, cfg_name
