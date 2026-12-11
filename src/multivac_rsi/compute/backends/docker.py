@@ -359,6 +359,7 @@ class _Unit:
 
 
 class DockerSiblingBackend:
+    name = "docker"
     """Minimal Docker-backed ``ComputeBackend`` for host-driven sibling units.
 
     Wire it into Host the same way as LocalProcessBackend::

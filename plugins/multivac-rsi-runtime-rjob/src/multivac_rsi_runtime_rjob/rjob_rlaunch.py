@@ -1443,6 +1443,12 @@ class RjobRlaunchBackend:
             raise BackendError("rjob cannot honour policy: " + "; ".join(unsupported))
 
         image = (req.spec.image or "").strip() or self._default_image
+        from multivac_rsi.agent_cpu import is_local_docker_image_id
+        if is_local_docker_image_id(image):
+            raise BackendError(
+                f"rjob backend requires a registry-qualified digest (<registry>/<repo>@sha256:<digest>), "
+                f"not a local Docker Image ID ({image!r})"
+            )
         if image.startswith("local:") or image.startswith("mock:"):
             raise BackendError(
                 f"real rjob refuses non-registry image {image!r}; "

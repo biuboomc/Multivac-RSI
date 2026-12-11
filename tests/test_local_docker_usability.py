@@ -51,10 +51,15 @@ def test_local_docker_image_id_helpers():
 
 
 def test_assert_image_digest_pinned_respects_allow_local_id():
+    # Default decouples floating-tag refusal from remote-registry enforcement:
+    # immutable sha256:<64hex> is accepted by default, while allow_local_id=False requires @sha256:.
+    assert assert_image_digest_pinned(LOCAL_IMAGE_ID) == LOCAL_IMAGE_ID
     with pytest.raises(ValueError, match="@sha256"):
-        assert_image_digest_pinned(LOCAL_IMAGE_ID)
+        assert_image_digest_pinned(LOCAL_IMAGE_ID, allow_local_id=False)
     assert assert_image_digest_pinned(LOCAL_IMAGE_ID, allow_local_id=True) == LOCAL_IMAGE_ID
-    assert assert_image_digest_pinned(REPO_DIGEST, allow_local_id=True) == REPO_DIGEST
+    assert assert_image_digest_pinned(REPO_DIGEST, allow_local_id=False) == REPO_DIGEST
+    with pytest.raises(ValueError, match="refusing floating tag"):
+        assert_image_digest_pinned("multivac-rsi-agent-runner:codex")
     with pytest.raises(ValueError, match="refusing floating tag"):
         assert_image_digest_pinned("multivac-rsi-agent-runner:codex", allow_local_id=True)
 
@@ -265,3 +270,172 @@ def test_launch_example_pins_local_docker_images_only_for_docker_backend():
     }
     mod._pin_local_docker_images(rjob_cfg)
     assert rjob_cfg["agent"]["worker"]["image"] == "floating:tag"
+# --- PITFALL-020: Runtime worker + evaluator + rjob backend enforcement ---
+
+def test_docker_sibling_backend_declares_name_and_passes_agent_cpu_worker_local_id():
+    from multivac_rsi.compute.backends.docker import DockerSiblingBackend
+    from multivac_rsi import agent_cpu
+
+    backend = DockerSiblingBackend(detect=False)
+    assert backend.name == "docker"
+
+    class _FakeGw:
+        def __init__(self, b):
+            self.backend = b
+            self._extra_policy_env = {}
+        def set_extra_policy_env(self, **kw):
+            self._extra_policy_env.update(kw)
+
+    class _FakeCompute:
+        def __init__(self, b):
+            self._gw = _FakeGw(b)
+            self.seen_spec = None
+        def lease(self, spec, wait_timeout_s=0.0):
+            self.seen_spec = spec
+            raise RuntimeError("STOP_AFTER_SPEC")
+
+    fake_compute = _FakeCompute(backend)
+    class _Stage:
+        name = "init"
+    with pytest.raises(RuntimeError, match="STOP_AFTER_SPEC"):
+        agent_cpu._run_agent_cpu_worker(
+            fake_compute,
+            prompt="hi",
+            harness="codex",
+            image=LOCAL_IMAGE_ID,
+            timeout_s=60,
+            env={},
+            stage=_Stage(),
+        )
+    assert fake_compute.seen_spec is not None
+    assert fake_compute.seen_spec.image == LOCAL_IMAGE_ID
+
+    # Non-docker backend must still refuse bare local Docker Image IDs at _run_agent_cpu_worker
+    class _RemoteBackend:
+        name = "rjob"
+    remote_compute = _FakeCompute(_RemoteBackend())
+    with pytest.raises(ValueError, match="@sha256"):
+        agent_cpu._run_agent_cpu_worker(
+            remote_compute,
+            prompt="hi",
+            harness="codex",
+            image=LOCAL_IMAGE_ID,
+            timeout_s=60,
+            env={},
+            stage=_Stage(),
+        )
+
+
+def test_rjob_backend_refuses_bare_local_docker_image_id():
+    from multivac_rsi.compute.backend import BackendError, Capabilities, NetworkMode, Policy, ResolvedLease
+    from multivac_rsi.compute.lease import LeaseSpec, Requester, Role
+    from multivac_rsi_runtime_rjob.rjob_rlaunch import RjobRlaunchBackend
+
+    backend = object.__new__(RjobRlaunchBackend)
+    backend._default_image = REPO_DIGEST
+    backend._max_gpu = 8
+    backend._max_cpu = 64
+    backend._max_mem_gb = 512
+    backend._placeholder_cap = None
+    backend._allowed_devices = frozenset()
+    backend._enable_sshd = True
+    backend.capabilities = lambda: Capabilities(name="rjob-rlaunch", network_modes=frozenset({NetworkMode.NONE, NetworkMode.OPEN}))
+    spec = LeaseSpec(role=Role.WORKER, image=LOCAL_IMAGE_ID, timeout_s=60, gpu=0, cpu=1.0, mem_gb=2)
+    req = ResolvedLease(
+        id="lease-test",
+        spec=spec,
+        policy=Policy(network=NetworkMode.NONE),
+        requester=Requester.HOST,
+        task_id="task-test",
+        run_id="run-test",
+    )
+    with pytest.raises(BackendError, match="registry-qualified digest"):
+        backend.provision(req)
+
+
+def test_pin_local_docker_images_covers_evaluator_and_lease_images():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("launch_example", REPO_ROOT / "scripts/launch_example.py")
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+
+    cfg = {
+        "compute": {"backend": "docker", "options": {}},
+        "agent": {"worker": {"image": "multivac-rsi-agent-runner:codex"}},
+        "task_setup": {
+            "options": {
+                "evaluation": {"plugin": "solver-checker", "options": {"image": "local-solver:dev"}},
+                "overrides": {"lease_images": {"worker": "local-worker:dev"}},
+            }
+        },
+    }
+    fake = subprocess.CompletedProcess(
+        args=["docker", "image", "inspect"],
+        returncode=0,
+        stdout=f"[]|{LOCAL_IMAGE_ID}\n",
+        stderr="",
+    )
+    with patch("multivac_rsi.agent_cpu.subprocess.run", return_value=fake):
+        mod._pin_local_docker_images(cfg)
+    assert cfg["agent"]["worker"]["image"] == LOCAL_IMAGE_ID
+    assert cfg["task_setup"]["options"]["evaluation"]["options"]["image"] == LOCAL_IMAGE_ID
+    assert cfg["task_setup"]["options"]["overrides"]["lease_images"]["worker"] == LOCAL_IMAGE_ID
+
+
+# --- PITFALL-021: External base_config under --config + base_patch clearing REPLACE_WITH_EGRESS_PROXY ---
+
+def test_launch_example_allows_external_base_config_for_caller_config_and_base_patch_clearing_proxy(tmp_path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("launch_example", REPO_ROOT / "scripts/launch_example.py")
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+
+    site = {
+        "schema_version": SITE_SCHEMA,
+        "control_host": "127.0.0.1",
+        "snapshots_root": str(tmp_path / "snaps"),
+        "runs_root": str(tmp_path / "runs"),
+        "records_root": str(tmp_path / "records"),
+        "tmp_root": str(tmp_path / "tmp"),
+        "python": "/usr/bin/python3",
+        "values": {AGENT_RUNNER_IMAGE_VALUE: LOCAL_IMAGE_ID},
+    }
+    ext_base = tmp_path / "custom_base.json"
+    ext_base.write_text(json.dumps({
+        "package": str(REPO_ROOT / "examples/task_packages/fewshots_p006"),
+        "run_dir": "/tmp/placeholder",
+        "compute": {"backend": "docker", "options": {}},
+        "agent": {
+            "transport": "compute_worker",
+            "harness": "codex",
+            "worker": {"image": LOCAL_IMAGE_ID},
+            "env": {"HTTP_PROXY": "REPLACE_WITH_EGRESS_PROXY", "HTTPS_PROXY": "REPLACE_WITH_EGRESS_PROXY"},
+        },
+        "task_setup": {"plugin": "configured", "options": {}},
+    }), encoding="utf-8")
+
+    caller_cfg = {
+        "package": str(REPO_ROOT / "examples/task_packages/fewshots_p006"),
+        "run_dir": "/tmp/placeholder",
+        "compute": {"backend": "docker", "options": {}},
+        "agent": {"transport": "compute_worker", "harness": "codex", "worker": {"image": LOCAL_IMAGE_ID}},
+        "task_setup": {
+            "plugin": "configured",
+            "options": {
+                "evaluation": {
+                    "plugin": "layer",
+                    "options": {
+                        "base_config": str(ext_base),
+                        "base_patch": [{"agent": {"env": {"HTTP_PROXY": None, "HTTPS_PROXY": None}}}],
+                        "lower_ssh": False,
+                    },
+                }
+            },
+        },
+    }
+    bound = mod.derive_launch(site, REPO_ROOT, "caller-l3", "run-l3-test", config_text=json.dumps(caller_cfg))
+    lower_bound = bound["task_setup"]["options"]["evaluation"]["options"]["base_config"]
+    assert isinstance(lower_bound, dict)
+    assert "REPLACE_WITH_EGRESS_PROXY" not in json.dumps(lower_bound)

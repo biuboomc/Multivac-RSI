@@ -615,7 +615,16 @@ def _bind_string_leaf(text: str, site: dict, run_id: str, config_dir: Path) -> s
     return json.loads(bind_values(json.dumps(text), site))
 
 
-def _bind_config(site: dict, snap: Path, example: Path, run_id: str, text: str | None = None) -> dict:
+def _bind_config(
+    site: dict,
+    snap: Path,
+    example: Path,
+    run_id: str,
+    text: str | None = None,
+    *,
+    allow_external_base_config: bool = False,
+    pre_patch_overlays: list | None = None,
+) -> dict:
     """An example config with its site values, placeholders and paths bound.
 
     ``text`` is a caller's config standing in for the file at ``example``: it is
@@ -624,6 +633,15 @@ def _bind_config(site: dict, snap: Path, example: Path, run_id: str, text: str |
     if text is None:
         text = example.read_text(encoding="utf-8")
     text = text.replace("{config_dir}", str(example.parent))
+    if pre_patch_overlays and "REPLACE_WITH_EGRESS_PROXY" in text and not site.get("egress_proxy"):
+        from multivac_rsi.child_runs import merge_overlay
+        parsed_raw = json.loads(text)
+        preview = parsed_raw
+        for ov in pre_patch_overlays:
+            if isinstance(ov, dict):
+                preview = merge_overlay(preview, ov)
+        if "REPLACE_WITH_EGRESS_PROXY" not in json.dumps(preview):
+            text = json.dumps(preview)
     config = json.loads(_bind_text(text, site, run_id))
     config["package"] = str((example.parent / config["package"]).resolve())
     initial = (config.get("self_iteration") or {}).get("initial", {})
@@ -652,7 +670,7 @@ def _bind_config(site: dict, snap: Path, example: Path, run_id: str, text: str |
     if "worker" in agent:
         # An agent that runs as a local process has no worker to give a source to.
         agent["worker"]["runtime_source_root"] = str(snap)
-    _bind_children(config, site, snap, run_id, example.parent)
+    _bind_children(config, site, snap, run_id, example.parent, allow_external_base_config=allow_external_base_config)
     leftover = [p for p in PLACEHOLDERS if p in json.dumps(config)]
     if leftover:
         raise ValueError(f"unbound placeholders: {leftover}")
@@ -664,7 +682,7 @@ def _bind_config(site: dict, snap: Path, example: Path, run_id: str, text: str |
     return config
 
 
-def _bind_children(value, site: dict, snap: Path, run_id: str, config_dir: Path) -> None:
+def _bind_children(value, site: dict, snap: Path, run_id: str, config_dir: Path, *, allow_external_base_config: bool = False) -> None:
     """Bind a layer stack's lower layer: its ``base_config`` and its ``base_patch``.
 
     Replace each ``base_config`` path (a layer stack's base task) with that config
@@ -682,22 +700,37 @@ def _bind_children(value, site: dict, snap: Path, run_id: str, config_dir: Path)
     fingerprint -- the patch it ran with, which a path never was.
     """
     if isinstance(value, dict):
+        # Bind base_patch first when paired with base_config so patches that clear
+        # optional site placeholders (e.g. REPLACE_WITH_EGRESS_PROXY) take effect before refusal.
+        bound_patch_overlays = None
+        if "base_patch" in value:
+            value["base_patch"] = _bind_patch(value["base_patch"], site, snap, run_id, config_dir)
+            bp = value["base_patch"]
+            bound_patch_overlays = bp if isinstance(bp, list) else [bp]
         for key, item in value.items():
+            if key == "base_patch":
+                continue
             if key == "base_config" and isinstance(item, str):
                 path = Path(item).resolve()
-                if not path.is_relative_to(snap / "examples/run_configs") or path.suffix != ".json":
+                in_examples = path.is_relative_to(snap / "examples/run_configs")
+                if path.suffix != ".json" or (not in_examples and not (allow_external_base_config and path.is_file())):
                     raise ValueError(f"base_config must name an example run config: {item}")
-                child = _bind_config(site, snap, path, run_id + "-base")
+                child = _bind_config(
+                    site,
+                    snap,
+                    path,
+                    run_id + "-base",
+                    allow_external_base_config=allow_external_base_config,
+                    pre_patch_overlays=bound_patch_overlays,
+                )
                 # The layer above sets the run directory of the run it starts.
                 child["run_dir"] = str(Path(site["runs_root"]) / run_id / "children" / "unbound")
                 value[key] = child
-            elif key == "base_patch":
-                value[key] = _bind_patch(item, site, snap, run_id, config_dir)
             else:
-                _bind_children(item, site, snap, run_id, config_dir)
+                _bind_children(item, site, snap, run_id, config_dir, allow_external_base_config=allow_external_base_config)
     elif isinstance(value, list):
         for item in value:
-            _bind_children(item, site, snap, run_id, config_dir)
+            _bind_children(item, site, snap, run_id, config_dir, allow_external_base_config=allow_external_base_config)
 
 
 def _bind_patch(patch, site: dict, snap: Path, run_id: str, config_dir: Path):
@@ -735,15 +768,40 @@ def _pin_local_docker_images(config: dict) -> None:
             docker_bin_seq = tuple(str(x) for x in docker_bin)
         else:
             docker_bin_seq = ("docker",)
+
+        def _pin(val: str) -> str:
+            return resolve_local_docker_image_digest(val, docker_bin=docker_bin_seq)
+
         worker = (config.get("agent") or {}).get("worker")
         if isinstance(worker, dict) and isinstance(worker.get("image"), str) and worker["image"].strip():
-            worker["image"] = resolve_local_docker_image_digest(worker["image"], docker_bin=docker_bin_seq)
+            worker["image"] = _pin(worker["image"])
+        ds_opts = (config.get("driver_service") or {}).get("options")
+        if isinstance(ds_opts, dict) and isinstance(ds_opts.get("image"), str) and ds_opts["image"].strip():
+            ds_opts["image"] = _pin(ds_opts["image"])
+        ts_opts_local = (config.get("task_setup") or {}).get("options")
+        if isinstance(ts_opts_local, dict):
+            ev_local = ts_opts_local.get("evaluation")
+            if isinstance(ev_local, dict):
+                ev_o = ev_local.get("options")
+                if isinstance(ev_o, dict) and isinstance(ev_o.get("image"), str) and ev_o["image"].strip():
+                    ev_o["image"] = _pin(ev_o["image"])
+            overrides = ts_opts_local.get("overrides")
+            if isinstance(overrides, dict):
+                lease_imgs = overrides.get("lease_images")
+                if isinstance(lease_imgs, dict):
+                    for role_k, img_v in list(lease_imgs.items()):
+                        if isinstance(img_v, str) and img_v.strip():
+                            lease_imgs[role_k] = _pin(img_v)
     ts_opts = ((config.get("task_setup") or {}).get("options") or {})
     ev = ts_opts.get("evaluation") if isinstance(ts_opts, dict) else None
     if isinstance(ev, dict) and ev.get("plugin") == "layer":
         ev_opts = ev.get("options") if isinstance(ev.get("options"), dict) else {}
         if isinstance(ev_opts.get("base_config"), dict):
             _pin_local_docker_images(ev_opts["base_config"])
+        bp = ev_opts.get("base_patch")
+        for patch_item in (bp if isinstance(bp, list) else ([bp] if isinstance(bp, dict) else [])):
+            if isinstance(patch_item, dict):
+                _pin_local_docker_images(patch_item)
 
 
 def derive_launch(site: dict, snap: Path, example_name: str, run_id: str, parent_run: str | None = None,
@@ -757,7 +815,7 @@ def derive_launch(site: dict, snap: Path, example_name: str, run_id: str, parent
             raise ValueError("a run config is a JSON object")
         example_name = CALLER_CONFIG_STEM
     example = snap / "examples/run_configs" / f"{example_name}.json"
-    config = _bind_config(site, snap, example, run_id, config_text)
+    config = _bind_config(site, snap, example, run_id, config_text, allow_external_base_config=(config_text is not None))
     for name in patches:
         fragment = snap / "examples/config_fragments" / f"{name}.json"
         if not fragment.is_file():

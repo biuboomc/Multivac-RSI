@@ -119,8 +119,8 @@ def resolve_local_docker_image_digest(image: str, *, docker_bin: Sequence[str] =
     )
 
 
-def assert_image_digest_pinned(image: str, *, allow_local_id: bool = False) -> str:
-    """Fail-closed: refuse floating tags; accept @sha256: and (for local Docker) sha256:<64hex>."""
+def assert_image_digest_pinned(image: str, *, allow_local_id: bool = True) -> str:
+    """Fail-closed: refuse floating tags; accept @sha256: and (unless allow_local_id=False) local Docker sha256:<64hex>."""
     img = (image or "").strip()
     if not img:
         raise ValueError(_MISSING_IMAGE_HELP)
@@ -1938,7 +1938,10 @@ def _run_agent_cpu_worker(
     # evidence are collected even when the end of the session meets a cut.
     grace = session_grace_s if session_grace_s is not None else default_session_grace_s(timeout_s)
     _backend = getattr(gw, "backend", None)
-    _allow_local_id = str(getattr(_backend, "name", "") or "").strip().lower() == "docker"
+    _allow_local_id = (
+        str(getattr(_backend, "name", "") or "").strip().lower() == "docker"
+        or type(_backend).__name__ == "DockerSiblingBackend"
+    )
     spec = agent_cpu_lease_spec(
         timeout_s=timeout_s + grace,
         image=image,
