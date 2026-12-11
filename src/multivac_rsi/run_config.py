@@ -399,16 +399,18 @@ class RunConfig:
             # environment. Resolving here, rather than refusing, is what lets one
             # deployment-wide setting serve every configuration; the resolved
             # reference is written back so the run records what it actually leased.
-            is_local_docker = str(backend).strip().lower() == "docker"
-            docker_bin_opt = options.get("docker_bin") if is_local_docker else None
-            if isinstance(docker_bin_opt, str):
-                docker_bin_opt = (docker_bin_opt,)
-            elif not isinstance(docker_bin_opt, (list, tuple)):
-                docker_bin_opt = None
+            from multivac_rsi.compute.backends import (
+                backend_supports_local_image_ids,
+                resolve_backend_image,
+            )
+            supports_local_ids = backend_supports_local_image_ids(backend, options)
             worker["image"] = resolve_agent_runner_image(
                 worker.get("image"),
-                allow_local_id=is_local_docker,
-                docker_bin=docker_bin_opt,
+                allow_local_id=supports_local_ids,
+                image_resolver=(
+                    (lambda img: resolve_backend_image(backend, img, options))
+                    if supports_local_ids else None
+                ),
             )
             resources = _object(worker.get("resources", {}), "agent.worker.resources")
             _fields(resources, ("cpu", "mem_gb", "disk_gb"), "agent.worker.resources")
@@ -423,7 +425,7 @@ class RunConfig:
             # The lease the worker will ask for: the session's limit plus its grace.
             agent_cpu_lease_spec(timeout_s=session_timeout + (grace if type(grace) is int and grace > 0
                                                               else default_session_grace_s(session_timeout)),
-                                 image=worker["image"], allow_local_id=is_local_docker, **resources)
+                                 image=worker["image"], allow_local_id=supports_local_ids, **resources)
             gate = _object(worker.get("gate"), "agent.worker.gate")
             _fields(gate, ("listen", "advertise_host"), "agent.worker.gate")
             if not isinstance(gate.get("listen"), str) or parse_gate_endpoint(gate["listen"], allow_zero=True)[0] != "tcp":
@@ -2702,10 +2704,11 @@ def _bind_worker_without_a_session(host, package, setup, config, finalize_only):
     if role not in {Role.AGENT, Role.WORKER}:
         raise ValueError("configured Agent runtime role must be agent or worker")
     resources = dict(worker.get("resources") or {})
+    from multivac_rsi.compute.backends import backend_supports_local_image_ids
     spec = agent_cpu_lease_spec(
         timeout_s=int(max(1.0, float(finalize_only.budget.wall_s))),
         image=worker["image"], lease_role=role,
-        allow_local_id=(str(config.backend).strip().lower() == "docker"),
+        allow_local_id=backend_supports_local_image_ids(config.backend, thaw_json(config.backend_options)),
         **{name: resources[name] for name in ("cpu", "mem_gb", "disk_gb") if name in resources})
     compute = host.host_compute()
     host.trajectory_journal().append("post_hoc_finalize_binding", role=role.value,
@@ -2842,11 +2845,11 @@ def _image_digest(image) -> str:
     image is this, and is it the same one as that -- without naming where it
     lives.
     """
-    from multivac_rsi.agent_cpu import is_local_docker_image_id
+    from multivac_rsi.agent_cpu import is_local_image_id
     text = str(image or "").strip()
     if "@sha256:" in text:
         return "sha256:" + text.split("@sha256:", 1)[1][:12]
-    if is_local_docker_image_id(text):
+    if is_local_image_id(text):
         return "sha256:" + text.split("sha256:", 1)[1][:12]
     if not text:
         return "none"
@@ -2984,12 +2987,15 @@ def _check_layer_lower_runs(options) -> None:
     refusal = native_checkpoint_refusal(agent.get("harness"), agent.get("evidence") or {})
     if refusal:
         raise ValueError("the layer's lower run: " + refusal)
-    if bool(settings.get("lower_ssh", True)) and str(compute.get("backend") or "").strip().lower() == "docker":
-        raise ValueError(
-            "the layer's lower run uses compute.backend='docker' (containers do not run sshd), "
-            "which is incompatible with lower_ssh=true; set "
-            "task_setup.options.evaluation.options.lower_ssh=false for local Docker runs"
-        )
+    if bool(settings.get("lower_ssh", True)):
+        from multivac_rsi.compute.backends import backend_supports_direct_ssh
+        lower_backend = str(compute.get("backend") or "").strip()
+        if lower_backend and backend_supports_direct_ssh(lower_backend, compute.get("options")) is False:
+            raise ValueError(
+                f"the layer's lower run uses compute.backend={lower_backend!r}, which does not "
+                "implement direct SSH tunneling (DirectSshBackend), incompatible with lower_ssh=true; "
+                "set task_setup.options.evaluation.options.lower_ssh=false"
+            )
 
 
 def _check_task_evaluation_plugin(options, package_root=None):

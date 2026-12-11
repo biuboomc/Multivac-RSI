@@ -753,55 +753,49 @@ def _bind_patch(patch, site: dict, snap: Path, run_id: str, config_dir: Path):
     return bound if isinstance(patch, list) else bound[0]
 
 
-def _pin_local_docker_images(config: dict) -> None:
-    """When a run uses compute.backend=='docker', pin any local Docker tags in-place to their immutable Image ID/RepoDigest."""
+def _pin_backend_local_images(config: dict) -> None:
+    """For any backend declaring Capabilities.local_image_ids, pin local image tags via backend.resolve_image()."""
     if not isinstance(config, dict):
         return
     compute = config.get("runtime") or config.get("compute") or {}
-    if isinstance(compute, dict) and str(compute.get("backend") or "").strip().lower() == "docker":
-        from multivac_rsi.agent_cpu import resolve_local_docker_image_digest
-        opts = compute.get("options") if isinstance(compute.get("options"), dict) else {}
-        docker_bin = opts.get("docker_bin")
-        if isinstance(docker_bin, str):
-            docker_bin_seq = (docker_bin,)
-        elif isinstance(docker_bin, (list, tuple)) and docker_bin:
-            docker_bin_seq = tuple(str(x) for x in docker_bin)
-        else:
-            docker_bin_seq = ("docker",)
+    backend_name = str(compute.get("backend") or "").strip() if isinstance(compute, dict) else ""
+    opts = compute.get("options") if isinstance(compute, dict) and isinstance(compute.get("options"), dict) else {}
+    if backend_name:
+        from multivac_rsi.compute.backends import backend_supports_local_image_ids, resolve_backend_image
+        if backend_supports_local_image_ids(backend_name, opts):
+            def _pin(val: str) -> str:
+                return resolve_backend_image(backend_name, val, opts)
 
-        def _pin(val: str) -> str:
-            return resolve_local_docker_image_digest(val, docker_bin=docker_bin_seq)
-
-        worker = (config.get("agent") or {}).get("worker")
-        if isinstance(worker, dict) and isinstance(worker.get("image"), str) and worker["image"].strip():
-            worker["image"] = _pin(worker["image"])
-        ds_opts = (config.get("driver_service") or {}).get("options")
-        if isinstance(ds_opts, dict) and isinstance(ds_opts.get("image"), str) and ds_opts["image"].strip():
-            ds_opts["image"] = _pin(ds_opts["image"])
-        ts_opts_local = (config.get("task_setup") or {}).get("options")
-        if isinstance(ts_opts_local, dict):
-            ev_local = ts_opts_local.get("evaluation")
-            if isinstance(ev_local, dict):
-                ev_o = ev_local.get("options")
-                if isinstance(ev_o, dict) and isinstance(ev_o.get("image"), str) and ev_o["image"].strip():
-                    ev_o["image"] = _pin(ev_o["image"])
-            overrides = ts_opts_local.get("overrides")
-            if isinstance(overrides, dict):
-                lease_imgs = overrides.get("lease_images")
-                if isinstance(lease_imgs, dict):
-                    for role_k, img_v in list(lease_imgs.items()):
-                        if isinstance(img_v, str) and img_v.strip():
-                            lease_imgs[role_k] = _pin(img_v)
+            worker = (config.get("agent") or {}).get("worker")
+            if isinstance(worker, dict) and isinstance(worker.get("image"), str) and worker["image"].strip():
+                worker["image"] = _pin(worker["image"])
+            ds_opts = (config.get("driver_service") or {}).get("options")
+            if isinstance(ds_opts, dict) and isinstance(ds_opts.get("image"), str) and ds_opts["image"].strip():
+                ds_opts["image"] = _pin(ds_opts["image"])
+            ts_opts_local = (config.get("task_setup") or {}).get("options")
+            if isinstance(ts_opts_local, dict):
+                ev_local = ts_opts_local.get("evaluation")
+                if isinstance(ev_local, dict):
+                    ev_o = ev_local.get("options")
+                    if isinstance(ev_o, dict) and isinstance(ev_o.get("image"), str) and ev_o["image"].strip():
+                        ev_o["image"] = _pin(ev_o["image"])
+                overrides = ts_opts_local.get("overrides")
+                if isinstance(overrides, dict):
+                    lease_imgs = overrides.get("lease_images")
+                    if isinstance(lease_imgs, dict):
+                        for role_k, img_v in list(lease_imgs.items()):
+                            if isinstance(img_v, str) and img_v.strip():
+                                lease_imgs[role_k] = _pin(img_v)
     ts_opts = ((config.get("task_setup") or {}).get("options") or {})
     ev = ts_opts.get("evaluation") if isinstance(ts_opts, dict) else None
     if isinstance(ev, dict) and ev.get("plugin") == "layer":
         ev_opts = ev.get("options") if isinstance(ev.get("options"), dict) else {}
         if isinstance(ev_opts.get("base_config"), dict):
-            _pin_local_docker_images(ev_opts["base_config"])
+            _pin_backend_local_images(ev_opts["base_config"])
         bp = ev_opts.get("base_patch")
         for patch_item in (bp if isinstance(bp, list) else ([bp] if isinstance(bp, dict) else [])):
             if isinstance(patch_item, dict):
-                _pin_local_docker_images(patch_item)
+                _pin_backend_local_images(patch_item)
 
 
 def derive_launch(site: dict, snap: Path, example_name: str, run_id: str, parent_run: str | None = None,
@@ -843,7 +837,7 @@ def derive_launch(site: dict, snap: Path, example_name: str, run_id: str, parent
     # placement (inherited by a lower run too), then the site profile.
     from multivac_rsi.placement import apply_placement
     config = apply_placement(config)
-    _pin_local_docker_images(config)
+    _pin_backend_local_images(config)
     stated = {path for path, options in _hooked_sections(config) if options.get("placeholder_max_s") is not None}
     _walk_compute(config, site)
     LAST_UNIT_CAPS[:] = [

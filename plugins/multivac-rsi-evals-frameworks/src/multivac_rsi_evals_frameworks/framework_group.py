@@ -27,7 +27,7 @@ from multivac_rsi.evaluation_backend import EvaluationCapabilities
 
 #: Default task/member name pattern; frameworks like lighteval/swebench extend safely.
 _DEFAULT_MEMBER_PATTERN = r"[A-Za-z0-9][A-Za-z0-9_.\-]{0,199}"
-_DIGEST = re.compile(r"@sha256:[a-f0-9]{64}$")
+_DIGEST = re.compile(r"(?:@sha256:[a-f0-9]{64}|^sha256:[a-f0-9]{64})$")
 _LEASE_FIELDS = {"gpu", "gpu_mem_gb", "cpu", "mem_gb", "disk_gb", "timeout_s", "label"}
 _TERMINAL = {"completed", "failed", "cancelled"}
 _SHELL_META = frozenset(";&$`\n\r\0'\"()<>\\!*?")

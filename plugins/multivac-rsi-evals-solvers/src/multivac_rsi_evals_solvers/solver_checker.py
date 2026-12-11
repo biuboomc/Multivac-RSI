@@ -815,8 +815,8 @@ class SolverCheckerEvaluation:
         declared = extra.get(FINGERPRINT_DECLARATION) if extra is not None else None
         self.fingerprint_declaration = None if declared is None else fingerprint_declaration(thaw_json(declared))
         self.image = assert_image_digest_pinned(self.image)
-        if not re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", self.image):
-            raise ValueError("solver-checker image must name a built image digest (@sha256:<64 hex>)")
+        if not re.fullmatch(r"(?:[^@\s]+@sha256:[0-9a-f]{64}|sha256:[0-9a-f]{64})", self.image):
+            raise ValueError("solver-checker image must name a built image digest (@sha256:<64 hex> or local sha256:<64 hex>)")
         if self.source not in context.sources:
             raise ValueError("solver-checker source is not a configured source: " + self.source)
         instances, checker = self._source_path(context, "instances"), self._source_path(context, "checker")

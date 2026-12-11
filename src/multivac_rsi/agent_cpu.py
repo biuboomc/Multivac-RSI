@@ -15,7 +15,6 @@ import math
 import hashlib
 import os
 import re
-import subprocess
 import tarfile
 import tempfile
 import threading
@@ -58,69 +57,29 @@ WORKER_POLICY_NAIL_KEYS = (
 _NOT_DIALABLE = frozenset({"0.0.0.0", "::", "::0", "localhost", "127.0.0.1"})
 
 
-_LOCAL_DOCKER_IMAGE_ID_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+_LOCAL_IMAGE_ID_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 
 
-def is_local_docker_image_id(image: str) -> bool:
-    """True when ``image`` is an immutable content-addressed local Docker Image ID."""
-    return bool(_LOCAL_DOCKER_IMAGE_ID_RE.fullmatch((image or "").strip()))
+def is_local_image_id(image: str) -> bool:
+    """True when ``image`` is an immutable content-addressed local Image ID (``sha256:<64hex>``)."""
+    return bool(_LOCAL_IMAGE_ID_RE.fullmatch((image or "").strip()))
+
+
+is_local_docker_image_id = is_local_image_id  # backwards-compatible alias
 
 
 def is_digest_pinned_image(image: str, *, allow_local_id: bool = False) -> bool:
-    """True for registry digest references (<repo>@sha256:...) and, when allowed, local Docker Image IDs."""
+    """True for registry digest references (<repo>@sha256:...) and, when allowed, local Image IDs."""
     img = (image or "").strip()
     if not img:
         return False
     if "@sha256:" in img:
         return True
-    return bool(allow_local_id and is_local_docker_image_id(img))
-
-
-def resolve_local_docker_image_digest(image: str, *, docker_bin: Sequence[str] = ("docker",)) -> str:
-    """Resolve a local Docker image tag to an immutable RepoDigest or Image ID (sha256:<64hex>).
-
-    Already-pinned references (``<repo>@sha256:...`` or ``sha256:<64hex>``) are returned as-is
-    without invoking Docker. Local tags are inspected against the local daemon so single-host
-    Docker users do not need a private registry just to obtain an immutable digest.
-    """
-    img = (image or "").strip()
-    if not img or is_digest_pinned_image(img, allow_local_id=True) or _UNBOUND_SITE_VALUE.search(img):
-        return img
-    cmd = [*docker_bin, "image", "inspect", "--format", "{{json .RepoDigests}}|{{.Id}}", img]
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=15)
-    except OSError as exc:
-        raise ValueError(
-            f"cannot resolve local Docker image {img!r} via {' '.join(docker_bin)}: {exc}; "
-            f"pass a digest-pinned image (<repo>@sha256:<digest> or sha256:<64hex>)"
-        ) from exc
-    if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip()
-        raise ValueError(
-            f"local Docker image {img!r} was not found by `{' '.join(docker_bin)} image inspect`"
-            + (f" ({detail})" if detail else "")
-            + "; build/pull the image locally or pin <repo>@sha256:<digest>"
-        )
-    out = (proc.stdout or "").strip()
-    repo_raw, _, image_id = out.partition("|")
-    image_id = image_id.strip()
-    try:
-        repo_digests = json.loads(repo_raw) if repo_raw else []
-    except json.JSONDecodeError:
-        repo_digests = []
-    if isinstance(repo_digests, list):
-        for entry in repo_digests:
-            if isinstance(entry, str) and "@sha256:" in entry:
-                return entry.strip()
-    if is_local_docker_image_id(image_id):
-        return image_id
-    raise ValueError(
-        f"local Docker image {img!r} resolved to neither a RepoDigest nor a sha256:<64hex> Image ID (got {out!r})"
-    )
+    return bool(allow_local_id and is_local_image_id(img))
 
 
 def assert_image_digest_pinned(image: str, *, allow_local_id: bool = True) -> str:
-    """Fail-closed: refuse floating tags; accept @sha256: and (unless allow_local_id=False) local Docker sha256:<64hex>."""
+    """Fail-closed: refuse floating tags; accept @sha256: and (unless allow_local_id=False) local sha256:<64hex>."""
     img = (image or "").strip()
     if not img:
         raise ValueError(_MISSING_IMAGE_HELP)
@@ -132,7 +91,7 @@ def assert_image_digest_pinned(image: str, *, allow_local_id: bool = True) -> st
             f"that name to this machine's site profile, or pass the reference directly."
         )
     if not is_digest_pinned_image(img, allow_local_id=allow_local_id):
-        extra = " (or local Docker Image ID sha256:<64hex>)" if allow_local_id else ""
+        extra = " (or local Image ID sha256:<64hex>)" if allow_local_id else ""
         raise ValueError(
             f"agent runner image must be digest-pinned (@sha256:...){extra}; "
             f"refusing floating tag {img!r}. "
@@ -146,7 +105,7 @@ def resolve_agent_runner_image(
     image: str | None = None,
     *,
     allow_local_id: bool = False,
-    docker_bin: Sequence[str] | None = None,
+    image_resolver: Callable[[str], str] | None = None,
 ) -> str:
     """Resolve an explicit image, else the operator environment; no deployment fallback.
 
@@ -157,14 +116,20 @@ def resolve_agent_runner_image(
     image is the portable case and falls through to the environment; naming
     neither raises, with both sources spelled out.
 
-    When ``allow_local_id`` is True (local ``docker`` compute backend), a local
-    Docker tag is resolved via ``docker image inspect`` to its immutable
-    ``RepoDigest`` or ``sha256:<64hex>`` Image ID and pinned before leasing.
+    When a backend supplies ``image_resolver`` and ``allow_local_id`` is True,
+    a local tag is resolved through the backend's own ``resolve_image`` method
+    to an immutable digest or content-addressed Image ID before leasing.
     """
     env_img = (os.environ.get(_AGENT_RUNNER_IMAGE_ENV) or "").strip()
     raw = (image or env_img).strip()
-    if allow_local_id and raw and not is_digest_pinned_image(raw, allow_local_id=True) and _UNBOUND_SITE_VALUE.search(raw) is None:
-        raw = resolve_local_docker_image_digest(raw, docker_bin=tuple(docker_bin) if docker_bin else ("docker",))
+    if (
+        allow_local_id
+        and callable(image_resolver)
+        and raw
+        and not is_digest_pinned_image(raw, allow_local_id=True)
+        and _UNBOUND_SITE_VALUE.search(raw) is None
+    ):
+        raw = str(image_resolver(raw)).strip()
     return assert_image_digest_pinned(raw, allow_local_id=allow_local_id)
 
 
@@ -1938,10 +1903,13 @@ def _run_agent_cpu_worker(
     # evidence are collected even when the end of the session meets a cut.
     grace = session_grace_s if session_grace_s is not None else default_session_grace_s(timeout_s)
     _backend = getattr(gw, "backend", None)
-    _allow_local_id = (
-        str(getattr(_backend, "name", "") or "").strip().lower() == "docker"
-        or type(_backend).__name__ == "DockerSiblingBackend"
-    )
+    _caps_fn = getattr(_backend, "capabilities", None)
+    _allow_local_id = False
+    if callable(_caps_fn):
+        try:
+            _allow_local_id = bool(getattr(_caps_fn(), "local_image_ids", False))
+        except Exception:
+            _allow_local_id = False
     spec = agent_cpu_lease_spec(
         timeout_s=timeout_s + grace,
         image=image,

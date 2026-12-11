@@ -201,6 +201,7 @@ class Capabilities:
     #: make a successor controller announce a release that never happened.
     reclaims_foreign_units: bool = False
     direct_ssh: bool = False  # agent-held per-lease keys; bytes relayed to the unit's sshd (DirectSshBackend)
+    local_image_ids: bool = False  # backend accepts local content-addressed Image IDs (sha256:<64hex>) without a registry prefix
     #: ``exec`` honours ``inactivity_timeout_s``: it observes progress above the
     #: transport, as bytes arriving from the command, and gives up on a unit
     #: that answers keepalives while producing nothing. A backend that cannot

@@ -24,6 +24,7 @@ leases, but metering remains honest about what we do not measure.
 
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import subprocess
@@ -461,6 +462,7 @@ class DockerSiblingBackend:
             supports_pools=True,
             scoped_filesystem=True,
             bounded_placeholder=True,
+            local_image_ids=True,
             notes=(
                 "host-side sibling containers via docker CLI; never mounts "
                 "docker.sock into the agent; no --privileged / host-network; "
@@ -469,6 +471,45 @@ class DockerSiblingBackend:
             # A sibling container receives /dev/kvm (``--device``) only when its
             # role requires it, and only if this Host has it to give.
             devices=detect_host_devices(),
+        )
+
+    def resolve_image(self, image: str) -> str:
+        """Resolve a local Docker tag to its immutable RepoDigest or sha256:<64hex> Image ID."""
+        from multivac_rsi.agent_cpu import _UNBOUND_SITE_VALUE, is_digest_pinned_image, is_local_image_id
+        img = (image or "").strip()
+        if not img or is_digest_pinned_image(img, allow_local_id=True) or _UNBOUND_SITE_VALUE.search(img):
+            return img
+        docker_bin = self._bin()
+        cmd = [*docker_bin, "image", "inspect", "--format", "{{json .RepoDigests}}|{{.Id}}", img]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=15)
+        except OSError as exc:
+            raise ValueError(
+                f"cannot resolve local image {img!r} via {' '.join(docker_bin)}: {exc}; "
+                "pass a digest-pinned image (<repo>@sha256:<digest> or sha256:<64hex>)"
+            ) from exc
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()
+            raise ValueError(
+                f"local image {img!r} was not found by `{' '.join(docker_bin)} image inspect`"
+                + (f" ({detail})" if detail else "")
+                + "; build/pull the image locally or pin <repo>@sha256:<digest>"
+            )
+        out = (proc.stdout or "").strip()
+        repo_raw, _, image_id = out.partition("|")
+        image_id = image_id.strip()
+        try:
+            repo_digests = json.loads(repo_raw) if repo_raw else []
+        except json.JSONDecodeError:
+            repo_digests = []
+        if isinstance(repo_digests, list):
+            for entry in repo_digests:
+                if isinstance(entry, str) and "@sha256:" in entry:
+                    return entry.strip()
+        if is_local_image_id(image_id):
+            return image_id
+        raise ValueError(
+            f"local image {img!r} resolved to neither a RepoDigest nor a sha256:<64hex> Image ID (got {out!r})"
         )
 
     # ---- docker CLI helpers ----------------------------------------------

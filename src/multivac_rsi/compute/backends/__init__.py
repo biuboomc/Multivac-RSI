@@ -88,6 +88,89 @@ def get_backend(name: str, **kw) -> ComputeBackend:
     return factory(**kw)
 
 
+def backend_factory(name: str) -> Callable[..., ComputeBackend]:
+    """Return the registered backend class or factory callable without instantiating it."""
+    if name in _REGISTRY:
+        return _REGISTRY[name]
+    discovered = _discovered_entry_point_items()
+    item = discovered.get(name)
+    if item is None:
+        known = sorted(set(_REGISTRY) | set(discovered))
+        raise KeyError(f"unknown backend {name!r}; known: {known}")
+    group, entry = item
+    factory = entry.load()
+    if not callable(factory):
+        raise TypeError(f"{group}:{name} must load a callable backend factory")
+    return factory
+
+
+def _probe_backend_instance(name: str, options: Any = None, *, for_cli: bool = False) -> Any:
+    """Instantiate a backend conservatively for static capability or image-resolution queries."""
+    import inspect
+    factory = backend_factory(name)
+    kwargs: dict[str, Any] = {}
+    opts = dict(options) if isinstance(options, dict) else {}
+    try:
+        sig = inspect.signature(factory)
+        params = sig.parameters
+        accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        for k, v in opts.items():
+            if accepts_var_kw or k in params:
+                kwargs[k] = v
+        if not for_cli and "detect" in params and "detect" not in kwargs:
+            kwargs["detect"] = False
+    except (TypeError, ValueError):
+        pass
+    return factory(**kwargs)
+
+
+def backend_capabilities(name: str, options: Any = None):
+    """Best-effort Capabilities lookup for a registered backend name."""
+    if not isinstance(name, str) or not name.strip():
+        return None
+    try:
+        inst = _probe_backend_instance(name.strip(), options, for_cli=False)
+        caps_fn = getattr(inst, "capabilities", None)
+        return caps_fn() if callable(caps_fn) else None
+    except Exception:
+        return None
+
+
+def backend_supports_local_image_ids(name: str, options: Any = None) -> bool:
+    """True when the registered backend declares ``Capabilities.local_image_ids``."""
+    caps = backend_capabilities(name, options)
+    return bool(getattr(caps, "local_image_ids", False))
+
+
+def backend_supports_direct_ssh(name: str, options: Any = None) -> bool | None:
+    """True if backend implements DirectSshBackend (``open_ssh_tunnel``), False if confirmed absent, None if unknown."""
+    if not isinstance(name, str) or not name.strip():
+        return None
+    try:
+        factory = backend_factory(name.strip())
+    except Exception:
+        return None
+    if isinstance(factory, type):
+        return callable(getattr(factory, "open_ssh_tunnel", None))
+    caps = backend_capabilities(name, options)
+    if caps is not None:
+        return bool(getattr(caps, "direct_ssh", False))
+    return None
+
+
+def resolve_backend_image(name: str, image: str, options: Any = None) -> str:
+    """Ask a backend that supports ``resolve_image`` to pin a local tag to its immutable digest/ID."""
+    if not isinstance(name, str) or not name.strip() or not isinstance(image, str) or not image.strip():
+        return image
+    if not backend_supports_local_image_ids(name, options):
+        return image
+    inst = _probe_backend_instance(name.strip(), options, for_cli=True)
+    resolver = getattr(inst, "resolve_image", None)
+    if callable(resolver):
+        return str(resolver(image))
+    return image
+
+
 def available() -> list[str]:
     return sorted(set(_REGISTRY) | set(_discovered_entry_points()))
 

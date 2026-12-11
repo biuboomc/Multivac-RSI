@@ -39,7 +39,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 RUN useradd --create-home --uid 10001 --shell /bin/bash rsi \
  && mkdir -p /workspace /opt/multivac-rsi /opt/harness/bin \
- && chown -R rsi:rsi /workspace /opt/multivac-rsi /opt/harness
+ && chown -R rsi:rsi /workspace /opt/multivac-rsi /opt/harness \
+ && chmod 0777 /workspace
 
 WORKDIR /opt/multivac-rsi
 

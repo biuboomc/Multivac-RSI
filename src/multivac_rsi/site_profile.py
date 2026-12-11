@@ -221,7 +221,7 @@ def load_site(path: str | Path) -> dict:
         from multivac_rsi.agent_cpu import is_digest_pinned_image
         if not is_digest_pinned_image(runner, allow_local_id=True):
             raise ValueError(f"site values.{AGENT_RUNNER_IMAGE_VALUE} must be digest-pinned "
-                             "(<repository>@sha256:<digest> or local Docker Image ID sha256:<64hex>); "
+                             "(<repository>@sha256:<digest> or local Image ID sha256:<64hex>); "
                              "a floating tag is refused")
     if "storage" in site:
         from multivac_rsi.storage import parse_storage
