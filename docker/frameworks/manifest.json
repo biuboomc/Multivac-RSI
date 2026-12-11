@@ -1,0 +1,342 @@
+{
+  "schema_version": "multivac_rsi.public_framework_images.v1",
+  "description": "Public, self-contained Docker build recipes for all 42 Multivac-RSI frameworks (zero private registry dependencies).",
+  "frameworks": [
+    {
+      "id": "pytorch",
+      "role": "base",
+      "dockerfile": "docker/frameworks/Dockerfile.gpu-base",
+      "target": "gpu-base",
+      "requires_gpu": true,
+      "upstream_image": "pytorch/pytorch:2.6.0-cuda12.4-cudnn9-devel"
+    },
+    {
+      "id": "transformers",
+      "role": "base",
+      "dockerfile": "docker/frameworks/Dockerfile.gpu-base",
+      "target": "gpu-base",
+      "requires_gpu": true,
+      "upstream_image": null
+    },
+    {
+      "id": "peft",
+      "role": "base",
+      "dockerfile": "docker/frameworks/Dockerfile.gpu-base",
+      "target": "gpu-base",
+      "requires_gpu": true,
+      "upstream_image": null
+    },
+    {
+      "id": "accelerate",
+      "role": "base",
+      "dockerfile": "docker/frameworks/Dockerfile.gpu-base",
+      "target": "gpu-base",
+      "requires_gpu": true,
+      "upstream_image": null
+    },
+    {
+      "id": "deepspeed",
+      "role": "base",
+      "dockerfile": "docker/frameworks/Dockerfile.gpu-base",
+      "target": "training-base",
+      "requires_gpu": true,
+      "upstream_image": null
+    },
+    {
+      "id": "fsdp",
+      "role": "base",
+      "dockerfile": "docker/frameworks/Dockerfile.gpu-base",
+      "target": "gpu-base",
+      "requires_gpu": true,
+      "upstream_image": null
+    },
+    {
+      "id": "llamafactory",
+      "role": "train",
+      "dockerfile": "docker/frameworks/Dockerfile.training",
+      "target": "llamafactory",
+      "requires_gpu": true,
+      "upstream_image": null
+    },
+    {
+      "id": "ms_swift",
+      "role": "train",
+      "dockerfile": "docker/frameworks/Dockerfile.training",
+      "target": "ms-swift",
+      "requires_gpu": true,
+      "upstream_image": null
+    },
+    {
+      "id": "axolotl",
+      "role": "train",
+      "dockerfile": "docker/frameworks/Dockerfile.training",
+      "target": "axolotl",
+      "requires_gpu": true,
+      "upstream_image": null
+    },
+    {
+      "id": "unsloth",
+      "role": "train",
+      "dockerfile": "docker/frameworks/Dockerfile.training",
+      "target": "unsloth",
+      "requires_gpu": true,
+      "upstream_image": null
+    },
+    {
+      "id": "trl",
+      "role": "train",
+      "dockerfile": "docker/frameworks/Dockerfile.training",
+      "target": "trl",
+      "requires_gpu": true,
+      "upstream_image": null
+    },
+    {
+      "id": "verl",
+      "role": "train",
+      "dockerfile": "docker/frameworks/Dockerfile.training",
+      "target": "verl",
+      "requires_gpu": true,
+      "upstream_image": null
+    },
+    {
+      "id": "dare",
+      "role": "train",
+      "dockerfile": "docker/frameworks/Dockerfile.training",
+      "target": "dare",
+      "requires_gpu": true,
+      "upstream_image": null
+    },
+    {
+      "id": "openrlhf",
+      "role": "train",
+      "dockerfile": "docker/frameworks/Dockerfile.training",
+      "target": "openrlhf",
+      "requires_gpu": true,
+      "upstream_image": null
+    },
+    {
+      "id": "roll",
+      "role": "train",
+      "dockerfile": "docker/frameworks/Dockerfile.training",
+      "target": "roll",
+      "requires_gpu": true,
+      "upstream_image": null
+    },
+    {
+      "id": "slime",
+      "role": "train",
+      "dockerfile": "docker/frameworks/Dockerfile.training",
+      "target": "slime",
+      "requires_gpu": true,
+      "upstream_image": null
+    },
+    {
+      "id": "nemo_rl",
+      "role": "train",
+      "dockerfile": "docker/frameworks/Dockerfile.training",
+      "target": "nemo-rl",
+      "requires_gpu": true,
+      "upstream_image": null
+    },
+    {
+      "id": "megatron_lm",
+      "role": "train",
+      "dockerfile": "docker/frameworks/Dockerfile.training",
+      "target": "megatron-lm",
+      "requires_gpu": true,
+      "upstream_image": null
+    },
+    {
+      "id": "litgpt",
+      "role": "train",
+      "dockerfile": "docker/frameworks/Dockerfile.training",
+      "target": "litgpt",
+      "requires_gpu": true,
+      "upstream_image": null
+    },
+    {
+      "id": "vllm_batch",
+      "role": "infer",
+      "dockerfile": "docker/frameworks/Dockerfile.inference",
+      "target": "vllm",
+      "requires_gpu": true,
+      "upstream_image": "vllm/vllm-openai:latest"
+    },
+    {
+      "id": "sglang",
+      "role": "infer",
+      "dockerfile": "docker/frameworks/Dockerfile.inference",
+      "target": "sglang",
+      "requires_gpu": true,
+      "upstream_image": "lmsysorg/sglang:latest"
+    },
+    {
+      "id": "tensorrt_llm",
+      "role": "infer",
+      "dockerfile": "docker/frameworks/Dockerfile.inference",
+      "target": "tensorrt-llm",
+      "requires_gpu": true,
+      "upstream_image": "nvcr.io/nvidia/tensorrt-llm/release:1.3.0"
+    },
+    {
+      "id": "lmdeploy",
+      "role": "infer",
+      "dockerfile": "docker/frameworks/Dockerfile.inference",
+      "target": "lmdeploy",
+      "requires_gpu": true,
+      "upstream_image": null
+    },
+    {
+      "id": "llama_cpp",
+      "role": "infer",
+      "dockerfile": "docker/frameworks/Dockerfile.inference",
+      "target": "llama-cpp",
+      "requires_gpu": false,
+      "upstream_image": null
+    },
+    {
+      "id": "mlx_lm",
+      "role": "infer",
+      "dockerfile": "docker/frameworks/Dockerfile.inference",
+      "target": "mlx-lm",
+      "requires_gpu": false,
+      "upstream_image": null
+    },
+    {
+      "id": "ollama",
+      "role": "infer",
+      "dockerfile": "docker/frameworks/Dockerfile.inference",
+      "target": "ollama",
+      "requires_gpu": false,
+      "upstream_image": "ollama/ollama:0.40.13"
+    },
+    {
+      "id": "triton_server",
+      "role": "infer",
+      "dockerfile": "docker/frameworks/Dockerfile.inference",
+      "target": "triton-server",
+      "requires_gpu": false,
+      "upstream_image": "nvcr.io/nvidia/tritonserver:25.09-py3"
+    },
+    {
+      "id": "ray_serve",
+      "role": "infer",
+      "dockerfile": "docker/frameworks/Dockerfile.inference",
+      "target": "ray-serve",
+      "requires_gpu": false,
+      "upstream_image": null
+    },
+    {
+      "id": "tgi",
+      "role": "infer",
+      "dockerfile": "docker/frameworks/Dockerfile.inference",
+      "target": "tgi",
+      "requires_gpu": true,
+      "upstream_image": "ghcr.io/huggingface/text-generation-inference:3.3.4"
+    },
+    {
+      "id": "lm_eval_harness",
+      "role": "eval",
+      "dockerfile": "docker/frameworks/Dockerfile.evaluation",
+      "target": "lm-eval-harness",
+      "requires_gpu": false,
+      "upstream_image": null
+    },
+    {
+      "id": "opencompass",
+      "role": "eval",
+      "dockerfile": "docker/frameworks/Dockerfile.evaluation",
+      "target": "opencompass",
+      "requires_gpu": false,
+      "upstream_image": null
+    },
+    {
+      "id": "evalscope",
+      "role": "eval",
+      "dockerfile": "docker/frameworks/Dockerfile.evaluation",
+      "target": "evalscope",
+      "requires_gpu": false,
+      "upstream_image": null
+    },
+    {
+      "id": "lighteval",
+      "role": "eval",
+      "dockerfile": "docker/frameworks/Dockerfile.evaluation",
+      "target": "lighteval",
+      "requires_gpu": false,
+      "upstream_image": null
+    },
+    {
+      "id": "inspect_ai",
+      "role": "eval",
+      "dockerfile": "docker/frameworks/Dockerfile.evaluation",
+      "target": "inspect-ai",
+      "requires_gpu": false,
+      "upstream_image": null
+    },
+    {
+      "id": "vlmevalkit",
+      "role": "eval",
+      "dockerfile": "docker/frameworks/Dockerfile.evaluation",
+      "target": "vlmevalkit",
+      "requires_gpu": false,
+      "upstream_image": null
+    },
+    {
+      "id": "lmms_eval",
+      "role": "eval",
+      "dockerfile": "docker/frameworks/Dockerfile.evaluation",
+      "target": "lmms-eval",
+      "requires_gpu": true,
+      "upstream_image": null
+    },
+    {
+      "id": "harbor",
+      "role": "eval",
+      "dockerfile": "docker/frameworks/Dockerfile.evaluation",
+      "target": "harbor",
+      "requires_gpu": false,
+      "upstream_image": null
+    },
+    {
+      "id": "ragas",
+      "role": "eval",
+      "dockerfile": "docker/frameworks/Dockerfile.evaluation",
+      "target": "ragas",
+      "requires_gpu": false,
+      "upstream_image": null
+    },
+    {
+      "id": "deepeval",
+      "role": "eval",
+      "dockerfile": "docker/frameworks/Dockerfile.evaluation",
+      "target": "deepeval",
+      "requires_gpu": false,
+      "upstream_image": null
+    },
+    {
+      "id": "promptfoo",
+      "role": "eval",
+      "dockerfile": "docker/frameworks/Dockerfile.evaluation",
+      "target": "promptfoo",
+      "requires_gpu": false,
+      "upstream_image": null
+    },
+    {
+      "id": "guidellm",
+      "role": "perf",
+      "dockerfile": "docker/frameworks/Dockerfile.evaluation",
+      "target": "guidellm",
+      "requires_gpu": false,
+      "upstream_image": null
+    },
+    {
+      "id": "genai_perf",
+      "role": "perf",
+      "dockerfile": "docker/frameworks/Dockerfile.evaluation",
+      "target": "genai-perf",
+      "requires_gpu": false,
+      "upstream_image": null
+    }
+  ]
+}

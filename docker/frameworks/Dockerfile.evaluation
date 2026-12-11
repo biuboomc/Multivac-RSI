@@ -1,0 +1,112 @@
+# syntax=docker/dockerfile:1.7
+# Multivac-RSI Public Reproducible Evaluation & Perf Framework Dockerfiles (11 Eval + 2 Perf)
+#
+# Build any target:
+#   docker build -f docker/frameworks/Dockerfile.evaluation --target <target> -t multivac-rsi-framework:<target> .
+#
+# CPU targets (python:3.12-slim / node:22-slim — work on amd64 & arm64):
+#   lm-eval-harness, opencompass, evalscope, lighteval, inspect-ai, harbor,
+#   ragas, deepeval, promptfoo, guidellm, genai-perf
+# GPU/multimodal targets (gpu-base):
+#   vlmevalkit, lmms-eval
+
+ARG GPU_BASE=multivac-rsi-framework:gpu-base
+
+FROM python:3.12-slim AS py-eval-base
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1 DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates git curl \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /workspace
+
+# ---------- 1. lm-evaluation-harness ----------
+FROM py-eval-base AS lm-eval-harness
+ARG LM_EVAL_VERSION=0.4.13
+RUN pip install --no-cache-dir "lm-eval==${LM_EVAL_VERSION}" \
+ && python3 -c "import lm_eval, importlib.metadata as m; print('lm-eval', m.version('lm-eval'))"
+
+# ---------- 2. OpenCompass ----------
+FROM py-eval-base AS opencompass
+ARG OPENCOMPASS_VERSION=0.5.4
+RUN pip install --no-cache-dir "opencompass==${OPENCOMPASS_VERSION}" \
+ && python3 -c "import opencompass, importlib.metadata as m; print('opencompass', m.version('opencompass'))"
+
+# ---------- 3. EvalScope ----------
+FROM py-eval-base AS evalscope
+ARG EVALSCOPE_VERSION=1.14.1
+RUN pip install --no-cache-dir "evalscope==${EVALSCOPE_VERSION}" \
+ && python3 -c "import evalscope, importlib.metadata as m; print('evalscope', m.version('evalscope'))"
+
+# ---------- 4. LightEval ----------
+FROM py-eval-base AS lighteval
+ARG LIGHTEVAL_VERSION=0.13.0
+RUN pip install --no-cache-dir "lighteval==${LIGHTEVAL_VERSION}" \
+ && python3 -c "import lighteval, importlib.metadata as m; print('lighteval', m.version('lighteval'))"
+
+# ---------- 5. Inspect AI ----------
+FROM py-eval-base AS inspect-ai
+ARG INSPECT_AI_VERSION=
+RUN if [ -n "${INSPECT_AI_VERSION}" ]; then \
+      pip install --no-cache-dir "inspect-ai==${INSPECT_AI_VERSION}"; \
+    else \
+      pip install --no-cache-dir inspect-ai; \
+    fi \
+ && python3 -c "import inspect_ai, importlib.metadata as m; print('inspect-ai', m.version('inspect-ai'))"
+
+# ---------- 6. VLMEvalKit (source-pinned + /opt/vlmevalkit/run.py + rouge-score) ----------
+FROM ${GPU_BASE} AS vlmevalkit
+ARG VLMEVALKIT_COMMIT=e6fcedaf159a88bc504c7a6d2da947282ba0896f
+ENV LITELLM_LOCAL_MODEL_COST_MAP=True
+RUN git clone https://github.com/open-compass/VLMEvalKit.git /opt/vlmevalkit \
+ && git -C /opt/vlmevalkit checkout "${VLMEVALKIT_COMMIT}" \
+ && rm -rf /opt/vlmevalkit/.git \
+ && python3 -m pip install --no-cache-dir /opt/vlmevalkit "rouge-score==0.1.2" \
+ && test -f /opt/vlmevalkit/run.py \
+ && python3 -c "import vlmeval, rouge_score; print('vlmevalkit ok:', vlmeval.__file__)"
+
+# ---------- 7. lmms-eval ----------
+FROM ${GPU_BASE} AS lmms-eval
+ARG LMMS_EVAL_VERSION=0.7.4
+RUN python3 -m pip install --no-cache-dir "lmms-eval==${LMMS_EVAL_VERSION}" \
+ && python3 -c "import lmms_eval, importlib.metadata as m; print('lmms-eval', m.version('lmms-eval'))"
+
+# ---------- 8. Harbor ----------
+FROM py-eval-base AS harbor
+ARG HARBOR_VERSION=
+RUN if [ -n "${HARBOR_VERSION}" ]; then \
+      pip install --no-cache-dir "harbor==${HARBOR_VERSION}"; \
+    else \
+      pip install --no-cache-dir harbor; \
+    fi \
+ && python3 -c "import harbor, importlib.metadata as m; print('harbor', m.version('harbor'))"
+
+# ---------- 9. Ragas ----------
+FROM py-eval-base AS ragas
+ARG RAGAS_VERSION=0.4.3
+RUN pip install --no-cache-dir "ragas==${RAGAS_VERSION}" \
+ && python3 -c "import ragas, importlib.metadata as m; print('ragas', m.version('ragas'))"
+
+# ---------- 10. DeepEval ----------
+FROM py-eval-base AS deepeval
+ARG DEEPEVAL_VERSION=4.3.2
+RUN pip install --no-cache-dir "deepeval==${DEEPEVAL_VERSION}" \
+ && python3 -c "import deepeval, importlib.metadata as m; print('deepeval', m.version('deepeval'))"
+
+# ---------- 11. promptfoo (pure Node.js, zero compiler needed) ----------
+FROM node:22-slim AS promptfoo
+ARG PROMPTFOO_VERSION=0.125.1
+RUN npm install --global --no-audit --no-fund "promptfoo@${PROMPTFOO_VERSION}" \
+ && promptfoo --version
+WORKDIR /workspace
+
+# ---------- 12. GuideLLM (perf) ----------
+FROM py-eval-base AS guidellm
+ARG GUIDELLM_VERSION=0.8.1
+RUN pip install --no-cache-dir "guidellm==${GUIDELLM_VERSION}" \
+ && python3 -c "import guidellm, importlib.metadata as m; print('guidellm', m.version('guidellm'))"
+
+# ---------- 13. GenAI-Perf / Perf Analyzer (perf) ----------
+FROM py-eval-base AS genai-perf
+ARG GENAI_PERF_VERSION=0.0.16
+RUN pip install --no-cache-dir "genai-perf==${GENAI_PERF_VERSION}" \
+ && python3 -c "import genai_perf, importlib.metadata as m; print('genai-perf', m.version('genai-perf'))"

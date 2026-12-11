@@ -1,0 +1,57 @@
+# syntax=docker/dockerfile:1.7
+# Multivac-RSI Public Reproducible GPU Base Images
+# Covers the 6 base components in library_catalog.py:
+#   - gpu-base:      pytorch, fsdp (torch.distributed.fsdp), transformers, peft, accelerate
+#   - training-base: gpu-base + deepspeed
+#
+# Build (NVIDIA GPU Linux amd64):
+#   docker build -f docker/frameworks/Dockerfile.gpu-base --target gpu-base      -t multivac-rsi-framework:gpu-base .
+#   docker build -f docker/frameworks/Dockerfile.gpu-base --target training-base -t multivac-rsi-framework:training-base .
+#
+# Override BASE_IMAGE for newer CUDA / H200 (e.g. nvcr.io/nvidia/pytorch:25.09-py3):
+#   docker build -f docker/frameworks/Dockerfile.gpu-base --target gpu-base \
+#     --build-arg BASE_IMAGE=nvcr.io/nvidia/pytorch:25.09-py3 -t multivac-rsi-framework:gpu-base .
+
+ARG BASE_IMAGE=pytorch/pytorch:2.6.0-cuda12.4-cudnn9-devel
+
+FROM ${BASE_IMAGE} AS gpu-base
+
+ARG TRANSFORMERS_VERSION=4.57.1
+ARG PEFT_VERSION=0.15.2
+ARG ACCELERATE_VERSION=1.6.0
+ARG DATASETS_VERSION=3.5.0
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates \
+      curl \
+      git \
+      openssh-client \
+      build-essential \
+ && rm -rf /var/lib/apt/lists/* \
+ && python3 -m pip install --no-cache-dir --upgrade pip setuptools wheel \
+ && python3 -m pip install --no-cache-dir \
+      "transformers==${TRANSFORMERS_VERSION}" \
+      "peft==${PEFT_VERSION}" \
+      "accelerate==${ACCELERATE_VERSION}" \
+      "datasets==${DATASETS_VERSION}" \
+      safetensors \
+      sentencepiece \
+      protobuf \
+ && python3 -c "import torch, torch.distributed.fsdp, transformers, peft, accelerate; print('gpu-base ok:', torch.__version__, transformers.__version__, peft.__version__, accelerate.__version__)"
+
+WORKDIR /workspace
+
+FROM gpu-base AS training-base
+
+ARG DEEPSPEED_VERSION=0.16.7
+
+RUN python3 -m pip install --no-cache-dir "deepspeed==${DEEPSPEED_VERSION}" \
+ && python3 -c "import deepspeed, torch.distributed.fsdp; print('training-base ok:', deepspeed.__version__)"
+
+WORKDIR /workspace

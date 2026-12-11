@@ -1,0 +1,112 @@
+# syntax=docker/dockerfile:1.7
+# Multivac-RSI Public Reproducible Training Framework Dockerfiles (13/13)
+#
+# Prerequisite: build gpu-base once (or pass --build-arg GPU_BASE=<your-pytorch-cuda-image>):
+#   docker build -f docker/frameworks/Dockerfile.gpu-base --target gpu-base -t multivac-rsi-framework:gpu-base .
+#
+# Then build any target:
+#   docker build -f docker/frameworks/Dockerfile.training --target <target> -t multivac-rsi-framework:<target> .
+#
+# Targets:
+#   SFT / Pretrain: llamafactory, ms-swift, axolotl, unsloth, trl, megatron-lm, litgpt
+#   RL Post-train:  verl, dare, openrlhf, roll, slime, nemo-rl
+
+ARG GPU_BASE=multivac-rsi-framework:gpu-base
+
+# ---------- 1. LLaMA-Factory ----------
+FROM ${GPU_BASE} AS llamafactory
+ARG LLAMAFACTORY_VERSION=0.9.3
+RUN python3 -m pip install --no-cache-dir "llamafactory==${LLAMAFACTORY_VERSION}" \
+ && python3 -c "import llamafactory, importlib.metadata as m; print('llamafactory', m.version('llamafactory'))"
+
+# ---------- 2. ms-swift ----------
+FROM ${GPU_BASE} AS ms-swift
+ARG MS_SWIFT_VERSION=4.6.0
+RUN python3 -m pip install --no-cache-dir "ms-swift==${MS_SWIFT_VERSION}" \
+ && python3 -c "import swift, importlib.metadata as m; print('ms-swift', m.version('ms-swift'))"
+
+# ---------- 3. TRL ----------
+FROM ${GPU_BASE} AS trl
+ARG TRL_VERSION=1.17.1
+RUN python3 -m pip install --no-cache-dir "trl==${TRL_VERSION}" \
+ && python3 -c "import trl, importlib.metadata as m; print('trl', m.version('trl'))"
+
+# ---------- 4. Unsloth ----------
+FROM ${GPU_BASE} AS unsloth
+ARG UNSLOTH_VERSION=2026.10.11
+RUN python3 -m pip install --no-cache-dir "unsloth==${UNSLOTH_VERSION}" \
+ && python3 -c "import importlib.metadata as m; print('unsloth', m.version('unsloth'))"
+
+# ---------- 5. Megatron-LM (megatron-core) ----------
+FROM ${GPU_BASE} AS megatron-lm
+ARG MEGATRON_CORE_VERSION=0.20.0
+RUN python3 -m pip install --no-cache-dir "megatron-core==${MEGATRON_CORE_VERSION}" \
+ && python3 -c "import megatron.core, importlib.metadata as m; print('megatron-core', m.version('megatron-core'))"
+
+# ---------- 6. LitGPT ----------
+FROM ${GPU_BASE} AS litgpt
+ARG LITGPT_VERSION=0.5.13
+RUN python3 -m pip install --no-cache-dir "litgpt==${LITGPT_VERSION}" \
+ && python3 -c "import litgpt, lightning, importlib.metadata as m; print('litgpt', m.version('litgpt'))"
+
+# ---------- 7. verl ----------
+FROM ${GPU_BASE} AS verl
+ARG VERL_VERSION=0.9.1
+RUN python3 -m pip install --no-cache-dir "verl==${VERL_VERSION}" \
+ && python3 -c "import verl, verl.trainer.ppo.core_algos, importlib.metadata as m; print('verl', m.version('verl'))"
+
+# ---------- 8. OpenRLHF ----------
+FROM ${GPU_BASE} AS openrlhf
+ARG OPENRLHF_VERSION=0.11.2
+RUN python3 -m pip install --no-cache-dir "openrlhf==${OPENRLHF_VERSION}" \
+ && python3 -c "import openrlhf, openrlhf.models, importlib.metadata as m; print('openrlhf', m.version('openrlhf'))"
+
+# ---------- 9. ROLL (source-pinned commit) ----------
+FROM ${GPU_BASE} AS roll
+ARG ROLL_COMMIT=d3506ea9e280ae720fb74df9f82db6efac1c72d5
+RUN git clone https://github.com/alibaba/ROLL.git /tmp/roll-src \
+ && git -C /tmp/roll-src checkout "${ROLL_COMMIT}" \
+ && python3 -m pip install --no-cache-dir --no-deps /tmp/roll-src \
+ && rm -rf /tmp/roll-src \
+ && python3 -c "import roll; from roll.models.model_providers import default_actor_model_provider; from roll.utils.kl_controller import AdaptiveKLController; print('roll ok')"
+
+# ---------- 10. slime (source-pinned commit) ----------
+FROM ${GPU_BASE} AS slime
+ARG SLIME_COMMIT=540ea919e45b8b929198abce008a103be9cfc779
+RUN git clone https://github.com/THUDM/slime.git /tmp/slime-src \
+ && git -C /tmp/slime-src checkout "${SLIME_COMMIT}" \
+ && python3 -m pip install --no-cache-dir /tmp/slime-src \
+ && rm -rf /tmp/slime-src \
+ && python3 -c "import slime, slime.utils.ppo_utils; print('slime ok')"
+
+# ---------- 11. DARE (diffusion LLM training over verl, source-pinned) ----------
+FROM ${GPU_BASE} AS dare
+ARG DARE_COMMIT=a464293a206bdd8d234a7222151f9e7e66ed49e3
+RUN git clone https://github.com/yjyddq/DARE.git /opt/dare \
+ && git -C /opt/dare checkout "${DARE_COMMIT}" \
+ && rm -rf /opt/dare/.git \
+ && python3 -m pip install --no-cache-dir "transformers==4.57.1" "huggingface-hub==0.36.2" \
+ && python3 -c "import site, pathlib; p = pathlib.Path(site.getsitepackages()[0]) / 'dare.pth'; p.write_text('/opt/dare\n')" \
+ && python3 -c "import verl.trainer.ppo.dllm_core_algos as d; print('dare ok:', hasattr(d, '_forward_process_d1'))"
+
+# ---------- 12. NeMo RL (Python 3.12 compatible v0.5.0rc0, source-pinned) ----------
+FROM ${GPU_BASE} AS nemo-rl
+ARG NEMO_RL_COMMIT=6c7089300fded94abfa49bb9cbf9eb357d862461
+RUN git clone https://github.com/NVIDIA/NeMo-RL.git /opt/nemo-rl \
+ && git -C /opt/nemo-rl checkout "${NEMO_RL_COMMIT}" \
+ && rm -rf /opt/nemo-rl/.git \
+ && python3 -m pip install --no-cache-dir --no-build-isolation /opt/nemo-rl \
+ && python3 -c "import nemo_rl, nemo_rl.algorithms, nemo_rl.models; print('nemo_rl ok')"
+
+# ---------- 13. Axolotl (isolated venv to keep peft/transformers pins clean) ----------
+FROM ${GPU_BASE} AS axolotl
+ARG AXOLOTL_COMMIT=7ac782c813ce9c17f1e30ed8bf9a4864ebbf1ee7
+RUN python3 -m venv /opt/axolotl-venv \
+ && /opt/axolotl-venv/bin/pip install --no-cache-dir --upgrade pip setuptools wheel \
+ && git clone https://github.com/axolotl-ai-cloud/axolotl.git /tmp/axolotl-src \
+ && git -C /tmp/axolotl-src checkout "${AXOLOTL_COMMIT}" \
+ && /opt/axolotl-venv/bin/pip install --no-cache-dir /tmp/axolotl-src \
+ && rm -rf /tmp/axolotl-src \
+ && ln -sf /opt/axolotl-venv/bin/axolotl /usr/local/bin/axolotl \
+ && /opt/axolotl-venv/bin/python -c "import axolotl, axolotl.cli.train, peft, transformers, torch; print('axolotl ok:', axolotl.__version__)"
+ENV PATH="/opt/axolotl-venv/bin:${PATH}"
