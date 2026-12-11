@@ -90,12 +90,9 @@ def test_the_report_names_the_adapters_it_credits():
 
 def test_the_report_points_at_the_evidence_it_rests_on():
     text = DOC.read_text(encoding="utf-8")
-    for target in ("evidence/2026-10-31-library-locks.json", "PLUGIN_REFERENCES.md",
-                   "evidence/2026-10-31-framework-images-pushed.json",
-                   "LIBRARY_SUPPORT.md", "scripts/report_benchmark_code.py"):
+    for target in ("PLUGIN_REFERENCES.md", "LIBRARY_SUPPORT.md", "scripts/report_benchmark_code.py"):
         assert target in text, target
-    for relative in ("docs/evidence/2026-10-31-library-locks.json",
-                     "docs/evidence/2026-10-31-framework-images-pushed.json",
-                     "docs/PLUGIN_REFERENCES.md", "docs/LIBRARY_SUPPORT.md",
+    for relative in ("docs/PLUGIN_REFERENCES.md", "docs/LIBRARY_SUPPORT.md",
                      "scripts/report_benchmark_code.py"):
         assert (DOC.parents[1] / relative).exists(), relative
+    assert not (DOC.parents[1] / "docs/evidence").exists()

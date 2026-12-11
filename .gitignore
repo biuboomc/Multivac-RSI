@@ -51,3 +51,6 @@ docker/wildclaw_openclaw/ms-playwright/
 docker/wildclaw_openclaw/wheels.log
 docker/wildclaw_openclaw/browsers.log
 docker/wildclaw_openclaw/.pwvenv/
+
+# Local acceptance/verification receipts are not tracked in the public repository.
+/docs/evidence/

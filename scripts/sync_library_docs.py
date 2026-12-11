@@ -249,6 +249,8 @@ def blanket_claim_ids() -> tuple[list[str], list[str]]:
 
 def rewrite_blanket_claim(text: str) -> str:
     """Section four: how far the receipt's blanket adapter line has gone stale."""
+    if not IMAGES.exists():
+        return text
     blanket, with_code = blanket_claim_ids()
     stale_line = "  它已经过期了 **%d** 条：%s——这几条现在都有 entry point，运行配置能按名字选到它们。" % (
         len(with_code), "、".join("`%s`" % name for name in with_code))

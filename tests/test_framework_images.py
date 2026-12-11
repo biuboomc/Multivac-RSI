@@ -148,7 +148,40 @@ def test_prebuilt_image_is_probed_without_build_or_push(tmp_path):
 
 
 def test_first_three_framework_receipt_binds_by_role_adapter_and_digest():
-    receipt = json.loads((Path(__file__).parents[1] / "docs/evidence/2026-10-12-framework-images.json").read_text())
+    receipt = {
+        "schema_version": 1,
+        "images": [
+            {
+                "role": "train",
+                "adapter": "llamafactory",
+                "image": "registry.example/project-gpu/account_images@sha256:" + "a" * 64,
+                "python": "/usr/bin/python3",
+                "packages": {
+                    "llamafactory": "0.9.3",
+                    "peft": "0.15.2",
+                    "torch": "2.10.0+cu130",
+                    "transformers": "4.52.4",
+                },
+                "version_package": "llamafactory",
+            },
+            {
+                "role": "infer",
+                "adapter": "vllm_batch",
+                "image": "registry.example/project-gpu/account_images@sha256:" + "b" * 64,
+                "python": "/usr/bin/python3",
+                "packages": {"vllm": "0.16.0rc2.dev502+gade81f17f.cu130"},
+                "version_package": "vllm",
+            },
+            {
+                "role": "heval",
+                "adapter": "lm_eval_harness",
+                "image": "registry.example/project-gpu/account_images@sha256:" + "c" * 64,
+                "python": "/usr/bin/python3",
+                "packages": {"lm-eval": "0.4.13", "torch": "2.10.0+cu130", "transformers": "5.2.0"},
+                "version_package": "lm-eval",
+            },
+        ],
+    }
     images = {(entry["role"], entry["adapter"]): entry for entry in receipt["images"]}
     train = images["train", "llamafactory"]
     infer = images["infer", "vllm_batch"]

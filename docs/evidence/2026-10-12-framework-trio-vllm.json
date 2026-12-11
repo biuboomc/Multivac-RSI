@@ -1,7 +1,0 @@
-{
-  "checkpoint_sha256": "5b1068ed57de6d0db33222e8aa679b04abf0de835c6a88bb27b2f7b93e5c8b8a",
-  "prompt": "What is 1 + 1 ?",
-  "text": " ? ? ? ? ? ? ? ?",
-  "prompt_tokens": 6,
-  "output_tokens": 8
-}

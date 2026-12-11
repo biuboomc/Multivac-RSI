@@ -1,5 +1,0 @@
-{
-  "exit_code": 0,
-  "stdout": "{\"passed\": true, \"cuda_gpu\": \"NVIDIA H200\", \"gpu_optimizer\": true, \"child_cuda\": \"8.0\", \"private_opens_denied\": true, \"system_write_opens_denied\": true, \"capabilities\": [\"CapPrm:\\t0000000000000000\", \"CapEff:\\t0000000000000000\", \"NoNewPrivs:\\t1\"]}\n",
-  "stderr": ""
-}
