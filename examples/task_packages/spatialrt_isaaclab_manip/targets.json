@@ -1,0 +1,7 @@
+{
+  "mode": "fixed",
+  "fixed_ids": ["agent_harness", "spatialrt_isaaclab_manip_v1"],
+  "target_model": "SpatialRT + Headless Isaac Lab 3.0 manipulation harness or trained weights",
+  "harness_model": "deepseek-v4.1-flash",
+  "target_locked": true
+}

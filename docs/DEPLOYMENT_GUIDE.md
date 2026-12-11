@@ -577,3 +577,25 @@ docker build -f docker/agent-runner/Dockerfile --target codex   -t multivac-rsi-
 | 复用内置示例作 L3 `base_config` 报缺少 `egress_proxy` | 通过 `--config <外部配置>` 启动时，既可以直接把 `base_config` 指向自己的外部 `.json` 文件，也可以在 `base_patch` 中将 `HTTP_PROXY`/`HTTPS_PROXY` 置为 `null`（平台会在占位符检查前先应用清理）。 |
 | 笔记本提示剩余磁盘低于 `300 GiB` | 在 `site.json` 的 `storage` 块调低 `min_free_bytes` 与 `warn_free_bytes`。 |
 | 推送代码前检查隐私与站点信息泄露 | 运行 `python scripts/site_leak_check.py .` 与 `python scripts/site_leak_check.py --history HEAD`。 |
+
+
+## 12. Pure-CUDA Embodied Simulation (SpatialRT: Zero EGL / Zero Xid 109)
+
+For embodied RSI on headless datacenter GPU pools (A100 / A800 / H100 / H200) where
+OpenGL/EGL graphics contexts are forbidden or trigger NVIDIA Xid 109 errors, use the
+decoupled `plugins/multivac-rsi-evals-spatialrt` plugin together with the public pure-CUDA
+images in `docker/spatialrt/Dockerfile`:
+
+- **Route 1 (`spatialrt-nav3d`)**: Pure-CUDA 3D visual navigation (`OpenFlyV2SplitSpaceAdapter` + `WorldMutator` counterfactual obstacles).
+  ```bash
+  docker build --target spatialrt-nav3d -t multivac-rsi/spatialrt-nav3d:0.1.0 docker/spatialrt
+  ```
+- **Route 2 (`spatialrt-isaaclab`)**: Headless Isaac Lab 3.0 (Newton/Warp) + SpatialRT dual-camera RGB-D tabletop manipulation.
+  ```bash
+  docker build --target spatialrt-isaaclab -t multivac-rsi/spatialrt-isaaclab:3.0.0 docker/spatialrt
+  ```
+
+Both tracks expose three decoupled layers:
+1. **Model Control Interface (`env_api.py`)**: Vectorized GPU FP16 RGB-D + state observations and continuous actions (`SpatialRTNav3DEnv`, `SpatialRTIsaacLabEnv`, `LoadedPolicy`).
+2. **Train-Split Data & Online RL Collector (`collector.py` / `multivac-spatialrt-collect`)**: Strictly restricted to `--split train` (held-out `dev`/`validation`/`test` splits raise `PermissionError`); supports offline trajectory export (`--mode offline`) and zero-copy GPU group rollouts for Flow-GRPO/PPO (`--mode grpo`).
+3. **Held-out Evaluation Plugins (`spatialrt-nav3d`, `spatialrt-isaaclab`)**: Require `required_devices = []` (no `egl` device), enforce `NVIDIA_DRIVER_CAPABILITIES=compute,utility`, and assert `/proc/self/maps` loads zero `libEGL`/`libGL`/`libVulkan` libraries on every scored run.

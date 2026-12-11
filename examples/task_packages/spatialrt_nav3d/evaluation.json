@@ -1,0 +1,36 @@
+{
+  "schema_version": "multivac_rsi.evaluation_config.v1",
+  "config_id": "spatialrt-nav3d-v1",
+  "benchmark": "SpatialRT Pure-CUDA 3D Navigation (OpenFlyV2 + WorldMutator Counterfactuals)",
+  "ownership": "agent_owned",
+  "baseline": {
+    "required": true,
+    "reference_id": "generation_harness",
+    "comparison": "generation_harness",
+    "metric": "success_rate"
+  },
+  "targets": [
+    {
+      "id": "nav3d_v1_dev",
+      "modality": "embodied",
+      "adapter": "spatialrt_nav3d",
+      "suite": "SpatialRT-Nav3D",
+      "split": "dev",
+      "candidate_kind": "agent_harness",
+      "feedback": "per_task",
+      "metrics": [
+        {"id": "success_rate", "direction": "maximize", "minimum_delta": 0.0, "public": true},
+        {"id": "counterfactual_sr", "direction": "maximize", "public": true},
+        {"id": "spl", "direction": "maximize", "public": true},
+        {"id": "collision_rate", "direction": "minimize", "public": true},
+        {"id": "success_rate_gain", "direction": "maximize", "public": true},
+        {"id": "episode_error_rate", "direction": "minimize", "public": true}
+      ],
+      "backend_api_version": "multivac_rsi.evaluation_backend.v1",
+      "execution_mode": "async",
+      "required_capabilities": ["asynchronous"],
+      "stop": {"mode": "attempts", "min_attempts": 1, "max_attempts": 8},
+      "resources": {"max_gpu_per_lease": 1, "max_concurrent_gpus": 1}
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "profile_id": "manip_v1",
+  "track": "isaaclab",
+  "splits": {
+    "train": {"seed_base": 0, "collector_allowed": true},
+    "dev": {"seed_base": 100000, "episodes": 64, "evaluate_counterfactual": true},
+    "validation": {"seed_base": 200000, "episodes": 64, "evaluate_counterfactual": true},
+    "test": {"seed_base": 300000, "episodes": 128, "evaluate_counterfactual": true}
+  },
+  "horizon": 45,
+  "resolution": [128, 128],
+  "pure_compute_only": true
+}

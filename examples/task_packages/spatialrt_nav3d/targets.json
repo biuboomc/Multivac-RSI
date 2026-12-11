@@ -1,0 +1,7 @@
+{
+  "mode": "fixed",
+  "fixed_ids": ["agent_harness", "spatialrt_nav3d_v1"],
+  "target_model": "SpatialRT pure-CUDA 3D visual navigation harness or trained weights",
+  "harness_model": "deepseek-v4.1-flash",
+  "target_locked": true
+}
