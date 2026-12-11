@@ -312,6 +312,50 @@ class SpatialRTScorer:
         return metrics, metadata, usage
 
 
+
+def _format_subpass_note(track: str, sub: Mapping[str, Any]) -> str:
+    ep = int(sub.get("episodes", 0))
+    err = float(sub.get("episode_error_rate", 0.0))
+    if track == "nav3d":
+        spl = float(sub.get("spl", 0.0))
+        coll = float(sub.get("collision_rate", 0.0))
+        note = f"ep={ep} spl={spl:.3f} coll={coll:.3f} err={err:.3f}"
+    else:
+        grasp = float(sub.get("grasp_rate", 0.0))
+        note = f"ep={ep} grasp={grasp:.3f} err={err:.3f}"
+    return note[:128]
+
+
+def _build_per_task_table(
+    *,
+    track: str,
+    nominal: Mapping[str, Any] | None,
+    counterfactual: Mapping[str, Any] | None,
+    fallback_sr: float = 0.0,
+) -> dict[str, dict[str, Any]]:
+    rows: dict[str, dict[str, Any]] = {}
+    if isinstance(nominal, Mapping):
+        rows["nominal"] = {
+            "measured_value": round(float(nominal.get("success_rate", fallback_sr)), 6),
+            "seconds": round(float(nominal.get("wall_s", 0.0)), 3),
+            "note": _format_subpass_note(track, nominal),
+        }
+    if isinstance(counterfactual, Mapping):
+        cf_key = "counterfactual" if track == "nav3d" else "elevated_goal"
+        rows[cf_key] = {
+            "measured_value": round(float(counterfactual.get("success_rate", fallback_sr)), 6),
+            "seconds": round(float(counterfactual.get("wall_s", 0.0)), 3),
+            "note": _format_subpass_note(track, counterfactual),
+        }
+    if not rows:
+        rows["nominal"] = {
+            "measured_value": round(float(fallback_sr), 6),
+            "seconds": 0.0,
+            "note": "aggregate",
+        }
+    return rows
+
+
 class SpatialRTAdapter:
     """Evaluation adapter wiring SpatialRTScorer into multivac_rsi EvalBroker."""
 
@@ -383,7 +427,16 @@ class SpatialRTAdapter:
             model_fingerprint=digest,
             metrics=clean_metrics,
             artifact=str(receipt_path),
-            metadata={**metadata, "usage": usage},
+            metadata={
+                **metadata,
+                "per_task": _build_per_task_table(
+                    track=str(metadata.get("track", self.scorer.track)),
+                    nominal=metadata.get("nominal"),
+                    counterfactual=metadata.get("counterfactual"),
+                    fallback_sr=clean_metrics.get("success_rate", 0.0),
+                ),
+                "usage": usage,
+            },
         )
         text = json.dumps(asdict(receipt), indent=2) + "\n"
         receipt_path.write_text(text, encoding="utf-8")
@@ -401,19 +454,39 @@ class SpatialRTAdapter:
         metrics = dict(receipt.metrics) if hasattr(receipt, "metrics") else dict(receipt.get("metrics") or {})
         metadata = dict(receipt.metadata) if hasattr(receipt, "metadata") else dict(receipt.get("metadata") or {})
         if mode == "none":
-            return {"metrics": {"success_rate": metrics.get("success_rate")}}
+            return {"metrics": {}}
         allowed = policy.get("metrics")
-        if allowed:
+        disclose_measured = True
+        if allowed is not None:
             names = set(allowed)
             metrics = {k: v for k, v in metrics.items() if k in names}
+            if not names:
+                disclose_measured = False
         pure_post = metadata.get("pure_compute_post") or {}
-        return {
+        out: dict[str, Any] = {
             "metrics": metrics,
             "pure_compute_verified": bool(pure_post.get("pure_compute_verified")),
             "physics_backend": metadata.get("physics_backend"),
             "nominal": metadata.get("nominal"),
             "counterfactual": metadata.get("counterfactual"),
         }
+        if mode == "per_task":
+            raw_per_task = metadata.get("per_task")
+            if not isinstance(raw_per_task, Mapping) or not raw_per_task:
+                raw_per_task = _build_per_task_table(
+                    track=str(metadata.get("track", self.scorer.track)),
+                    nominal=metadata.get("nominal"),
+                    counterfactual=metadata.get("counterfactual"),
+                    fallback_sr=float(metrics.get("success_rate", 0.0)),
+                )
+            per_task: dict[str, dict[str, Any]] = {}
+            for name, row in raw_per_task.items():
+                row_copy = dict(row)
+                if not disclose_measured:
+                    row_copy.pop("measured_value", None)
+                per_task[str(name)] = row_copy
+            out["per_task"] = per_task
+        return out
 
 
 def register_spatialrt_evaluation(

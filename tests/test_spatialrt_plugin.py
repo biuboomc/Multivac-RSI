@@ -91,8 +91,8 @@ def test_spatialrt_remote_gpu_lease_dispatch_and_receipt(tmp_path: Path) -> None
             "collision_rate": 0.25,
             "episode_error_rate": 0.0,
         },
-        "nominal": {"wall_s": 1.2, "fps": 12000.0},
-        "counterfactual": {"wall_s": 1.3, "fps": 11500.0},
+        "nominal": {"episodes": 128, "success_rate": 0.80, "spl": 0.76, "collision_rate": 0.20, "episode_error_rate": 0.0, "wall_s": 1.2, "fps": 12000.0},
+        "counterfactual": {"episodes": 128, "success_rate": 0.70, "spl": 0.68, "collision_rate": 0.30, "episode_error_rate": 0.0, "wall_s": 1.3, "fps": 11500.0},
         "physics_backend": "spatialrt_cuda",
         "pure_compute_post": {"pure_compute_verified": True, "loaded_graphics_libs": []},
         "power_telemetry": {"samples": 10, "avg_w": 580.0, "min_w": 520.0, "max_w": 640.0, "avg_util_pct": 90.0},
@@ -167,9 +167,16 @@ def test_spatialrt_remote_gpu_lease_dispatch_and_receipt(tmp_path: Path) -> None
     assert "request_ready" in calls and "exec" in calls and "release" in calls
     assert calls[-1] == "release"
 
-    fb = adapter.project_feedback(receipt, policy={"feedback": "per_task"})
+    from multivac_rsi.eval_broker import per_task_rows
+
+    fb = adapter.project_feedback(receipt, policy={"feedback": "per_task", "metrics": ["success_rate", "spl"]})
     assert fb["pure_compute_verified"] is True
     assert fb["metrics"]["success_rate"] == 0.75
+    rows = per_task_rows(fb["per_task"], source="spatialrt_nav3d", measured_values_disclosed=True)
+    assert set(rows) == {"nominal", "counterfactual"}
+    assert rows["nominal"]["measured_value"] == 0.8
+    assert rows["counterfactual"]["measured_value"] == 0.7
+    assert "spl=" in rows["nominal"]["note"]
 
 
 def test_spatialrt_task_packages_and_dockerfiles_present() -> None:
@@ -206,3 +213,39 @@ def test_spatialrt_fingerprint_and_target_validation(tmp_path: Path) -> None:
     adapter.validate_target({"adapter": "spatialrt_nav3d"})
     with pytest.raises(ValueError, match="spatialrt_nav3d"):
         adapter.validate_target({"adapter": "wrong_adapter"})
+
+
+def test_spatialrt_isaaclab_per_task_projection(tmp_path: Path) -> None:
+    from multivac_rsi.adapters import EvaluationReceipt
+    from multivac_rsi.eval_broker import per_task_rows
+    from multivac_rsi_evals_spatialrt.evaluation import SpatialRTAdapter, SpatialRTScorer
+
+    scorer = SpatialRTScorer(track="isaaclab_manip", adapter_name="spatialrt_isaaclab_manip", protocol={}, unit={})
+    adapter = SpatialRTAdapter(
+        scorer,
+        adapter_name="spatialrt_isaaclab_manip",
+        candidate_kind="agent_harness",
+        fingerprint="spatialrt_isaaclab_manip@sha256:" + "0" * 64,
+        receipts_root=tmp_path,
+    )
+    receipt = EvaluationReceipt(
+        adapter="spatialrt_isaaclab_manip",
+        evaluator_fingerprint=adapter.fingerprint,
+        model_fingerprint="1" * 64,
+        metrics={"success_rate": 0.35, "nominal_success_rate": 0.4, "elevated_goal_sr": 0.3},
+        artifact=str(tmp_path / "receipt.json"),
+        metadata={
+            "track": "isaaclab_manip",
+            "nominal": {"episodes": 128, "success_rate": 0.4, "grasp_rate": 0.5, "episode_error_rate": 0.0, "wall_s": 0.2},
+            "counterfactual": {"episodes": 128, "success_rate": 0.3, "grasp_rate": 0.45, "episode_error_rate": 0.0, "wall_s": 0.21},
+            "pure_compute_post": {"pure_compute_verified": True},
+        },
+    )
+    fb = adapter.project_feedback(receipt, policy={"feedback": "per_task", "metrics": ["success_rate"]})
+    rows = per_task_rows(fb["per_task"], source="spatialrt_isaaclab_manip", measured_values_disclosed=True)
+    assert set(rows) == {"nominal", "elevated_goal"}
+    assert rows["nominal"]["measured_value"] == 0.4
+    assert rows["elevated_goal"]["measured_value"] == 0.3
+    assert "grasp=" in rows["elevated_goal"]["note"]
+    fb_none = adapter.project_feedback(receipt, policy={"feedback": "none", "metrics": []})
+    assert fb_none == {"metrics": {}}
