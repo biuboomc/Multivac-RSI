@@ -102,3 +102,26 @@ def test_spatialrt_task_packages_and_run_configs_are_well_formed_and_decoupled()
     for py_file in (ROOT / "src/multivac_rsi").rglob("*.py"):
         text = py_file.read_text(encoding="utf-8", errors="ignore").lower()
         assert "spatialrt" not in text, f"core file {py_file} must not hardcode spatialrt"
+
+
+def test_spatialrt_fingerprint_and_target_validation(tmp_path: Path) -> None:
+    from multivac_rsi_evals_spatialrt.evaluation import (
+        SpatialRTAdapter,
+        SpatialRTScorer,
+        evaluator_fingerprint,
+    )
+
+    fp = evaluator_fingerprint({"adapter": "spatialrt_nav3d", "split": "dev", "num_episodes": 64})
+    assert fp.startswith("spatialrt_nav3d@sha256:")
+
+    scorer = SpatialRTScorer(track="nav3d", adapter_name="spatialrt_nav3d", protocol={}, unit={})
+    adapter = SpatialRTAdapter(
+        scorer,
+        adapter_name="spatialrt_nav3d",
+        candidate_kind="agent_harness",
+        fingerprint=fp,
+        receipts_root=tmp_path,
+    )
+    adapter.validate_target({"adapter": "spatialrt_nav3d"})
+    with pytest.raises(ValueError, match="spatialrt_nav3d"):
+        adapter.validate_target({"adapter": "wrong_adapter"})

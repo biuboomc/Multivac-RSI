@@ -93,7 +93,7 @@ class SpatialRTNav3DEnv(SpatialRTEnv):
         enforce_pure_compute: bool = True,
     ) -> None:
         import torch
-        from spatialrt import OpenFlyV2SplitSpaceAdapter, WorldMutator, build_demo_arena_capsule
+        from spatialrt import OpenFlyV2ProtocolCfg, OpenFlyV2SplitSpaceAdapter, WorldMutator, build_demo_arena_capsule
 
         if enforce_pure_compute:
             self.pure_compute_receipt = assert_pure_compute_environment()
@@ -123,8 +123,12 @@ class SpatialRTNav3DEnv(SpatialRTEnv):
         self._adapter = OpenFlyV2SplitSpaceAdapter(
             capsule_path=self.capsule_path,
             num_envs=self.num_envs,
-            width=self.width,
-            height=self.height,
+            protocol=OpenFlyV2ProtocolCfg(
+                success_radius_m=self.goal_radius_m,
+                max_episode_steps=self.horizon,
+                width=self.width,
+                height=self.height,
+            ),
             device=str(self.device),
         )
         self._mutator = WorldMutator()
@@ -286,7 +290,11 @@ class SpatialRTNav3DEnv(SpatialRTEnv):
         eff_act = torch.where(active.unsqueeze(-1), act, torch.zeros_like(act))
         prev_dist = torch.linalg.norm(self._goal - self._pos, dim=-1)
 
-        raw_obs, _adapter_rew, _adapter_done, _adapter_info = self._adapter.step(eff_act)
+        cy, sy = torch.cos(self._yaw), torch.sin(self._yaw)
+        body_dx = eff_act[:, 0] * cy + eff_act[:, 1] * sy
+        body_dy = -eff_act[:, 0] * sy + eff_act[:, 1] * cy
+        body_act = torch.stack([body_dx, body_dy, eff_act[:, 2], eff_act[:, 3]], dim=-1)
+        raw_obs, _adapter_rew, _adapter_done, _adapter_info = self._adapter.step(body_act)
         rgbd = raw_obs["rgbd"] if isinstance(raw_obs, Mapping) else raw_obs
 
         step_vec = eff_act[:, :3]
@@ -393,11 +401,11 @@ class SpatialRTIsaacLabEnv(SpatialRTEnv):
 
             wp.init()
             self._wp = wp
-            self.physics_backend = f"warp-{getattr(wp, __version__, unknown)}"
+            self.physics_backend = f"warp-{getattr(wp, '__version__', 'unknown')}"
             try:
                 import newton  # type: ignore
 
-                self.physics_backend += f"+newton-{getattr(newton, __version__, unknown)}"
+                self.physics_backend += f"+newton-{getattr(newton, '__version__', 'unknown')}"
             except Exception:  # noqa: BLE001
                 pass
             try:

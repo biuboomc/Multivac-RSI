@@ -58,7 +58,7 @@ def validate_candidate(path: str | Path, *, candidate_kind: str = "agent_harness
 
 def evaluator_fingerprint(protocol: Mapping[str, Any]) -> str:
     payload = json.dumps(protocol, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return f"{protocol[adapter]}@sha256:{_sha256_bytes(payload)}"
+    return f"{protocol['adapter']}@sha256:{_sha256_bytes(payload)}"
 
 
 def backend_capabilities(adapter_name: str):
@@ -149,7 +149,7 @@ class SpatialRTAdapter:
 
     def validate_target(self, target: Mapping[str, Any]) -> None:
         if target.get("adapter") != self.adapter_name:
-            raise ValueError(f"target adapter {target.get(adapter)!r} != {self.adapter_name!r}")
+            raise ValueError(f"target adapter {target.get('adapter')!r} != {self.adapter_name!r}")
 
     def prepare(self, target: Mapping[str, Any], *, run_dir: Path) -> Path:
         run_dir.mkdir(parents=True, exist_ok=True)
