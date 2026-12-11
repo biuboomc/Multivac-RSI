@@ -176,7 +176,7 @@
       },
       "sources": {
         "spatialrt_sdk": {
-          "path": "../../plugins/multivac-rsi-evals-spatialrt/src/multivac_rsi_evals_spatialrt"
+          "path": "{config_dir}/../../plugins/multivac-rsi-evals-spatialrt/src/multivac_rsi_evals_spatialrt"
         }
       }
     }
