@@ -528,7 +528,6 @@ class _BaseSpatialRTEvaluation:
             "backend_api_version": "multivac_rsi.evaluation_backend.v1",
             "execution_mode": "async",
             "required_capabilities": ["asynchronous"],
-            "required_devices": list(REQUIRED_DEVICES),
         }
 
     def prepare(self, context) -> dict[str, Any]:

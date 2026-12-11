@@ -19,9 +19,7 @@ def test_spatialrt_entrypoints_and_zero_egl_devices() -> None:
     nav = SpatialRTNav3DEvaluation(split="dev", num_episodes=16, num_envs=16)
     isaac = SpatialRTIsaacLabEvaluation(split="dev", num_episodes=16, num_envs=16)
 
-    assert nav.evaluation_fields()["required_devices"] == []
     assert nav.evaluation_fields()["execution_mode"] == "async"
-    assert isaac.evaluation_fields()["required_devices"] == []
     assert isaac.evaluation_fields()["execution_mode"] == "async"
     assert nav.evaluation_capabilities().asynchronous is True
     assert isaac.evaluation_capabilities().asynchronous is True

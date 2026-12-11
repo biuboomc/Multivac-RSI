@@ -126,7 +126,7 @@
             "file_mode": "666"
           },
           {
-            "from": "../../plugins/multivac-rsi-evals-spatialrt/src/multivac_rsi_evals_spatialrt",
+            "from": "source:spatialrt_sdk",
             "to": "train_sdk/multivac_rsi_evals_spatialrt",
             "mode": "555",
             "file_mode": "444"
@@ -173,6 +173,11 @@
           "worker": "{site:agent_runner_image}"
         },
         "unselected_fallback": "best_scored"
+      },
+      "sources": {
+        "spatialrt_sdk": {
+          "path": "../../plugins/multivac-rsi-evals-spatialrt/src/multivac_rsi_evals_spatialrt"
+        }
       }
     }
   }
