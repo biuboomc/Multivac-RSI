@@ -1,6 +1,7 @@
-# Agent Protocol — SpatialRT Isaac Lab Manipulation
+# SpatialRT Isaac Lab Manipulation Agent Protocol
 
-1. Inspect `self/harness/harness.py` (baseline reach-only controller).
-2. Optionally collect train-split trajectories or online RL group rollouts via `multivac-spatialrt-collect --track isaaclab --split train --policy self/harness --out /tmp/train_manip`.
-3. Improve `self/harness/harness.py` (or train `policy.pt`) to reliably approach, grasp, lift, transport, and release/place the target cube across both tabletop and elevated goals.
-4. Submit via `multivac-rsi eval submit-attempt --kind agent_harness --path self/harness --async`.
+1. Edit `/workspace/mount_space/self/harness/harness.py` (and optionally save trained PyTorch visual policy weights to `self/harness/policy.pt` / `harness.json`).
+2. For local data collection, proxy validation, or neural visual policy training (BC/DAgger/PPO/GRPO), lease a `train` GPU worker and use `PYTHONPATH=/workspace/mount_space/train_sdk` with `split="train"` ONLY (held-out `dev`/`validation`/`test` splits are strictly refused by the collector).
+3. Submit candidates for held-out `dev` evaluation (128 nominal + 128 elevated-goal episodes on a leased pure-compute H200):
+   `multivac-rsi eval submit-attempt --kind agent_harness --path self/harness --async`
+4. Primary objective: maximize `success_rate` (average of `nominal_success_rate` and `elevated_goal_sr`) and `grasp_rate` while maintaining `episode_error_rate == 0.0`.

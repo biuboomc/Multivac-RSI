@@ -1,4 +1,9 @@
-"""Baseline SpatialRT Nav3D harness: naive straight-line goal pursuit (ignores counterfactual obstacles)."""
+"""Baseline SpatialRT Nav3D harness (Option 1 Pure-Vision): naive straight-line goal pursuit.
+
+Ignores RGB-D camera observations (`obs["rgbd"]`) and flies directly toward `rel_goal`,
+causing collisions with corridor pillars and counterfactual road barriers.
+Mode A: you may edit this file AND/OR train & save PyTorch weights (`policy.pt`) in this directory.
+"""
 from __future__ import annotations
 
 import torch
@@ -8,7 +13,7 @@ class Harness:
     def __init__(self, config: dict | None = None, model=None) -> None:
         self.config = dict(config or {})
         self.model = model
-        self.step_gain = float(self.config.get("step_gain", 0.35))
+        self.step_gain = float(self.config.get("step_gain", 0.34))
 
     def reset(self, meta: dict) -> None:
         self._meta = dict(meta)
@@ -19,5 +24,5 @@ class Harness:
         direction = rel / dist
         step = direction * torch.minimum(dist, torch.full_like(dist, self.step_gain))
         desired_yaw = torch.atan2(rel[:, 1], rel[:, 0])
-        dyaw = torch.clamp(desired_yaw - obs["yaw"], -0.4, 0.4).unsqueeze(-1)
+        dyaw = torch.clamp(desired_yaw - obs["yaw"], -0.45, 0.45).unsqueeze(-1)
         return torch.cat([step, dyaw], dim=-1)

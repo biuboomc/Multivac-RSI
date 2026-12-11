@@ -13,14 +13,20 @@
       "rsi_host_root": "{run_dir}",
       "transfer_temp_root": "{run_dir}/transfer_temp",
       "ready_timeout_s": 7200,
-      "job_prefix": "spatialrt-nav3d-agent"
+      "job_prefix": "spatialrt-nav3d",
+      "charged_group": "{site:cpu_charged_group}",
+      "namespace": "{site:cpu_namespace}",
+      "ssh_namespace": "{site:cpu_namespace}",
+      "gpu_charged_group": "{site:gpu_pool_charged_group}",
+      "gpu_namespace": "{site:gpu_namespace}",
+      "gpu_ssh_namespace": "{site:gpu_ssh_namespace}"
     }
   },
   "agent": {
     "transport": "compute_worker",
     "harness": "dsh",
     "python": "python3",
-    "timeout_s": 43200,
+    "timeout_s": 165600,
     "session_id": "spatialrt-nav3d-agent",
     "evidence": {
       "native_trace": "optional",
@@ -44,16 +50,25 @@
     },
     "worker": {
       "image": "{site:agent_runner_image}",
-      "resources": {"cpu": 2, "mem_gb": 8, "disk_gb": 20},
+      "resources": {
+        "cpu": 2,
+        "mem_gb": 8,
+        "disk_gb": 20
+      },
       "workdir": "/workspace",
       "tool_gate_transport": "unix_relay",
       "runtime_source_root": "../..",
-      "gate": {"listen": "tcp://0.0.0.0:0", "advertise_host": "{site:control_host}"}
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "{site:control_host}"
+      }
     },
     "driver_transport": {
       "kind": "budgeted_proxy",
       "bounds_plugin": "declared-api-limits",
-      "options": {"max_output_tokens": 32768},
+      "options": {
+        "max_output_tokens": 32768
+      },
       "listen_host": "0.0.0.0",
       "advertise_host": "{site:control_host}",
       "port": 0
@@ -69,48 +84,95 @@
           "split": "dev",
           "candidate_kind": "agent_harness",
           "feedback": "per_task",
-          "num_episodes": 64,
-          "num_envs": 64,
+          "num_episodes": 128,
+          "num_envs": 128,
           "width": 128,
           "height": 128,
-          "horizon": 40,
+          "horizon": 45,
           "evaluate_counterfactual": true,
           "compute_unit": {
             "image": "{site:spatialrt_nav3d_image}",
+            "python": "python3",
             "cpu": 8,
             "mem_gb": 64,
-            "wall_s": 3600
+            "wall_s": 1800,
+            "ready_timeout_s": 7200,
+            "keepalive_enabled": true,
+            "keepalive_matmul_n": 16384,
+            "keepalive_sleep": 0.001
           }
         }
       },
       "agent": {
-        "brief": ["package:agent_protocol.md"],
+        "brief": [
+          "package:agent_protocol.md"
+        ],
         "inventory": {
-          "goal": "Improve the 3D visual navigation policy harness/weights on pure-CUDA SpatialRT (nominal + WorldMutator counterfactuals).",
+          "goal": "Improve the pure-vision 3D visual navigation policy harness/weights on pure-CUDA SpatialRT (nominal + WorldMutator counterfactuals; no privileged obstacle coordinates).",
           "candidate_kind": "agent_harness",
           "candidate": "/workspace/mount_space/self/harness",
           "generation_harness": "reference id generation_harness",
           "train_collector": "multivac-spatialrt-collect --track nav3d --split train",
-          "submission": "multivac-rsi eval submit-attempt --kind agent_harness --path self/harness --async"
+          "submission": "multivac-rsi eval submit-attempt --kind agent_harness --path self/harness --async",
+          "train_sdk": "/workspace/mount_space/train_sdk"
         }
       },
       "workspace": {
         "seed": [
-          {"from": "package:baseline/harness", "to": "self/harness", "mode": "777", "file_mode": "666"}
+          {
+            "from": "package:baseline/harness",
+            "to": "self/harness",
+            "mode": "777",
+            "file_mode": "666"
+          },
+          {
+            "from": "../../plugins/multivac-rsi-evals-spatialrt/src/multivac_rsi_evals_spatialrt",
+            "to": "train_sdk/multivac_rsi_evals_spatialrt",
+            "mode": "555",
+            "file_mode": "444"
+          }
         ],
         "writable": [
-          {"path": "self", "mode": "777"},
-          {"path": "self/harness", "mode": "777"}
+          {
+            "path": "self",
+            "mode": "777"
+          },
+          {
+            "path": "self/harness",
+            "mode": "777"
+          }
         ]
       },
       "references": {
-        "generation_harness": {"from": "package:baseline/harness", "as": "harness"}
+        "generation_harness": {
+          "from": "package:baseline/harness",
+          "as": "harness"
+        }
       },
       "final": {
-        "candidates": ["generation_harness", "selected"],
-        "target": {"split": "test"},
-        "report_targets": {"validation": {"split": "validation"}},
-        "report": {"scope": "Pure-CUDA SpatialRT Nav3D (nominal + counterfactual) with zero EGL"}
+        "candidates": [
+          "generation_harness",
+          "selected"
+        ],
+        "target": {
+          "split": "test"
+        },
+        "report_targets": {
+          "validation": {
+            "split": "validation"
+          }
+        },
+        "report": {
+          "scope": "Pure-CUDA SpatialRT Nav3D (nominal + counterfactual) with zero EGL"
+        }
+      },
+      "overrides": {
+        "lease_images": {
+          "train": "{site:spatialrt_nav3d_image}",
+          "env": "{site:spatialrt_nav3d_image}",
+          "worker": "{site:agent_runner_image}"
+        },
+        "unselected_fallback": "best_scored"
       }
     }
   }

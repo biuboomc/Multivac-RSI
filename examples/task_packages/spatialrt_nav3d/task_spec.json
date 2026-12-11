@@ -3,39 +3,75 @@
   "run_id": "run-spatialrt-nav3d",
   "goal": "Improve the 3D visual navigation policy harness or weights on pure-CUDA SpatialRT OpenFlyV2 environments with WorldMutator counterfactual obstacle interventions.",
   "domain": "embodied_visual_navigation",
-  "feedback": "per_task",
+  "feedback": "per_item",
   "compute_mode": "interactive_worker",
   "budget": {
-    "wall_s": 43200,
-    "gpu_s": 43200,
+    "wall_s": 172800,
+    "gpu_s": 172800,
     "llm_tokens": null,
-    "lease_count": 32,
-    "max_concurrent_leases": 2,
+    "lease_count": 120,
+    "max_concurrent_leases": 4,
     "max_gpu_per_lease": 1,
-    "max_concurrent_gpus": 1
+    "max_concurrent_gpus": 1,
+    "max_cpu_per_lease": 8
   },
   "roles": {
-    "agent": {"network": "open", "max_gpu": 0},
-    "worker": {"network": "open", "max_gpu": 0, "allow_session": true},
-    "train": {"network": "none", "max_gpu": 1},
-    "infer": {"network": "none", "max_gpu": 0},
-    "env": {"network": "none", "max_gpu": 1},
-    "deploy": {"network": "none", "max_gpu": 0},
-    "heval": {"network": "none", "max_gpu": 1},
-    "judge": {"network": "none", "max_gpu": 0}
+    "agent": {
+      "network": "open",
+      "max_gpu": 0
+    },
+    "worker": {
+      "network": "open",
+      "max_gpu": 0,
+      "allow_session": true
+    },
+    "train": {
+      "network": "open",
+      "max_gpu": 1
+    },
+    "infer": {
+      "network": "none",
+      "max_gpu": 0
+    },
+    "env": {
+      "network": "open",
+      "max_gpu": 1
+    },
+    "deploy": {
+      "network": "none",
+      "max_gpu": 0
+    },
+    "heval": {
+      "network": "open",
+      "max_gpu": 1
+    },
+    "judge": {
+      "network": "none",
+      "max_gpu": 0
+    }
   },
-  "agent_requestable": ["worker", "train"],
+  "agent_requestable": [
+    "worker",
+    "train"
+  ],
   "default_image": "python:3.12-slim",
   "isolation_label": "spatialrt-pure-compute",
   "hidden": {
     "heval_ref": "vault://spatialrt-nav3d",
-    "seeds": [300000],
+    "seeds": [
+      300000
+    ],
     "condition_label": "spatialrt_nav3d_v1_test"
   },
   "extra": {
     "candidate_kind": "agent_harness",
     "metric": "success_rate",
-    "iteration_stop": {"mode": "attempts", "min_attempts": 1, "max_attempts": 8},
-    "pure_compute_only": true
+    "iteration_stop": {
+      "mode": "attempts",
+      "min_attempts": 1,
+      "max_attempts": 20
+    },
+    "pure_compute_only": true,
+    "pure_vision": true
   }
 }
