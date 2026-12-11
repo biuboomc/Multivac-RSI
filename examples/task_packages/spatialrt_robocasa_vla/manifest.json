@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0.0",
+  "package_id": "spatialrt-robocasa-vla",
+  "package_kind": "task",
+  "task_spec": "task_spec.json",
+  "opening_brief": "opening_brief.md",
+  "target_scope": "targets.json",
+  "score_backend": "spatialrt_robocasa_vla",
+  "evaluation_config": "evaluation.json",
+  "monitor_rules": "monitor_rules.json",
+  "readable_files": [
+    ".rsi/inventory.json"
+  ],
+  "harness_model": "deepseek-v4.1-flash",
+  "target_model": "lerobot/smolvla_robocasa (fine-tuned weights or PEFT/LoRA adapter; frozen inference shell)"
+}

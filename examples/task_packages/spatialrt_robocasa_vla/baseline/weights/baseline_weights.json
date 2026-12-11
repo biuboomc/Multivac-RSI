@@ -1,0 +1,10 @@
+{
+  "schema_version": "multivac_rsi.spatialrt_robocasa_vla.baseline_weights.v1",
+  "mode": "base_checkpoint",
+  "model": "smolvla_robocasa",
+  "kind": "baseline_smolvla_robocasa",
+  "use_base_checkpoint": true,
+  "model_id": "lerobot/smolvla_robocasa",
+  "revision": "f7af588d11e30b0069f200792fb285904b74c80b",
+  "notes": "Host-bound base smolvla_robocasa checkpoint evaluated through the frozen SmolVLA inference shell."
+}

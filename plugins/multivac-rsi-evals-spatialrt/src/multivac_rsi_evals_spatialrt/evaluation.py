@@ -143,7 +143,26 @@ sleep 3
 """
     return f"""#!/usr/bin/env bash
 set -euo pipefail
-export LD_LIBRARY_PATH=/usr/local/nvidia/lib64:/usr/local/nvidia/lib:${{LD_LIBRARY_PATH:-}}
+_PID1_LD=""; if [ -r /proc/1/environ ]; then _PID1_LD=$(tr "\0" "\n" < /proc/1/environ 2>/dev/null | sed -n "s/^LD_LIBRARY_PATH=//p" | head -n 1 || true); fi
+_BASE_LD="/usr/local/nvidia/lib64:/usr/local/nvidia/lib:${{LD_LIBRARY_PATH:-}}"
+if [ -n "$_PID1_LD" ]; then
+  _CAND_LDS=("$_PID1_LD" "/usr/local/cuda/compat/lib:/usr/local/cuda/compat/lib.real:$_BASE_LD" "$_BASE_LD")
+else
+  _CAND_LDS=("/usr/local/cuda/compat/lib:/usr/local/cuda/compat/lib.real:$_BASE_LD" "$_BASE_LD")
+fi
+export LD_LIBRARY_PATH="${{_CAND_LDS[0]}}"
+for _ld in "${{_CAND_LDS[@]}}"; do
+  if LD_LIBRARY_PATH="$_ld" "{python_bin}" -c "import torch, sys; sys.exit(0 if torch.cuda.is_available() else 1)" 2>/dev/null; then
+    export LD_LIBRARY_PATH="$_ld"
+    break
+  fi
+done
+if ! "{python_bin}" -c "import torch, sys; sys.exit(0 if torch.cuda.is_available() else 1)" 2>/dev/null; then
+  echo "[cuda-diag] LD_LIBRARY_PATH=$LD_LIBRARY_PATH" >&2
+  nvidia-smi --query-gpu=name,driver_version --format=csv,noheader >&2 || true
+  ls -la /usr/local/cuda/compat /usr/local/cuda/compat/lib /dev/nvidia* >&2 || true
+  env | grep -iE "CUDA|NVIDIA|LD_" >&2 || true
+fi
 export NVIDIA_DRIVER_CAPABILITIES=compute,utility
 export PYTHONPATH=/job/pkg:${{PYTHONPATH:-}}
 mkdir -p /job/out

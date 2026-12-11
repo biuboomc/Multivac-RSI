@@ -17,6 +17,7 @@ multivac-spatialrt-collect = "multivac_rsi_evals_spatialrt.collector:main"
 [project.entry-points."multivac_rsi.task_evaluations"]
 spatialrt-nav3d = "multivac_rsi_evals_spatialrt.evaluation:SpatialRTNav3DEvaluation [scorer]"
 spatialrt-isaaclab = "multivac_rsi_evals_spatialrt.evaluation:SpatialRTIsaacLabEvaluation [scorer]"
+spatialrt-robocasa-vla = "multivac_rsi_evals_spatialrt.robocasa_vla_eval:SpatialRTRoboCasaVLAEvaluation [scorer]"
 
 [tool.setuptools.packages.find]
 where = ["src"]

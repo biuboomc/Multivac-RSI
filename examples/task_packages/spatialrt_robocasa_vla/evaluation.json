@@ -1,0 +1,59 @@
+{
+  "schema_version": "multivac_rsi.evaluation_config.v1",
+  "config_id": "spatialrt-robocasa-vla-v1",
+  "benchmark": "RoboCasa365 Atomic-Seen on SpatialRT pure-CUDA rendering (frozen SmolVLA inference shell)",
+  "ownership": "agent_owned",
+  "baseline": {
+    "required": true,
+    "reference_id": "baseline_weights",
+    "comparison": "baseline_weights",
+    "metric": "success_rate"
+  },
+  "targets": [
+    {
+      "id": "spatialrt_robocasa_vla_dev",
+      "modality": "embodied",
+      "adapter": "spatialrt_robocasa_vla",
+      "suite": "RoboCasa365-SpatialRT",
+      "split": "dev",
+      "candidate_kind": "weights",
+      "feedback": "per_task",
+      "metrics": [
+        {
+          "id": "success_rate",
+          "direction": "maximize",
+          "public": true
+        },
+        {
+          "id": "success_rate_gain",
+          "direction": "maximize",
+          "public": true
+        },
+        {
+          "id": "episode_error_rate",
+          "direction": "minimize",
+          "public": true
+        },
+        {
+          "id": "avg_episode_steps",
+          "direction": "minimize",
+          "public": true
+        }
+      ],
+      "backend_api_version": "multivac_rsi.evaluation_backend.v1",
+      "execution_mode": "async",
+      "required_capabilities": [
+        "asynchronous"
+      ],
+      "stop": {
+        "mode": "attempts",
+        "min_attempts": 1,
+        "max_attempts": 20
+      },
+      "resources": {
+        "max_gpu_per_lease": 1,
+        "max_concurrent_gpus": 1
+      }
+    }
+  ]
+}

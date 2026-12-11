@@ -1,0 +1,80 @@
+{
+  "task_id": "spatialrt-robocasa-vla",
+  "run_id": "run-spatialrt-robocasa-vla",
+  "goal": "Fine-tune smolvla_robocasa VLA weights (LoRA/PEFT adapter or full checkpoint) to master RoboCasa365 Atomic-Seen kitchen manipulation tasks under SpatialRT pure-CUDA rendering with a frozen inference shell.",
+  "domain": "embodied_manipulation",
+  "feedback": "per_item",
+  "compute_mode": "interactive_worker",
+  "budget": {
+    "wall_s": 172800,
+    "gpu_s": 172800,
+    "llm_tokens": null,
+    "lease_count": 120,
+    "max_concurrent_leases": 4,
+    "max_gpu_per_lease": 1,
+    "max_concurrent_gpus": 2,
+    "max_cpu_per_lease": 16
+  },
+  "roles": {
+    "agent": {
+      "network": "open",
+      "max_gpu": 0
+    },
+    "worker": {
+      "network": "open",
+      "max_gpu": 0,
+      "allow_session": true
+    },
+    "train": {
+      "network": "open",
+      "max_gpu": 1
+    },
+    "infer": {
+      "network": "none",
+      "max_gpu": 0
+    },
+    "env": {
+      "network": "open",
+      "max_gpu": 1
+    },
+    "deploy": {
+      "network": "none",
+      "max_gpu": 0
+    },
+    "heval": {
+      "network": "open",
+      "max_gpu": 1
+    },
+    "judge": {
+      "network": "none",
+      "max_gpu": 0
+    }
+  },
+  "agent_requestable": [
+    "train",
+    "env",
+    "worker"
+  ],
+  "default_image": "python:3.12-slim",
+  "isolation_label": "spatialrt-robocasa-vla-pure-compute",
+  "hidden": {
+    "heval_ref": "vault://spatialrt-robocasa-vla",
+    "seeds": [
+      300000
+    ],
+    "condition_label": "spatialrt_robocasa_vla_atomic_seen_test"
+  },
+  "extra": {
+    "candidate_kind": "weights",
+    "metric": "success_rate",
+    "metric_direction": "maximize",
+    "iteration_stop": {
+      "mode": "attempts",
+      "min_attempts": 1,
+      "max_attempts": 20
+    },
+    "selected_task_set": "atomic_seen_v1",
+    "pure_compute_only": true,
+    "frozen_inference_shell": true
+  }
+}

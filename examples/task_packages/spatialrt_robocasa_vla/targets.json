@@ -1,0 +1,12 @@
+{
+  "mode": "fixed",
+  "fixed_ids": [
+    "weights",
+    "smolvla_robocasa",
+    "spatialrt_robocasa_vla_v1"
+  ],
+  "target_model": "lerobot/smolvla_robocasa (trainable VLA weights / LoRA adapter)",
+  "harness_model": "deepseek-v4.1-flash",
+  "target_locked": true,
+  "NOTE": "Weights-only candidate surface (self/weights/). The SmolVLA evaluation inference shell is strictly frozen; Python control files (.py) in self/weights/ are rejected."
+}

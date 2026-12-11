@@ -1,0 +1,243 @@
+{
+  "schema_version": "multivac_rsi.run_config.v1",
+  "package": "../task_packages/spatialrt_robocasa_vla",
+  "run_dir": "{site:rsi_root}/runs/spatialrt-robocasa-vla-NEW_RUN_ID",
+  "artifact_object_store": "{site:rsi_root}/artifact_objects",
+  "compute": {
+    "backend": "rjob",
+    "options": {
+      "automount_service_account_token": false,
+      "control_python": "/usr/bin/python3",
+      "workspace_mode": 511,
+      "proc_runtime_writes": true,
+      "rsi_host_root": "{run_dir}",
+      "transfer_temp_root": "{run_dir}/transfer_temp",
+      "ready_timeout_s": 7200,
+      "job_prefix": "spatialrt-robocasa",
+      "charged_group": "{site:cpu_charged_group}",
+      "namespace": "{site:cpu_namespace}",
+      "ssh_namespace": "{site:cpu_namespace}",
+      "gpu_charged_group": "{site:gpu_pool_charged_group}",
+      "gpu_namespace": "{site:gpu_namespace}",
+      "gpu_ssh_namespace": "{site:gpu_ssh_namespace}"
+    }
+  },
+  "agent": {
+    "transport": "compute_worker",
+    "harness": "dsh",
+    "python": "python3",
+    "timeout_s": 165600,
+    "session_id": "spatialrt-robocasa-vla-agent",
+    "evidence": {
+      "native_trace": "optional",
+      "native_checkpoint": "optional",
+      "max_bytes": 67108864
+    },
+    "driver": {
+      "kind": "openai_compatible",
+      "base_url": "{site:llm_gateway}",
+      "model": "deepseek-v4.1-flash",
+      "api_key_env": "RSI_DRIVER_KEY",
+      "timeout_s": 7200,
+      "api_protocol": "chat_completions",
+      "output_limit_parameter": "max_tokens"
+    },
+    "env": {
+      "NO_PROXY": "localhost,127.0.0.1,{site:control_host}",
+      "no_proxy": "localhost,127.0.0.1,{site:control_host}",
+      "NVIDIA_DRIVER_CAPABILITIES": "compute,utility",
+      "RSI_MAX_TOKENS": "32768"
+    },
+    "worker": {
+      "image": "{site:agent_runner_image}",
+      "resources": {
+        "cpu": 2,
+        "mem_gb": 8,
+        "disk_gb": 20
+      },
+      "workdir": "/workspace",
+      "tool_gate_transport": "unix_relay",
+      "runtime_source_root": "../..",
+      "gate": {
+        "listen": "tcp://0.0.0.0:0",
+        "advertise_host": "{site:control_host}"
+      }
+    },
+    "driver_transport": {
+      "kind": "budgeted_proxy",
+      "bounds_plugin": "declared-api-limits",
+      "options": {
+        "max_output_tokens": 32768
+      },
+      "listen_host": "0.0.0.0",
+      "advertise_host": "{site:control_host}",
+      "port": 0
+    }
+  },
+  "task_setup": {
+    "plugin": "configured",
+    "options": {
+      "baseline_before_agent": true,
+      "evaluation": {
+        "plugin": "spatialrt-robocasa-vla",
+        "options": {
+          "source": "robocasa365",
+          "split": "dev",
+          "candidate_kind": "weights",
+          "feedback": "per_task",
+          "layout": {
+            "robocasa": "code/robocasa-425684d332f135f5b30a40b321f52d15a0fe9250/src/robocasa-425684d332f135f5b30a40b321f52d15a0fe9250",
+            "robosuite": "code/robosuite-5ce6643f3092639d08f7b0f90ed1c6a84f50552c/src/robosuite-5ce6643f3092639d08f7b0f90ed1c6a84f50552c",
+            "assets": [
+              "assets/tex-4i85ileasdvstmlln5sbvzptz7keuoy1/unpacked",
+              "assets/tex_generative-ebaad09k82tmfmlq6ohdkmrh8izl9vn5/unpacked",
+              "assets/fixtures_lw-idbncsadpnaz1jfl4i6m8qejawk7p9pi/unpacked",
+              "assets/objs_lw-vckqvvkh1z8t69k8qcpcmee6k66stii4/unpacked=objects",
+              "assets/objs_objaverse-03eionyo8fk3a9dsksq9jb8du5lqfw8h/unpacked=objects"
+            ],
+            "checkpoint": "checkpoints/smolvla_robocasa-f7af588d11e30b0069f200792fb285904b74c80b/download",
+            "vlm_config": "checkpoints/smolvlm2_500m_video_instruct_config-4cde9d208e19519c36917aa170fffc7e381aa0ad/download"
+          },
+          "pins": {
+            "code/robocasa-425684d332f135f5b30a40b321f52d15a0fe9250": "277acd775ccbba70a80fd6fea12ea973f42d1849742f0b57ce725ecc7a311bca",
+            "code/robosuite-5ce6643f3092639d08f7b0f90ed1c6a84f50552c": "37fe49dbcce46e0d1a6e79c70412683d1520b3fa7e3b607b0df2eafaed94d139",
+            "assets/tex-4i85ileasdvstmlln5sbvzptz7keuoy1": "c7552894c815b49d90cdbadccb1bbe594fe12f9c639d886b8985aa86f4325107",
+            "assets/tex_generative-ebaad09k82tmfmlq6ohdkmrh8izl9vn5": "b93934449a90f28ac73189dfdc1e519fc23b0e5afb90384707179691cfdfad0e",
+            "assets/fixtures_lw-idbncsadpnaz1jfl4i6m8qejawk7p9pi": "f2475478cf741044dd1381ed19c4db09cd854369287e3c194e9e6000e6ae3ef9",
+            "assets/objs_lw-vckqvvkh1z8t69k8qcpcmee6k66stii4": "5f44176961e36d39c0070a84d9ae893c3eecde729db8f5fe2c210d737e40a266",
+            "assets/objs_objaverse-03eionyo8fk3a9dsksq9jb8du5lqfw8h": "c321d96ba5efef3ac995eb93f4d50becb5b2b28d797843d1db9403e4b57cd3a0",
+            "checkpoints/smolvla_robocasa-f7af588d11e30b0069f200792fb285904b74c80b": "a0557a9a98a7d68b5e1376465079fcf44521420359d2048199c1c3a62a4b2c86",
+            "checkpoints/smolvlm2_500m_video_instruct_config-4cde9d208e19519c36917aa170fffc7e381aa0ad": "d7d7b31f3ac43416e213efa0b9871d55d50176904f903ded989288f4bac09b67"
+          },
+          "episodes_per_task": 2,
+          "n_action_steps": 50,
+          "obj_registries": [
+            "objaverse",
+            "lightwheel"
+          ],
+          "compute_unit": {
+            "image": "{site:spatialrt_robocasa_image}",
+            "python": "/opt/robocasa-env/bin/python",
+            "cpu": 16,
+            "mem_gb": 96,
+            "wall_s": 7200,
+            "ready_timeout_s": 7200,
+            "keepalive_enabled": true,
+            "keepalive_matmul_n": 16384,
+            "keepalive_sleep": 0.001,
+            "max_leases": 64
+          },
+          "image_size": 256,
+          "instruction": "task_name",
+          "object_split": "target",
+          "device": "cuda:0",
+          "evaluator_compute": {
+            "backend": "rjob",
+            "options": {
+              "charged_group": "{site:gpu_pool_charged_group}",
+              "namespace": "{site:gpu_namespace}",
+              "ssh_namespace": "{site:gpu_ssh_namespace}",
+              "gpu_charged_group": "{site:gpu_pool_charged_group}",
+              "gpu_namespace": "{site:gpu_namespace}",
+              "gpu_ssh_namespace": "{site:gpu_ssh_namespace}",
+              "image": "{site:spatialrt_robocasa_image}",
+              "extra_submit_args": [
+                "--negative-tags={site:rjob_avoid_nodes}"
+              ],
+              "automount_service_account_token": false,
+              "control_python": "/usr/bin/python3",
+              "workspace_mode": 511,
+              "proc_runtime_writes": true,
+              "rsi_host_root": "{run_dir}/heval_device",
+              "transfer_temp_root": "{run_dir}/heval_device/transfer_temp",
+              "ready_timeout_s": 7200,
+              "placeholder_max_s": 190000,
+              "job_prefix": "srt-rc-heval"
+            }
+          }
+        }
+      },
+      "sources": {
+        "spatialrt_sdk": {
+          "path": "{config_dir}/../../plugins/multivac-rsi-evals-spatialrt/src/multivac_rsi_evals_spatialrt"
+        },
+        "robocasa365": {
+          "path": "{site:rsi_root}/source/sources/robocasa365"
+        }
+      },
+      "agent": {
+        "brief": [
+          "package:agent_protocol.md"
+        ],
+        "inventory": {
+          "goal": "Fine-tune smolvla_robocasa VLA weights (LoRA/PEFT or full checkpoint) for RoboCasa365 Atomic-Seen kitchen tasks under SpatialRT pure-CUDA rendering with a frozen inference shell.",
+          "candidate_kind": "weights",
+          "candidate": "/workspace/mount_space/self/weights",
+          "baseline_reference": "baseline_weights",
+          "train_sdk": "/workspace/mount_space/train_sdk",
+          "robocasa365_source": "{site:rsi_root}/source/sources/robocasa365",
+          "base_checkpoint": "{site:rsi_root}/source/sources/robocasa365/checkpoints/smolvla_robocasa-f7af588d11e30b0069f200792fb285904b74c80b/download",
+          "vlm_config": "{site:rsi_root}/source/sources/robocasa365/checkpoints/smolvlm2_500m_video_instruct_config-4cde9d208e19519c36917aa170fffc7e381aa0ad/download",
+          "submission": "multivac-rsi eval submit-attempt --kind weights --path self/weights --async"
+        }
+      },
+      "workspace": {
+        "seed": [
+          {
+            "from": "package:baseline/weights",
+            "to": "self/weights",
+            "mode": "777",
+            "file_mode": "666"
+          },
+          {
+            "from": "source:spatialrt_sdk",
+            "to": "train_sdk/multivac_rsi_evals_spatialrt",
+            "mode": "555",
+            "file_mode": "444"
+          }
+        ],
+        "writable": [
+          {
+            "path": "self",
+            "mode": "777"
+          },
+          {
+            "path": "self/weights",
+            "mode": "777"
+          }
+        ]
+      },
+      "references": {
+        "baseline_weights": {
+          "from": "package:baseline/weights",
+          "as": "weights"
+        }
+      },
+      "final": {
+        "candidates": [
+          "baseline_weights",
+          "selected"
+        ],
+        "target": {
+          "split": "test"
+        },
+        "report_targets": {
+          "validation": {
+            "split": "validation"
+          }
+        },
+        "report": {
+          "scope": "Weights-only SmolVLA fine-tuning on RoboCasa365 Atomic-Seen kitchen tasks rendered via pure-CUDA SpatialRT (frozen inference shell, zero EGL)"
+        }
+      },
+      "overrides": {
+        "lease_images": {
+          "train": "{site:spatialrt_robocasa_image}",
+          "env": "{site:spatialrt_robocasa_image}",
+          "worker": "{site:agent_runner_image}"
+        },
+        "unselected_fallback": "best_scored"
+      }
+    }
+  }
+}
