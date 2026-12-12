@@ -346,3 +346,19 @@ def test_example_task_packages_leave_the_token_cap_unset():
                  "anthropic_aar_sycophancy","ai4ai_dpo_preference_alignment"):
         raw=json.loads((Path(__file__).parents[1]/"examples/task_packages"/name/"task_spec.json").read_text())
         assert TaskSpec.from_dict(raw).budget.llm_tokens is None
+
+
+def test_overrun_recorded_without_freezing_when_llm_tokens_uncapped(tmp_path):
+    path = tmp_path / "ledger.jsonl"
+    budget = Budget(BudgetSpec(wall_s=600, llm_tokens=None), Ledger(path))
+    budget.reserve_tokens("underestimated-bound", 5)
+    budget.dispatch_token_request("underestimated-bound")
+    saved = budget.settle_token_request("underestimated-bound", 9)
+    assert saved.state == "overrun"
+    assert saved.actual_tokens == 9
+    restored = Budget.resume(BudgetSpec(wall_s=600, llm_tokens=None), Ledger(path, load_existing=True))
+    assert restored.token_request("underestimated-bound").state == "overrun"
+    assert restored.token_request("underestimated-bound").actual_tokens == 9
+    # Uncapped run must not freeze subsequent requests on bound underestimation.
+    restored.reserve_tokens("next-request", 10)
+    assert restored.dispatch_token_request("next-request") is True

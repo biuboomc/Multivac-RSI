@@ -779,7 +779,7 @@ class Budget:
         if request.state in {'settled', 'overrun'}:
             self._tokens += entry.tokens
             self._remember_charge(entry)
-            if request.state == 'overrun':
+            if request.state == 'overrun' and self.spec.llm_tokens is not None:
                 self._token_bound_failed = True
 
     def _commit_token_request_event(self, request, state, tokens=0, reply=None, settlement=None):
@@ -950,7 +950,7 @@ class Budget:
             request = self._token_requests[request_id]
             state = 'overrun' if actual_tokens > request.max_tokens else 'settled'
             saved = self._commit_token_request_event(request, state, actual_tokens, reply, settlement)
-            if saved.state == 'overrun':
+            if saved.state == 'overrun' and self.spec.llm_tokens is not None:
                 raise TokenBoundExceeded('measured usage retained; driver transport exceeded its reserved bound')
             return saved
 
