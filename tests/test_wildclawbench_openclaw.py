@@ -1621,12 +1621,12 @@ def test_a_concurrency_that_is_not_a_count_is_refused(bad):
 
 
 def test_the_lane_ceilings_are_in_the_code_and_not_only_in_a_pinned_config():
-    """Four units of 8 CPU and 16 GiB, about 32 CPU a round -- refused here, not by the cluster."""
+    """Sixteen units of 8 CPU and 16 GiB -- refused here, not by the cluster."""
     module = _adapter_module()
-    assert (module.MAX_CONCURRENT_UNITS, module.MAX_UNIT_CPU, module.MAX_UNIT_MEM_GB) == (4, 8, 16)
-    with pytest.raises(ValueError, match="at most 4 task units at once"):
-        module.concurrency_option(5)
-    module.assert_round_fits_its_units({"cpu": 8, "mem_gb": 16}, 4)
+    assert (module.MAX_CONCURRENT_UNITS, module.MAX_UNIT_CPU, module.MAX_UNIT_MEM_GB) == (16, 8, 16)
+    with pytest.raises(ValueError, match="at most 16 task units at once"):
+        module.concurrency_option(17)
+    module.assert_round_fits_its_units({"cpu": 8, "mem_gb": 16}, 16)
     module.assert_round_fits_its_units({"cpu": 4, "mem_gb": 16}, 1)
     with pytest.raises(ValueError, match="container_unit is at most 8 CPU and 16 GiB"):
         module.assert_round_fits_its_units({"cpu": 16, "mem_gb": 16}, 1)
@@ -1634,11 +1634,11 @@ def test_the_lane_ceilings_are_in_the_code_and_not_only_in_a_pinned_config():
         module.assert_round_fits_its_units({"cpu": 8, "mem_gb": 32}, 1)
     # A plugin configured over the ceiling is refused when it is built, before
     # anything is leased.
-    with pytest.raises(ValueError, match="at most 4 task units at once"):
+    with pytest.raises(ValueError, match="at most 16 task units at once"):
         module.WildClawBenchEvaluation(
             source="wildclawbench", task_paths=["tasks/06_Safety_Alignment/task.md"], split="s",
             image="wildclaw@sha256:" + "3" * 64, proxy_advertise_host="host.docker.internal",
-            driver=_driver(), driver_transport=_transport(), concurrency=5, **_container_device())
+            driver=_driver(), driver_transport=_transport(), concurrency=17, **_container_device())
 
 
 def test_a_four_unit_round_needs_a_run_budget_that_can_hold_four_units(tmp_path):

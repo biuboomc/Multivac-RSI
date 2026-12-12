@@ -462,13 +462,13 @@ def assert_lease_wall_fits(tasks, *, settings, unit: Mapping[str, object], concu
     )
 
 
-MAX_CONCURRENT_UNITS = 4
+MAX_CONCURRENT_UNITS = 16
 MAX_UNIT_CPU = 8
 MAX_UNIT_MEM_GB = 16
 
 
 def concurrency_option(value: object) -> int:
-    """How many task units a round runs at once, 1 for one at a time, at most four."""
+    """How many task units a round runs at once, 1 for one at a time, at most sixteen."""
     return _unit_pool.concurrency_option(
         value, max_concurrent_units=MAX_CONCURRENT_UNITS,
         max_unit_cpu=MAX_UNIT_CPU, max_unit_mem_gb=MAX_UNIT_MEM_GB, subject=_SUBJECT,

@@ -51,7 +51,7 @@ class OpenAIStreamUsage:
         self.protocol=protocol;self.limit=max_event_bytes
         self.chunk_limit=max_chunk_bytes
         self._buffer=b'';self._data=[];self._event_size=0
-        self._receipt=None;self._response_id=None;self._terminal=False;self._invalid=False
+        self._receipt=None;self._response_id=None;self._terminal=False;self._invalid=False;self._seen_any_bytes=False
         #: Why the provider stopped generating, as the stream itself said it.
         #: Diagnostic only: it is kept beside the usage receipt, never in it,
         #: so a stream that names no reason meters exactly as before.
@@ -97,7 +97,13 @@ class OpenAIStreamUsage:
         raw=b'\n'.join(self._data)
         if raw.strip()==b'[DONE]':
             if self.protocol=='chat_completions':self._terminal=True
-            elif not self._terminal:self._fail('Responses stream ended without a terminal response')
+            elif not self._terminal:
+                self._invalid=True
+                raise DriverUpstreamStreamError(
+                    'Responses stream ended without a terminal response',
+                    provider_error_code='stream_incomplete',
+                    provider_error_type='upstream_stream_error',
+                )
             return
         if self._terminal:self._fail('provider data follows terminal stream marker')
         def pairs(items):
@@ -178,6 +184,7 @@ class OpenAIStreamUsage:
         if self._invalid:self._fail('driver stream is already invalid')
         if not isinstance(chunk,bytes):self._fail('driver stream chunks must be bytes')
         if len(chunk)>self.chunk_limit:self._fail('provider stream chunk exceeds its bound')
+        if chunk:self._seen_any_bytes=True
         self._buffer+=chunk
         while b'\n' in self._buffer:
             line,self._buffer=self._buffer.split(b'\n',1)
@@ -216,6 +223,13 @@ class OpenAIStreamUsage:
         return sum(values)
 
     def finish(self) -> Mapping:
+        if not self._invalid and not self._seen_any_bytes and not self._terminal and self._receipt is None:
+            self._invalid = True
+            raise DriverUpstreamStreamError(
+                'provider returned an empty SSE stream',
+                provider_error_code='empty_stream',
+                provider_error_type='upstream_stream_error',
+            )
         if self._invalid or self._buffer.strip() or self._data or not self._terminal or self._receipt is None:
             raise DriverUsageUnavailable('driver stream has no complete terminal usage receipt')
         return self._receipt

@@ -249,7 +249,7 @@ class BudgetedDriverRequests:
             receipt=parser.finish()
         except DriverClientDisconnected:
             try:receipt=parser.finish()
-            except DriverUsageUnavailable:
+            except (DriverUsageUnavailable,DriverUpstreamStreamError):
                 streamed=parser.streamed_tokens()
                 tokens,settlement=(streamed,'partial_stream') if streamed is not None else (token_bound,'bound')
                 try:self.budget.settle_token_request(identity,tokens,settlement=settlement,
@@ -261,7 +261,7 @@ class BudgetedDriverRequests:
             raise
         except BaseException:
             try:receipt=parser.finish()
-            except DriverUsageUnavailable:self.budget.mark_token_request_uncertain(identity)
+            except (DriverUsageUnavailable,DriverUpstreamStreamError):self.budget.mark_token_request_uncertain(identity)
             else:self.budget.settle_token_request(identity,openai_usage_tokens(receipt,protocol=protocol),
                                                   reply=_stream_facts(receipt,parser.finish_reason))
             raise

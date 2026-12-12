@@ -284,7 +284,7 @@ def test_stream_error_fields_are_sanitized_and_azure_or_malformed_unchanged():
 
     bad_resp = OpenAIStreamUsage("responses")
     with pytest.raises(DriverUsageUnavailable) as err_done:
-        bad_resp.feed(b"data: [DONE]\n\n")
+        bad_resp.feed(_sse({"type": "response.completed", "response": {"id": "r1", "status": "completed"}}))
     assert not isinstance(err_done.value, DriverUpstreamStreamError)
 
 
@@ -582,3 +582,69 @@ def test_harness_error_classification_and_owned_session_retry_from_proxy_502(tmp
     )
     codex_turn = codex.run_turn("hello", session_id="agent")
     assert codex_turn.status == "error" and codex_turn.error_kind == "driver_upstream_failed"
+
+
+def test_responses_premature_done_maps_to_upstream_stream_error_502(tmp_path):
+    parser = OpenAIStreamUsage("responses")
+    with pytest.raises(DriverUpstreamStreamError) as exc_info:
+        parser.feed(b"data: [DONE]\n\n")
+    assert not isinstance(exc_info.value, DriverUsageUnavailable)
+    assert exc_info.value.provider_error_code == "stream_incomplete"
+    assert exc_info.value.provider_error_type == "upstream_stream_error"
+
+    budget = Budget(BudgetSpec(wall_s=600, llm_tokens=None), Ledger(tmp_path / "ledger.jsonl"))
+    driver = OpenAICompatibleDriver(
+        _driver_spec("responses"),
+        api_key="upstream-test-key",
+        budget=budget,
+        request_token_bound=lambda _path, _raw: 40,
+        opener=lambda _req, timeout: _ChunkedSSEResponse([b"data: [DONE]\n\n"]),
+    )
+    failures: list[dict] = []
+    with DriverStreamProxy(driver, on_failure=lambda **fields: failures.append(fields)) as proxy:
+        req = Request(
+            proxy.base_url + "/responses",
+            data=_request_payload("responses"),
+            headers={
+                "Authorization": "Bearer " + proxy.api_key,
+                "Content-Type": "application/json",
+            },
+        )
+        with pytest.raises(HTTPError) as failed:
+            urlopen(req)
+        assert failed.value.code == 502
+        body = json.load(failed.value)
+        assert body["error"]["code"] == "driver_upstream_failed"
+    assert len(failures) == 1
+    assert failures[0]["error_type"] == "DriverUpstreamStreamError"
+    assert failures[0]["provider_error_code"] == "stream_incomplete"
+    assert failures[0]["response_started"] is False
+
+
+def test_empty_sse_stream_maps_to_upstream_stream_error_502(tmp_path):
+    budget = Budget(BudgetSpec(wall_s=600, llm_tokens=None), Ledger(tmp_path / "ledger.jsonl"))
+    driver = OpenAICompatibleDriver(
+        _driver_spec("responses"),
+        api_key="upstream-test-key",
+        budget=budget,
+        request_token_bound=lambda _path, _raw: 40,
+        opener=lambda _req, timeout: _ChunkedSSEResponse([]),
+    )
+    failures: list[dict] = []
+    with DriverStreamProxy(driver, on_failure=lambda **fields: failures.append(fields)) as proxy:
+        req = Request(
+            proxy.base_url + "/responses",
+            data=_request_payload("responses"),
+            headers={
+                "Authorization": "Bearer " + proxy.api_key,
+                "Content-Type": "application/json",
+            },
+        )
+        with pytest.raises(HTTPError) as failed:
+            urlopen(req)
+        assert failed.value.code == 502
+        body = json.load(failed.value)
+        assert body["error"]["code"] == "driver_upstream_failed"
+    assert len(failures) == 1
+    assert failures[0]["error_type"] == "DriverUpstreamStreamError"
+    assert failures[0]["provider_error_code"] == "empty_stream"

@@ -1,7 +1,10 @@
 """Host-owned WildClawBench scoring of a weights candidate, served on a GPU lease."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
+import queue
+import threading
 from dataclasses import asdict, dataclass
 import hashlib
 import json
@@ -262,6 +265,84 @@ class WildClawBenchWeightsScorer:
                                                   containers=boxes, **extra), endpoint, judge))
             return evaluate_in_parallel(units, self.harness_path, tasks, evidence_dir=evidence_dir)
 
+    def _pass_repeats(self, tasks, *, base_url: str, model: str,
+                      evidence_dirs: list[Path]) -> list[list[TaskResult]]:
+        """Run all ``(repeat, task)`` pairs across one shared container lease pool."""
+        if len(evidence_dirs) == 1 or "_pass" in self.__dict__:
+            return [
+                self._pass(tasks, base_url=base_url, model=model, evidence_dir=ev_dir)
+                for ev_dir in evidence_dirs
+            ]
+        task_list = list(tasks)
+        work_items = [
+            (rep_idx, task_idx, task, ev_dir)
+            for rep_idx, ev_dir in enumerate(evidence_dirs)
+            for task_idx, task in enumerate(task_list)
+        ]
+        if not work_items:
+            return [[] for _ in evidence_dirs]
+        unit_count = min(self.concurrency, len(work_items))
+        with ExitStack() as stack:
+            units = []
+            for compute, lease, boxes in stack.enter_context(
+                    container_leases(self.container_host, self.container_unit, count=unit_count)):
+                endpoint, judge = stack.enter_context(
+                    self._served_session_driver(compute, lease, base_url=base_url, model=model))
+                extra = runner_factory_kwargs(self.runner_factory, staging_dir=host_staging_dir(self.host))
+                units.append((self.runner_factory(self.settings, source_root=self.source_root,
+                                                  containers=boxes, **extra), endpoint, judge))
+            work_q: queue.Queue = queue.Queue()
+            for item in work_items:
+                work_q.put(item)
+            done: dict[tuple[int, int], TaskResult] = {}
+            done_lock = threading.Lock()
+            failed = threading.Event()
+
+            def _worker(unit) -> None:
+                runner, endpoint, judge = unit
+                extra_kw = {} if judge is None else {"judge": judge}
+                while not failed.is_set():
+                    try:
+                        rep_idx, task_idx, task, ev_dir = work_q.get_nowait()
+                    except queue.Empty:
+                        return
+                    try:
+                        res = runner.evaluate(
+                            self.harness_path, [task], endpoint, evidence_dir=ev_dir, **extra_kw
+                        )
+                    except BaseException:
+                        failed.set()
+                        raise
+                    if len(res) != 1:
+                        failed.set()
+                        raise ValueError(
+                            f"WildClaw round returned {len(res)} result(s) for task "
+                            f"{getattr(task, 'id', getattr(task, 'task_id', task_idx))} (rep {rep_idx})"
+                        )
+                    with done_lock:
+                        done[(rep_idx, task_idx)] = res[0]
+
+            if len(units) == 1:
+                _worker(units[0])
+            else:
+                with ThreadPoolExecutor(max_workers=len(units)) as pool:
+                    futures = [pool.submit(_worker, unit) for unit in units]
+                    for fut in futures:
+                        fut.result()
+
+        missing = [
+            f"{getattr(task, 'id', getattr(task, 'task_id', task_idx))}@rep_{rep_idx}"
+            for rep_idx in range(len(evidence_dirs))
+            for task_idx, task in enumerate(task_list)
+            if (rep_idx, task_idx) not in done
+        ]
+        if missing:
+            raise ValueError("WildClaw round is incomplete: no result for " + ", ".join(sorted(missing)))
+        return [
+            [done[(rep_idx, task_idx)] for task_idx in range(len(task_list))]
+            for rep_idx in range(len(evidence_dirs))
+        ]
+
     def __call__(self, candidate: str | Path, *, baseline: bool, run_dir: str | Path, split: str,
                  provenance=None, repeats_per_task: int = 1) -> tuple[list[TaskResult], list[TaskResult] | None, dict]:
         candidate = Path(candidate).resolve()
@@ -310,12 +391,12 @@ class WildClawBenchWeightsScorer:
                     model=model,
                     evidence_dir=_ev_dir(is_base, 0),
                 )
-            first_results = None
-            for rep_idx in range(repeats):
-                ev_dir = _ev_dir(is_base, rep_idx)
-                rep_res = self._pass(tasks, base_url=base_url, model=model, evidence_dir=ev_dir)
-                if rep_idx == 0:
-                    first_results = rep_res
+            ev_dirs = [_ev_dir(is_base, rep_idx) for rep_idx in range(repeats)]
+            all_rep_results = self._pass_repeats(
+                tasks, base_url=base_url, model=model, evidence_dirs=ev_dirs
+            )
+            first_results = all_rep_results[0] if all_rep_results else []
+            for rep_res in all_rep_results:
                 rep_metrics = aggregate_task_results(rep_res)
                 if is_base:
                     base_all_passes.append(rep_res)
@@ -325,7 +406,7 @@ class WildClawBenchWeightsScorer:
                     cand_all_passes.append(rep_res)
                     if "overall_score" in rep_metrics:
                         cand_rep_scores.append(float(rep_metrics["overall_score"]))
-            return first_results if first_results is not None else []
+            return first_results
 
         results, paired, facts = run_paired_served_passes(
             self.host,
@@ -677,7 +758,9 @@ class WildClawBenchWeightsEvaluation(ServedAgenticWeightsBase):
             raise ValueError("WildClaw weights evaluation needs the generation's base checkpoint directory")
         self.task_sets.parse(source)
         for split in self.task_sets.splits:
-            assert_lease_wall_fits(self.task_sets.of(split), settings=self.settings,
+            split_tasks = list(self.task_sets.of(split))
+            effective_tasks = split_tasks * self.repeats_per_task if self.repeats_per_task > 1 else split_tasks
+            assert_lease_wall_fits(effective_tasks, settings=self.settings,
                                    unit=self.container_unit, concurrency=self.concurrency)
         self.source_root, self.harness_path, self.base_model = source, harness, base
         self.harness_sha256 = _harness_digest(harness)
