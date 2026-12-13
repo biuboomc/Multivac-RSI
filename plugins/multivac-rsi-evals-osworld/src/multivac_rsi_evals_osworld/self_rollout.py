@@ -346,6 +346,14 @@ class OsWorldSelfRolloutAction:
             raise _pre_error("permission", "permission_denied") from None
         return artifact_path
 
+    def _can_serve_base_target(self, plugin) -> bool:
+        return (
+            getattr(plugin, "serve", None) is not None
+            and getattr(plugin, "base_model", None) is not None
+            and getattr(plugin, "driver", None) is not None
+            and bool(getattr(plugin, "driver_transport", None))
+        )
+
     def _resolve_shared_driver(self):
         managed = getattr(self.host, "_managed_driver_spec", None)
         if managed is None:
@@ -409,8 +417,11 @@ class OsWorldSelfRolloutAction:
                 raise _pre_error("permission", "permission_denied")
             candidate_path = self._resolve_candidate_artifact(candidate_id)
         else:
-            # Verify Phase-1 shared driver is bound before accepting submission.
-            self._resolve_shared_driver()
+            # Verify Phase-1 shared driver or on-demand base target serving is available.
+            if getattr(self.host, "_managed_driver_spec", None) is not None:
+                self._resolve_shared_driver()
+            elif not self._can_serve_base_target(self._eval_plugin()):
+                raise _pre_error("resource", "resource_unavailable")
 
         request_id = payload.get("request_id")
         if request_id is not None:
@@ -680,6 +691,19 @@ class OsWorldSelfRolloutAction:
                 served_base_url = stack.enter_context(
                     served_target(
                         self.host, serve, weights, adapter=adapter, label=label,
+                        journal_fields={"purpose": PURPOSE, "method_id": method_id},
+                    )
+                )
+                served_model_name = serve.served_model
+                shared_transport = _shared_file_transport(plugin.driver_transport)
+            elif getattr(self.host, "_managed_driver_spec", None) is not None:
+                shared_driver, shared_transport = self._resolve_shared_driver()
+            elif self._can_serve_base_target(plugin):
+                serve = plugin.serve
+                label = "osworld-self-rollout-" + method_id[:10]
+                served_base_url = stack.enter_context(
+                    served_target(
+                        self.host, serve, Path(plugin.base_model), adapter=None, label=label,
                         journal_fields={"purpose": PURPOSE, "method_id": method_id},
                     )
                 )

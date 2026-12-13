@@ -622,3 +622,63 @@ def test_self_rollout_module_and_protocol_doc_have_zero_scheduler_leaks():
     for forbidden in ("rjob", "pjlab", "brainpp", "rlaunch", "private_machine"):
         assert forbidden not in mod_text
         assert forbidden not in doc_text.lower()
+
+
+
+
+def test_phase1_external_driver_falls_back_to_base_target_serving(tmp_path, monkeypatch):
+    served_calls = []
+
+    class _FakeRunner:
+        def __init__(self, settings, *, source_root, task_root, containers):
+            pass
+
+        def evaluate(self, harness_path, tasks, endpoint, *, record_dir, trajectory_root):
+            res = []
+            for task in tasks:
+                tdir = Path(trajectory_root) / runner_mod.task_record_dirname(task) / seal_mod.TRAJECTORY_DIRNAME
+                tdir.mkdir(parents=True, exist_ok=True)
+                (tdir / "step-000.png").write_bytes(PNG)
+                (tdir / "step-000.json").write_text(json.dumps({"step": 0}), encoding="utf-8")
+                res.append(runner_mod.TaskResult(task.category, task.task_id, 1.0, True, 1, 0.5))
+            return res
+
+    @contextmanager
+    def _fake_served(host, serve, weights, *, adapter=None, label="", journal_fields=None):
+        served_calls.append((Path(weights), adapter))
+        yield "http://127.0.0.1:8001/v1"
+
+    @contextmanager
+    def _fake_leases(container_host, unit, *, count, label="osworld"):
+        m = tmp_path / "m0"
+        m.mkdir(exist_ok=True)
+        c = SimpleNamespace(host_mount_path=lambda _l: m, agent_mount_path=lambda _l: str(m))
+        yield [(c, SimpleNamespace(id="l0"), SimpleNamespace(id="b0"))]
+
+    @contextmanager
+    def _fake_session_ep(host, driver, transport, *, base_url, model, purpose, compute, lease):
+        assert transport["delivery"] == "shared_file"
+        yield runner_mod.DriverEndpoint(
+            base_url, "scoped-k", model, 300.0, transport="shared_file", bridge_root=str(compute.agent_mount_path(lease))
+        )
+
+    monkeypatch.setattr(self_rollout, "served_target", _fake_served)
+    monkeypatch.setattr(self_rollout, "container_leases", _fake_leases)
+    monkeypatch.setattr(self_rollout, "session_endpoint", _fake_session_ep)
+
+    action, host, plugin, ws, _ = _make_env(tmp_path, runner_factory=_FakeRunner)
+    host._managed_driver_spec = None  # External driver (Gemini/Claude/GPT), no managed outer driver_service
+    _make_task_file(ws / "synthetic_tasks/ext1.json", task_id="ext-01")
+    _make_request(
+        ws, "synthetic_tasks/req_ext.json",
+        {"schema_version": self_rollout.SCHEMA_VERSION,
+         "tasks": ["synthetic_tasks/ext1.json"], "max_parallel": 1},
+    )
+    sub = action.call("submit", {"path": "synthetic_tasks/req_ext.json"})
+    assert sub["state"] == "submitted"
+    action.call("execute", {"method_id": sub["method_id"]})
+    final = action.call("wait", {"method_id": sub["method_id"], "timeout_s": 10})
+    assert final["state"] == "completed", final
+    assert final["published_tasks"] == 1
+    assert served_calls and served_calls[0] == (Path(plugin.plugin.base_model), None)
+    action.close()
