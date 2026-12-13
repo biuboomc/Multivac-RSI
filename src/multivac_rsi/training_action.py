@@ -708,6 +708,26 @@ class TrainingAction:
             entry['future']=self._pool.submit(self._run,entry)
             return self._project(entry)
 
+    def _discard_rejected_artifacts(self,entry,refs,*,reason: str) -> None:
+        """Remove sealed output artifacts from a failed/rejected training run so they never leak as unclaimed weight sets."""
+        if not refs:
+            return
+        from multivac_rsi.artifacts import remove_tree
+        store_root=Path(self.artifacts.root).resolve()
+        for ref in refs:
+            try:
+                resolved=Path(self.artifacts.resolve(ref))
+                target=resolved.parent if (resolved.parent.parent.resolve()==store_root and resolved.parent.name.startswith('art-')) else resolved
+                real=target.resolve()
+                if target.is_symlink() or real==store_root or store_root not in real.parents:
+                    continue
+                if target.exists():
+                    remove_tree(target)
+                    self.journal.append('training_rejected_output_discarded',job_id=entry['id'],
+                                        artifact_id=getattr(ref,'id',None),reason=reason)
+            except Exception:
+                pass  # Best-effort cleanup never masks the training failure.
+
     def _retain_failure(self,entry,result):
         """Host-private command text for operators; Agent projections stay value-free."""
         execution=getattr(result,'exec',None)
@@ -794,12 +814,16 @@ class TrainingAction:
             # that nobody has to take its absence on trust.
             entry['data_filter']=result.data_filter
             state='completed' if result.ok else 'failed'
-            if not result.ok:self._retain_failure(entry,result)
+            if not result.ok:
+                self._retain_failure(entry,result)
+                self._discard_rejected_artifacts(entry,getattr(service,'last_collected_artifacts',()) or (),reason='training_failed')
         except _TrainingCancelled:
+            self._discard_rejected_artifacts(entry,getattr(service,'last_collected_artifacts',()) or (),reason='cancelled')
             with self._lock:
                 if not entry.get('failure_feedback'):
                     entry['failure_feedback']={'cancelled':True,'reason':'cancelled by Agent'}
         except Exception as error:
+            self._discard_rejected_artifacts(entry,getattr(service,'last_collected_artifacts',()) or (),reason=type(error).__name__)
             with self._lock:
                 if entry.get('cancel_requested'):
                     if not entry.get('failure_feedback'):
@@ -808,9 +832,13 @@ class TrainingAction:
                     frames=[{'module':Path(frame.filename).name,'function':frame.name,'line':frame.lineno}
                             for frame in traceback.extract_tb(error.__traceback__)[-12:]]
                     (self.root/entry['id']/'diagnostic.json').write_text(
-                        json.dumps({'error_type':type(error).__name__,'frames':frames}),encoding='utf-8')
+                        json.dumps({'error_type':type(error).__name__,'error':str(error)[:400],'frames':frames}),encoding='utf-8')
                     refusal=lease_refusal(error)
-                    if refusal:entry['failure_feedback']={**entry.get('failure_feedback',{}),**refusal}
+                    if refusal:
+                        entry['failure_feedback']={**entry.get('failure_feedback',{}),**refusal}
+                    elif isinstance(error,ValueError) and self.failure_feedback=='stderr_tail':
+                        entry['failure_feedback']={**entry.get('failure_feedback',{}),
+                            'validation_error':redact_provider_text(str(error))[:600]}
                 # The count, for a job that raised instead of returning one.
                 # Read off the per-request service, which fetched it before the
                 # failure (``services.TrainService.last_data_filter``): the

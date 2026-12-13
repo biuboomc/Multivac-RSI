@@ -193,3 +193,77 @@ def test_method_running_restore_collects_original_named_output_without_reexecuti
         backend.pool.shutdown(wait=True)
         if restored:restored.close()
         resumed.close();action.close();host.close()
+
+
+def test_rejected_method_output_is_discarded_and_never_leaks_unclaimed_weight_set(method_task):
+    """A failed validate_result must delete its sealed output artifact and surface a hint when feedback is enabled."""
+    host, model, bundle, cfg = method_task
+    nested_cfg = {**cfg, "output_subdir": "adapter", "required_output_files": ["adapter_config.json"], "nonempty_output_globs": ["*.safetensors"]}
+    # Simulate an Agent that mistakenly nests another adapter/ subdirectory inside --output.
+    (bundle / "run.py").write_text(
+        "import argparse, pathlib\n"
+        "p = argparse.ArgumentParser()\n"
+        "p.add_argument('--model'); p.add_argument('--recipe'); p.add_argument('--output')\n"
+        "a = p.parse_args()\n"
+        "nested = pathlib.Path(a.output) / 'adapter'\n"
+        "nested.mkdir(parents=True, exist_ok=True)\n"
+        "(nested / 'adapter_config.json').write_text('{\"r\": 8}')\n"
+        "(nested / 'adapter_model.safetensors').write_text('weights')\n"
+    )
+    adapter = training_adapter_from_config(nested_cfg)
+    action = TrainingAction(
+        adapter=adapter,
+        service=host.agent_context().train,
+        artifacts=host.artifacts,
+        model=model,
+        policy=TrainingRecipePolicy({"steps": 1}, ("/steps",)),
+        workroot=host.workspace,
+        data_roots=("methods",),
+        run_dir=host.run_dir / "control/training",
+        journal=host.trajectory_journal(),
+        startup_authority={"fixture": "method"},
+        failure_feedback="stderr_tail",
+    )
+    host.bind_training_action(action)
+    request = host.workspace / "request.json"
+    request.write_text(json.dumps({"data_path": "methods/one", "changes": {}}))
+
+    # Run two failing jobs in a row; neither may leave an unclaimed adapter artifact on disk.
+    for job_id in ("bad-1", "bad-2"):
+        action.submit({"path": "request.json", "request_id": job_id})
+        res = action.call("wait", {"job_id": job_id, "timeout_s": 30})
+        assert res["state"] == "failed"
+        ve = res["failure"].get("validation_error", "")
+        assert "method output lacks required files" in ve
+        assert "adapter_config.json" in ve
+        assert "nested adapter/" in ve
+        assert str(host.artifacts.root) not in ve
+
+    # Zero adapter_model.safetensors files may remain under artifacts/ after rejected jobs.
+    leaked = list(host.artifacts.root.rglob("adapter_model.safetensors"))
+    assert leaked == [], f"rejected training outputs leaked on disk: {leaked}"
+
+    # Verify the audit journal recorded the cleanup.
+    journal_lines = [
+        json.loads(line)
+        for line in (host.run_dir / "monitor_trajectory.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    discarded = [row for row in journal_lines if row.get("event") == "training_rejected_output_discarded"]
+    assert len(discarded) == 2
+
+    # Fixing run.py to save directly into --output immediately succeeds.
+    (bundle / "run.py").write_text(
+        "import argparse, pathlib\n"
+        "p = argparse.ArgumentParser()\n"
+        "p.add_argument('--model'); p.add_argument('--recipe'); p.add_argument('--output')\n"
+        "a = p.parse_args()\n"
+        "out = pathlib.Path(a.output)\n"
+        "out.mkdir(parents=True, exist_ok=True)\n"
+        "(out / 'adapter_config.json').write_text('{\"r\": 8}')\n"
+        "(out / 'adapter_model.safetensors').write_text('weights')\n"
+    )
+    action.submit({"path": "request.json", "request_id": "good-1"})
+    good = action.call("wait", {"job_id": "good-1", "timeout_s": 30})
+    assert good["state"] == "completed"
+    action.close()

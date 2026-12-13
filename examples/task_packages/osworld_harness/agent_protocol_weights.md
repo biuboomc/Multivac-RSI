@@ -30,7 +30,9 @@ Two training adapters are available:
   `run.py` is invoked with `--model`, `--recipe`, and `--output` (with
   `RSI_TRAINING_BUNDLE` pointing to the submitted directory) and must save a
   PEFT LoRA adapter (`adapter_config.json` and `*.safetensors`, rank `<= 8`, no
-  `config.json`) into `--output/adapter`.
+  `config.json`) directly into `--output` (the runner already appends the
+  configured `output_subdir` to `--output`; do not create an extra nested
+  `adapter/` subdirectory).
 
 ## Multimodal visual conditioning from practice trajectories
 

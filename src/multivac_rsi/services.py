@@ -155,11 +155,17 @@ class TrainService:
     #: the count went with the discarded result. A failed job whose dataset was
     #: largely dropped is the case the count explains best.
     _last_data_filter=None
+    _last_collected_artifacts=()
 
     @property
     def last_data_filter(self):
         """What this service's last run measured, for a job that did not return one."""
         return self._last_data_filter
+
+    @property
+    def last_collected_artifacts(self):
+        """Output artifacts sealed during the last run/collect, for cleanup if validation rejects them."""
+        return self._last_collected_artifacts
 
     def with_receipt_capture(self):
         """Create an isolated recorder for one training request."""
@@ -176,6 +182,7 @@ class TrainService:
         if not isinstance(plan,TrainingPlan):raise TypeError('training requires a typed TrainingPlan')
         if plan.executor_sha256!=hashlib.sha256(TRAINING_BOOTSTRAP.encode()).hexdigest():
             raise ValueError('training executor differs from the frozen plan')
+        self._last_collected_artifacts=()
         if self.mode==ComputeMode.FIXED_RECIPE:
             raise PermissionError('fixed_recipe does not accept arbitrary library plans')
         # Resolve all inputs before allocation; identities are checked by the
@@ -254,6 +261,7 @@ class TrainService:
         output_path=plan.output_artifact_path
         try:output=_compute_get_sealed(self._compute,lease,output_path)
         except FileNotFoundError:return None
+        self._last_collected_artifacts=(output,)
         path=self._artifacts.resolve(output)
         if plan.output_type=='directory':
             if not output.is_dir or not any(p.is_file() for p in path.rglob('*')):
@@ -268,6 +276,7 @@ class TrainService:
         """Trusted resumed service: collect original execution and release once."""
         from multivac_rsi.training import TrainingPlan
         if not isinstance(plan,TrainingPlan):raise TypeError('training collection requires a typed plan')
+        self._last_collected_artifacts=()
         self._execution.preflight(self._compute)
         from multivac_rsi.service_execution import ServiceExecutionFailed,ServiceExecutionCancelled
         try:result=self._execution.collect(self._compute,lease,request_id)

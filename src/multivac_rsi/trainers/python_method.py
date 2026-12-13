@@ -130,13 +130,27 @@ class PythonMethodAdapter:
     def validate_authorized_recipe(self,plan,expected,*,artifacts):
         if json.loads(artifacts.read_text(plan.inputs['recipe']))!=expected:raise ValueError('method recipe differs from authorized changes')
 
+    def _validation_hint(self,root: Path) -> str:
+        entries=sorted(item.name + ('/' if item.is_dir() else '') for item in root.iterdir())
+        shown=entries[:10]
+        extra=' ...' if len(entries)>10 else ''
+        hint=f'found top-level entries {shown}{extra}'
+        if self.output_subdir and (root/self.output_subdir).is_dir():
+            hint += (
+                f'; detected nested {self.output_subdir}/ subdirectory -- '
+                f'--output already resolves to {self.output_subdir}, so save files directly into --output'
+            )
+        return hint
+
     def validate_result(self,result,*,artifacts):
         if result.ok and self.output_type=='directory':
             root=Path(artifacts.resolve(result.candidate.artifacts[0]))
-            if any(not (root/name).is_file() for name in self.required_output_files):raise ValueError('method output lacks required files')
+            missing=[name for name in self.required_output_files if not (root/name).is_file()]
+            if missing:
+                raise ValueError(f'method output lacks required files: missing {missing}; {self._validation_hint(root)}')
             for pattern in self.nonempty_output_globs:
                 if not any(path.is_file() and path.stat().st_size>0 for path in root.glob(pattern)):
-                    raise ValueError('method output lacks required nonempty artifacts')
+                    raise ValueError(f'method output lacks required nonempty artifacts matching {pattern!r}; {self._validation_hint(root)}')
         return result
 
     def train(self,plan,*,service,artifacts,parent=None):
