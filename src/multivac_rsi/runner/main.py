@@ -906,6 +906,21 @@ def _run_started(harness, caps, args, workdir, start_cfg, *, evidence, sensitive
                     raise ValueError('native continuation requires its original recorded input')
         else:
             prompt = prepare_turn_prompt(workdir, raw_prompt, engine_id=args.harness)
+            recovery_ctx = start_cfg.get("fresh_session_recovery")
+            if (
+                start_cfg.get("fresh_session")
+                and isinstance(recovery_ctx, dict)
+                and recovery_ctx.get("kind") == "leaf_worker_lease_lost"
+            ):
+                attempt_no = recovery_ctx.get("attempt", 1)
+                recovery_note = (
+                    f"[Worker Lease Recovery #{attempt_no}] Your previous worker container was reclaimed "
+                    "by the cluster scheduler and replaced on the same retained workspace. All prior "
+                    "workspace files/edits, evaluation history, and any in-flight training or evaluation "
+                    "jobs have been preserved. First check eval.status, train.status, and your workspace "
+                    "files, then continue optimizing without repeating finished work."
+                )
+                prompt = (recovery_note + "\n\n" + prompt) if prompt else recovery_note
         pending_job_policy = _pending_job_policy(
             start_cfg.get(
                 "pending_job_policy",

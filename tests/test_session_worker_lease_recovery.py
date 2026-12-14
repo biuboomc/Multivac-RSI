@@ -772,7 +772,7 @@ def test_detached_session_json_reset_on_session_replacement(tmp_path, monkeypatc
 
 
 def test_non_layer_run_does_not_wire_session_replacement(tmp_path, monkeypatch):
-    """Non-layer runs must never receive on_session_replacing and must fail on session worker_lease_lost."""
+    """Non-layer runs with session_recovery=False must not receive on_session_replacing and must fail on session worker_lease_lost."""
     path, raw = setup_config(tmp_path)
     task_path = tmp_path / "package" / "task.json"
     task_spec = json.loads(task_path.read_text(encoding="utf-8"))
@@ -784,7 +784,7 @@ def test_non_layer_run_does_not_wire_session_replacement(tmp_path, monkeypatch):
         harness="dsh",
         timeout_s=3600,
         transport="compute_worker",
-        worker=worker_settings(),
+        worker={**worker_settings(), "session_recovery": False},
         evidence={"native_trace": "disabled", "native_checkpoint": "disabled"},
     )
     raw["task_setup"] = {"plugin": "non-layer-test"}

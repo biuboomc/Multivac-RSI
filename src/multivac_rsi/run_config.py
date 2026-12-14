@@ -389,7 +389,9 @@ class RunConfig:
                                            resolve_agent_runner_image)
             from multivac_rsi.agent_gate import parse_gate_endpoint
             worker = _object(worker, "agent.worker")
-            _fields(worker, ("image", "resources", "gate", "workdir", "runtime_source_root", "tool_gate_transport", "role"), "agent.worker")
+            _fields(worker, ("image", "resources", "gate", "workdir", "runtime_source_root", "tool_gate_transport", "role", "session_recovery"), "agent.worker")
+            if "session_recovery" in worker and not isinstance(worker["session_recovery"], bool):
+                raise ValueError("agent.worker.session_recovery must be a boolean")
             if worker.get("role", "agent") not in {"agent", "worker"}:
                 raise ValueError("agent.worker.role must be agent or worker")
             worker["role"] = worker.get("role", "agent")
@@ -4228,6 +4230,153 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                     'fresh_session_recovery': None,
                 }
 
+            def _on_leaf_session_replacing(compute, info):
+                """Replace a lost leaf (non-layer) worker lease on the same retained workspace.
+
+                Preserves all workspace files, evaluation history, and any in-flight
+                Host-managed training/evaluation jobs. Restores a verified native
+                checkpoint when available; otherwise starts a clean continuation
+                session on the exact same retained workspace.
+                """
+                from multivac_rsi.controller_stop import stop_requested
+                from multivac_rsi.harness_engine import exports_native_checkpoint
+                from multivac_rsi.runner.native_checkpoint import validate_native_checkpoint
+                from multivac_rsi.runner.trace_evidence import credential_values
+                from multivac_rsi.trace_retention import CHECKPOINT_SNAPSHOT_REL, accept_native_checkpoint_snapshot
+                if stop_requested():
+                    raise RuntimeError("controller stop requested; refusing session lease replacement")
+                elapsed_s = max(0.0, time.monotonic() - (startup.get("ready_at") or worker_started_at))
+                inherited_s = (
+                    float(startup["inherited"])
+                    if type(startup.get("inherited")) in (int, float) and startup["inherited"] > 0
+                    else 0.0
+                )
+                remaining_spec_s = float(spec.timeout_s) - elapsed_s - inherited_s
+                _left, _reserve, _grace, allowed = _replacement_wall()
+                if remaining_spec_s <= 0:
+                    raise ValueError("session timeout_s has no remaining time for replacement")
+                new_timeout_s = int(min(remaining_spec_s, allowed)) if allowed is not None else int(remaining_spec_s)
+                if new_timeout_s < 1:
+                    raise ValueError("remaining session wall is too small for replacement")
+                from multivac_rsi.detached_session import UnitUnresponsiveError
+                err = info.get("error")
+                unresponsive = dict(err.evidence) if isinstance(err, UnitUnresponsiveError) else None
+                failed_lease = getattr(err, "rsi_worker_lost_lease", None)
+                recovery_budget = (
+                    dict(info["recovery_budget"])
+                    if isinstance(info.get("recovery_budget"), Mapping)
+                    else None
+                )
+                evid = Path(info.get("evidence_dir") or (host.run_dir / "agent_process"))
+                attempt = int(info.get("attempt") or 1)
+                _validate_staged_start_paths(info.get("stage_dir"))
+
+                can_try_checkpoint = (
+                    exports_native_checkpoint(spec.harness)
+                    and spec.evidence.native_checkpoint != "disabled"
+                )
+                accepted = None
+                target = evid / "native_checkpoint" / "native_checkpoint.tar.gz"
+                if can_try_checkpoint:
+                    ckpt_dir = evid / "native_checkpoint"
+                    snapshot = ckpt_dir / CHECKPOINT_SNAPSHOT_REL
+                    if snapshot.is_symlink() or target.is_symlink():
+                        raise ValueError("native checkpoint path cannot be a symlink")
+                    secrets = credential_values(info.get("env") or {})
+                    if snapshot.is_file():
+                        validate_native_checkpoint(
+                            snapshot,
+                            session_id=spec.session_id,
+                            max_bytes=spec.evidence.max_bytes,
+                            secrets=secrets,
+                        )
+                        if target.exists():
+                            target.unlink()
+                        accepted = accept_native_checkpoint_snapshot(
+                            ckpt_dir,
+                            session_id=spec.session_id,
+                            spec=spec.evidence,
+                            secrets=secrets,
+                        )
+                    elif target.is_file():
+                        accepted = validate_native_checkpoint(
+                            target,
+                            session_id=spec.session_id,
+                            max_bytes=spec.evidence.max_bytes,
+                            secrets=secrets,
+                        )
+                    expected_workdir = str(config.worker.get("workdir") or "/workspace")
+                    if accepted is not None and accepted.get("cwd") != expected_workdir:
+                        accepted = None
+
+                if accepted is not None:
+                    retained_ws = _retained_workspace()
+                    _sync_checkpoint_to_workspace(target, retained_ws, verified=accepted)
+                    _archive_native_resume_receipt(retained_ws, attempt)
+                    _on_replacing(compute)
+                    active_session_wall["timeout_s"] = new_timeout_s
+                    active_session_wall["inherited_applied"] = True
+                    replacement_state.clear()
+                    replacement_state.update(
+                        stage="session",
+                        timeout_s=new_timeout_s,
+                        failed_lease=failed_lease,
+                        restored_checkpoint=accepted.get("archive_sha256") or accepted.get("session_sha256"),
+                        recovery_mode="native_checkpoint",
+                        unresponsive=unresponsive,
+                        recovery_budget=recovery_budget,
+                        activation_key=None,
+                    )
+                    return {
+                        "timeout_s": new_timeout_s,
+                        "stage_metadata_only": True,
+                        "opening_sent": True,
+                        "native_session_restore": {
+                            "session_id": accepted["session_id"],
+                            "session_relative_path": accepted["session_relative_path"],
+                            "session_sha256": accepted["session_sha256"],
+                            "minimum_seq": accepted["minimum_seq"],
+                        },
+                        "native_resume_input": (
+                            f"[Worker Lease Recovery #{attempt}] Your previous worker container was reclaimed "
+                            "by the cluster scheduler and replaced on the same retained workspace. Inspect "
+                            "eval.status, train.status, and your workspace files, then continue your research."
+                        ),
+                        "fresh_session": False,
+                        "fresh_session_recovery": None,
+                    }
+
+                _archive_prior_native_trace(evid, attempt)
+                _on_replacing(compute)
+                active_session_wall["timeout_s"] = new_timeout_s
+                active_session_wall["inherited_applied"] = True
+                fresh_recovery = {
+                    "attempt": attempt,
+                    "kind": "leaf_worker_lease_lost",
+                    "failed_lease": failed_lease,
+                    "workspace_retained": True,
+                }
+                replacement_state.clear()
+                replacement_state.update(
+                    stage="session",
+                    timeout_s=new_timeout_s,
+                    failed_lease=failed_lease,
+                    restored_checkpoint=False,
+                    recovery_mode="fresh_session",
+                    unresponsive=unresponsive,
+                    recovery_budget=recovery_budget,
+                    activation_key=None,
+                )
+                return {
+                    "timeout_s": new_timeout_s,
+                    "stage_metadata_only": True,
+                    "opening_sent": False,
+                    "native_session_restore": None,
+                    "native_resume_input": None,
+                    "fresh_session": True,
+                    "fresh_session_recovery": fresh_recovery,
+                }
+
             def _on_reacquired(compute, lease):
                 """Adopt the replacement, and bound its session by the wall now left."""
                 startup['lease_wall_at'] = time.time()
@@ -4242,7 +4391,9 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                         reserve_s=reserve, inherited=None)
                     reason = ('the worker unit became unresponsive while scheduler reported running'
                               if unresponsive is not None
-                              else 'the worker lease was lost during the layer session')
+                              else ('the worker lease was lost during the layer session'
+                                    if is_layer_run
+                                    else 'the worker lease was lost during the agent session'))
                 else:
                     spent = _session_spent_with_reserve(
                         timeout_s=active_session_wall['timeout_s'], grace_s=0, elapsed_s=0.0,
@@ -4505,11 +4656,19 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                 'on_recovery_exhausted' in _worker_params
                 or any(param.kind is inspect.Parameter.VAR_KEYWORD for param in _worker_params.values())
             )
+            leaf_session_recovery = (
+                not is_layer_run
+                and config.worker.get('session_recovery', True) is not False
+            )
             replacement = (
                 {
                     'on_replacing': _on_replacing,
                     'on_reacquired': _on_reacquired,
-                    **({'on_session_replacing': _on_session_replacing} if is_layer_run and resume is None else {}),
+                    **(
+                        {'on_session_replacing': _on_session_replacing}
+                        if is_layer_run and resume is None
+                        else ({'on_session_replacing': _on_leaf_session_replacing} if leaf_session_recovery else {})
+                    ),
                 }
                 if callable(getattr(setup, 'rebind_worker', None))
                 and backend.capabilities().retained_workspace_restore
@@ -4553,7 +4712,7 @@ def _run_from_config_in_scope(config: RunConfig, *, adapter_registry=None, resum
                     if restored.get("worker_continuation", True):
                         report=run_configured_worker(host,spec,thaw_json(config.worker),stage_dir=stage,on_ready=on_ready,
                             continuation={'episode':episode,'runtime_source_root':resume.runtime_source_root,**restored},
-                            **zombie_watch)
+                            **zombie_watch,**replacement)
                     else:
                         report=run_configured_worker(host,spec,thaw_json(config.worker),stage_dir=stage,on_ready=on_ready,
                             finalize_context=_finalize_context,**zombie_watch,**replacement)
