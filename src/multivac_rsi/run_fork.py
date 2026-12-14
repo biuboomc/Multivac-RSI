@@ -1875,6 +1875,15 @@ def create_forked_run(
         auth_doc = refresh_forked_authority(target, auth_doc)
         _write_json_atomic(target / "control" / "authority.json", auth_doc)
 
+    # Remove parent run's stale run_intent.json projection so Host.from_task_package
+    # writes the canonical projection for this forked workspace and extended authority.
+    for stale_ri in (
+        target / "workspace" / ".rsi" / "run_intent.json",
+        target / "agent_stage" / ".rsi" / "run_intent.json",
+    ):
+        if stale_ri.is_file() and not stale_ri.is_symlink():
+            stale_ri.unlink()
+
     # 7b. Copy retained private task protocol (control/task, control/objects, control/references,
     # control/heldout_fingerprints.json, control/observation.json) when present so
     # ConfiguredTaskSetup.restore_agent() / bind_worker_for_resume() / HeldOutGuard work cleanly on forks.
