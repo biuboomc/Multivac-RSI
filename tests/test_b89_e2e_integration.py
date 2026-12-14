@@ -811,6 +811,35 @@ class TestB89EndToEndIntegration(unittest.TestCase):
             self.assertIn("attempt att-1", (mount_dir / "solution.py").read_text(encoding="utf-8"))
             self.assertEqual(bound_calls, [(mount_dir, True)])
 
+            # Regression: read-only seeded files (0444) and read-only dirs (0555)
+            # must be cleanly overlaid during resume without PermissionError.
+            ro_src = Path(td) / "ro_seed"
+            ro_sub = ro_src / "sdk"
+            ro_sub.mkdir(parents=True)
+            ro_file = ro_sub / "lib.py"
+            ro_file.write_text("# ro seed\n", encoding="utf-8")
+            ro_file.chmod(0o444)
+            (dst / "workspace" / "sdk").mkdir(parents=True, exist_ok=True)
+            (dst / "workspace" / "sdk" / "lib.py").write_text("# ro overlay\n", encoding="utf-8")
+            (dst / "workspace" / "sdk" / "lib.py").chmod(0o444)
+            mount_dir2 = dst / "lease_mount_ro"
+            mount_dir2.mkdir()
+            setup.workspace_config = {"seed": [{"from": str(ro_sub), "to": "sdk"}]}
+            try:
+                with mock.patch(
+                    "multivac_rsi.task_setups.submission_workspace.resolve_submission_workspace",
+                    return_value=(mount_dir2, "/workspace"),
+                ):
+                    setup.bind_worker_for_resume(fake_host, SimpleNamespace(), fake_compute, "lease-2")
+                self.assertEqual((mount_dir2 / "sdk" / "lib.py").read_text(encoding="utf-8"), "# ro overlay\n")
+            finally:
+                if (mount_dir2 / "sdk").exists():
+                    (mount_dir2 / "sdk").chmod(0o755)
+                if (mount_dir2 / "sdk" / "lib.py").exists():
+                    (mount_dir2 / "sdk" / "lib.py").chmod(0o644)
+                ro_file.chmod(0o644)
+                (dst / "workspace" / "sdk" / "lib.py").chmod(0o644)
+
     def test_stage_resume_checkpoint_fail_closed_on_secret_and_corrupt_archives(self):
         from multivac_rsi.run_fork import _stage_resume_checkpoint_into_agent_stage
         from multivac_rsi.runner.native_checkpoint import NativeCheckpointCredentialError

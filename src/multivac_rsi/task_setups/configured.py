@@ -1853,8 +1853,15 @@ class ConfiguredTaskSetup:
             and not overlay_from.is_symlink()
             and overlay_from.resolve() != mount.resolve()
         ):
+            def _ensure_dir_writable(target: Path) -> None:
+                if target.exists() and target.is_dir() and not target.is_symlink():
+                    mode = target.stat().st_mode
+                    if (mode & 0o700) != 0o700:
+                        target.chmod(mode | 0o700)
+
             def _overlay_tree(src_dir: Path, dst_dir: Path) -> None:
                 dst_dir.mkdir(parents=True, exist_ok=True)
+                _ensure_dir_writable(dst_dir)
                 for item in sorted(src_dir.iterdir()):
                     if item.name == ".rsi" or item.is_symlink():
                         continue
@@ -1864,6 +1871,9 @@ class ConfiguredTaskSetup:
                     if item.is_dir():
                         _overlay_tree(item, dst_item)
                     elif item.is_file():
+                        if dst_item.exists() and dst_item.is_file():
+                            dst_item.chmod(dst_item.stat().st_mode | 0o200)
+                            dst_item.unlink()
                         shutil.copy2(item, dst_item)
             _overlay_tree(overlay_from, mount)
         self._bind_evaluation(host, package, mount, resume=resume)
