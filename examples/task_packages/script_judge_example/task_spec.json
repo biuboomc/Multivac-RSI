@@ -1,0 +1,20 @@
+{
+  "schema_version": "multivac_rsi.task_spec.v1",
+  "task_id": "script-judge-example",
+  "title": "Custom script-judge problem: script-judge-example",
+  "goal": {
+    "primary_metric": "accuracy",
+    "direction": "maximize",
+    "description": "Improve solution.py to maximize accuracy as measured by judge/judge.py."
+  },
+  "candidate": {
+    "kind": "code",
+    "path": "solution"
+  },
+  "budget": {
+    "wall_s": 7200,
+    "max_attempts": 12,
+    "lease_count": 32,
+    "max_concurrent_leases": 2
+  }
+}

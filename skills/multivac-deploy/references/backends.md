@@ -2,19 +2,19 @@
 
 One compute backend is one device. Everything above it -- the gateway, leases,
 services, the loop -- does not know whether a lease is a sibling container, a
-Slurm job, an rjob pod, a sandbox service or an API call with no container at
+Slurm job, a Kubernetes pod, a sandbox service or an API call with no container at
 all. Registering a backend is one of the platform's only three registrations
 ([the three kinds](../../../docs/REGISTRATIONS.md)); picking the name of one that
 already exists is configuration, not registration.
 
-## The four that ship
+## Built-in and plugin backends
 
 | Name | What it is | Use it for | What it cannot do |
 |---|---|---|---|
 | `local` | processes beside the controller | checking a bundle; unit tests | no isolation of any kind; no Host shared mount, so a `configured` task setup refuses to run on it |
 | `docker` | sibling containers through the Docker CLI | a first real run on one machine | GPU time is not measured (`usage().gpu_*` stays `None`, honestly) |
-| `rjob` | an rjob/rlaunch cluster | real multi-unit runs | needs the site profile's `rjob_*` fields; one GPU per lease |
-| `mock-rjob`, `mock-sandbox` | test stand-ins | tests | create nothing real |
+| `<cluster-plugin>` | a registered `multivac_rsi.compute_backends` cluster plugin (Slurm, Kubernetes, batch scheduler) | real multi-unit runs | needs cluster scheduler credentials/fields in the site profile |
+| `mock-sandbox` | test stand-in | tests | creates nothing real |
 
 Configuration:
 
@@ -30,7 +30,7 @@ Two facts worth knowing before you pick:
 - **`host_mount_path` / `agent_mount_path` are what a `configured` task setup
   needs.** It seeds the Agent's submission workspace in a directory the Host can
   read and the worker can see, and asks the backend for both paths. Only
-  `docker` (given `workspace_root`) and `rjob` implement the pair. On `local`
+  `docker` (given `workspace_root`) and cluster backend plugins implement the pair. On `local`
   the run stops with `BackendError: compute backend has no Host shared mount
   capability` -- after every check has passed.
 - **`require_offline`.** Evaluation plugins ask for an offline lease so a

@@ -1,0 +1,92 @@
+{
+  "schema_version": "multivac_rsi.run_config.v1",
+  "package": "../task_packages/script_judge_example",
+  "compute": {
+    "backend": "local",
+    "options": {}
+  },
+  "agent": {
+    "transport": "local_process",
+    "harness": "dsh",
+    "driver": {
+      "provider": "openai_compatible",
+      "model": "{site:driver_model}",
+      "base_url": "{site:driver_base_url}",
+      "api_key_env": "OPENAI_API_KEY"
+    }
+  },
+  "task_setup": {
+    "plugin": "configured",
+    "options": {
+      "workspace": {
+        "seed": [
+          {
+            "from": "package:workspace_seed",
+            "to": "solution",
+            "file_mode": "0644"
+          }
+        ]
+      },
+      "references": {
+        "baseline": "package:references/baseline"
+      },
+      "evaluation": {
+        "plugin": "script-judge",
+        "options": {
+          "judge": {
+            "path": "judge/judge.py",
+            "argv": [
+              "{python}",
+              "{judge}",
+              "--candidate",
+              "{candidate}",
+              "--split",
+              "{split}",
+              "--data",
+              "{data}",
+              "--repeat",
+              "{repeat}",
+              "--seed",
+              "{seed}",
+              "--out",
+              "{out}"
+            ],
+            "timeout_s": 120,
+            "name": "script-judge-example-judge",
+            "version": "1.0",
+            "env": {},
+            "pass_env": []
+          },
+          "splits": {
+            "practice": "splits/practice",
+            "sealed": "splits/sealed"
+          },
+          "feedback_split": "practice",
+          "final_split": "sealed",
+          "agent_split": "practice",
+          "metrics": [
+            {
+              "id": "accuracy",
+              "direction": "maximize",
+              "primary": true,
+              "aggregate": "mean",
+              "public": true
+            }
+          ],
+          "candidate_kind": "code",
+          "reference_id": "baseline",
+          "repeats": 1,
+          "final_repeats": 3,
+          "execution": "local"
+        }
+      },
+      "final": {
+        "split": "sealed",
+        "candidates": [
+          "selected",
+          "baseline"
+        ]
+      }
+    }
+  }
+}

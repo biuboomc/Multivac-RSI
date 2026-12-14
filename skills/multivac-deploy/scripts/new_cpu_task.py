@@ -471,7 +471,7 @@ def agent_section(task_id, harness, *, backend, base_url, model, api_key_env, wo
     ``local_process`` with ``worker_ready task setup requires compute_worker
     transport``, and with ``compute_worker`` the local backend refuses again
     with ``compute backend has no Host shared mount capability`` -- only
-    ``docker`` and ``rjob`` offer the Host-visible mount a configured setup
+    ``docker`` and cluster backend plugins offer the Host-visible mount a configured setup
     seeds the Agent's workspace in. So ``local`` is for checking a bundle, and a
     first real run wants ``docker``.
     """
@@ -653,7 +653,7 @@ def build(output: Path, repo: Path, task_id: str, title: str, *, base_url: str, 
                 # while it is being scored, so it is false only because neither
                 # supported backend can satisfy it: the plugin wants
                 # capabilities().protected_runtime AND NetworkMode.NONE, and
-                # protected_runtime is declared by the rjob backend alone
+                # protected_runtime is declared only by isolated cluster backend plugins
                 # (local declares network_modes={OPEN} as well). With it true on
                 # local or docker the run refuses at prepare time with
                 # "solver-checker requires protected offline execution". Set it
@@ -700,11 +700,11 @@ expect before you spend a budget.
 
 | Backend | Gets to |
 |---|---|
-| `local` | every check passes, the controller then refuses. `worker_ready task setup requires compute_worker transport` with `local_process`; switch the transport and the next refusal is `compute backend has no Host shared mount capability`, because only `docker` and `rjob` implement the Host-visible mount a configured task setup seeds the workspace in |
+| `local` | every check passes, the controller then refuses. `worker_ready task setup requires compute_worker transport` with `local_process`; switch the transport and the next refusal is `compute backend has no Host shared mount capability`, because only `docker` and cluster backend plugins implement the Host-visible mount a configured task setup seeds the workspace in |
 | `docker` | the run starts, the Agent's session runs real turns, the reference program is frozen and executed in a unit of its own, and the evaluation then fails with `solver lease could not clear an instance`. The docker backend runs a unit as root with `--cap-drop ALL`, so root has no `CAP_DAC_OVERRIDE` and cannot remove the files `docker cp` placed with the host's ownership. No configuration here fixes that |
-| `rjob` | complete runs; this is where the platform's own CPU solver tasks ran |
+| cluster backend plugin | complete multi-unit runs with protected offline isolation |
 
-So a **complete** run of this route wants `rjob`, or a backend of your own that
+So a **complete** run of this route wants a cluster backend plugin, or a backend of your own that
 implements `host_mount_path` / `agent_mount_path`, declares `protected_runtime`
 with `NetworkMode.NONE`, and handles Host-copied files without needing
 `CAP_DAC_OVERRIDE`. `docker` is still the right place to see the loop move.""")

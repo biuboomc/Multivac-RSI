@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "multivac-rsi-evals-script-judge"
+version = "0.1.0"
+description = "Caller-supplied judge script evaluation plugin for multivac_rsi with cryptographic judge identity and repeat dispersion."
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "biuboomc" }]
+dependencies = ["multivac-rsi"]
+
+[project.entry-points."multivac_rsi.task_evaluations"]
+script-judge = "multivac_rsi_evals_script_judge.evaluation:ScriptJudgeEvaluation [scorer]"
+
+[tool.setuptools.packages.find]
+where = ["src"]

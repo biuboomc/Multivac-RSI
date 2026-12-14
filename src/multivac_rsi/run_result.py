@@ -299,6 +299,10 @@ def _receipt(path: Path, paths: _Paths) -> dict | None:
     # scores has to be able to see which is which without the run directory.
     if meta.get("delivery"):
         out["delivery"] = str(meta["delivery"])
+    if isinstance(meta.get("judge_identity"), dict):
+        out["judge_identity"] = dict(meta["judge_identity"])
+    if isinstance(meta.get("judge_dispersion"), dict):
+        out["judge_dispersion"] = dict(meta["judge_dispersion"])
     # Beside the score, never in it: how many items were measured and how many
     # were a timeout, no answer, a rejected answer or an error that the score
     # averaged in as its penalty value, and the mean over the measured ones

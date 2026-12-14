@@ -110,16 +110,17 @@ Then pick a backend:
   host's ownership. Right for watching the loop move; not yet shown to finish a
   run. It needs `workspace_root` in its options, and an image your daemon can
   run that carries the harness binary.
-- **`rjob`** — an existing rjob/rlaunch cluster; needs the site profile's
-  `rjob_*` fields. On any scheduler, settle the **quota target** before the first
-  run: the target is split by card count, every run needs at least one 0-card
-  lease (the Agent's own; a `solver-checker` evaluation adds two more), and a
-  target with no 0-card quota or no machine matching its own selector makes a run
-  that passed every check sit in the queue — 1800 s, or 7200 s for a lease in a
-  card-capable role, before `stop: placement_timeout` ends it. The deployment's
-  standing answer goes in the profile, the rest in a run-level `placement` block
-  (`examples/config_fragments/rjob_cpu_shared_pool.json`), which reaches every
-  unit where `compute.options` reaches one. Written out: [user
+- **a cluster scheduler plugin** — any registered `multivac_rsi.compute_backends`
+  plugin for an existing cluster (Slurm, Kubernetes, or a site batch scheduler),
+  configured through the site profile. On any scheduler, settle the **quota
+  target** before the first run: the target is split by card count, every run
+  needs at least one 0-card lease (the Agent's own; a `solver-checker`
+  evaluation adds two more), and a target with no 0-card quota or no machine
+  matching its own selector makes a run that passed every check sit in the
+  queue — 1800 s, or 7200 s for a lease in a card-capable role, before
+  `stop: placement_timeout` ends it. The deployment's standing answer goes in
+  the profile, and per-run overrides go in a run-level `placement` block, which
+  reaches every unit where `compute.options` reaches one. Written out: [user
   manual](../../docs/USER_MANUAL.md#where-a-lease-is-allowed-to-land).
 - **a backend you write** — anything else: Slurm, Kubernetes, a cloud API, an
   ssh machine pool, an instrument. Nine methods; see
@@ -128,7 +129,7 @@ Then pick a backend:
 
 One line this decides for you, whichever of the three you pick: the evaluation
 plugin's `require_offline`. It asks the backend for `protected_runtime` **and**
-`NetworkMode.NONE`, and only `rjob` declares both — so on `local` or `docker` a
+`NetworkMode.NONE`, and neither `local` nor `docker` declares both — only an isolated cluster backend plugin does — so on `local` or `docker` a
 run has to set it false, and the refusal if you do not is
 `solver-checker requires protected offline execution`. False is what lets a
 candidate reach the network while it is being scored, so it is a thing to say
@@ -204,7 +205,7 @@ strings** -- a deployment that lacks an optional value omits the key rather than
 writing `""`, which is refused. `credential_files` maps an environment variable
 name to a file holding the secret.
 
-Delete the template's `rjob_*` fields and the `values` your configurations do
+Delete any scheduler-specific template fields and the `values` your configurations do
 not use. A field the running code does not know refuses the *whole* profile, so
 adding a top-level field is a flag day; additions belong in `values`.
 
@@ -580,7 +581,7 @@ the cause and the fix, are in [references/refusals.md](references/refusals.md).
 Before you launch, say out loud how far this backend has been seen to get, and
 do not promise more. On `local` the checks are the end of the road. On `docker`
 the run starts and the Agent works, and a `solver-checker` evaluation has not
-been seen to complete there. A **complete** run of that route wants `rjob`, or a
+been seen to complete there. A **complete** run of that route wants a cluster backend plugin, or a
 backend of your own that implements `host_mount_path` / `agent_mount_path`,
 declares `protected_runtime` with `NetworkMode.NONE`, and does not need
 `CAP_DAC_OVERRIDE` to manage the files the Host copies in.
