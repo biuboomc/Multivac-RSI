@@ -1858,6 +1858,13 @@ def create_forked_run(
                             for tgt in egoals["targets"]:
                                 if isinstance(tgt, dict):
                                     _bump_max(tgt.get("stop"))
+                        extra_ri = extra.get("run_intent")
+                        if isinstance(extra_ri, dict):
+                            _bump_max(extra_ri.get("iteration_stop"))
+                            _bump_max(extra_ri.get("stop"))
+                            extra_ri_ev = extra_ri.get("evaluation")
+                            if isinstance(extra_ri_ev, dict):
+                                _bump_max(extra_ri_ev.get("stop"))
                     ri = cfg_copy.get("run_intent")
                     if isinstance(ri, dict):
                         _bump_max(ri.get("iteration_stop"))
