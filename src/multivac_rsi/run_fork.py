@@ -1255,15 +1255,23 @@ def _apply_fork_config_extensions(
 
     if extend_wall_s is not None and extend_wall_s > 0:
         budget_ovr = overrides.get("budget")
+        spec_budget = spec_data.get("budget") if isinstance(spec_data.get("budget"), Mapping) else {}
         if isinstance(budget_ovr, dict) and type(budget_ovr.get("wall_s")) in (int, float):
             budget_ovr["wall_s"] = float(budget_ovr["wall_s"]) + extend_wall_s
             wall_applied = True
-        elif isinstance(spec_data.get("budget"), Mapping) and type(spec_data["budget"].get("wall_s")) in (int, float):
+        elif type(spec_budget.get("wall_s")) in (int, float):
             if not isinstance(budget_ovr, dict):
                 budget_ovr = {}
                 overrides["budget"] = budget_ovr
-            budget_ovr["wall_s"] = float(spec_data["budget"]["wall_s"]) + extend_wall_s
+            budget_ovr["wall_s"] = float(spec_budget["wall_s"]) + extend_wall_s
             wall_applied = True
+        if wall_applied and isinstance(budget_ovr, dict):
+            raw_max_gpus = budget_ovr.get("max_concurrent_gpus", spec_budget.get("max_concurrent_gpus", 1))
+            gpu_mult = max(1, int(raw_max_gpus)) if isinstance(raw_max_gpus, (int, float)) and not isinstance(raw_max_gpus, bool) else 1
+            if type(budget_ovr.get("gpu_s")) in (int, float) and float(budget_ovr["gpu_s"]) > 0:
+                budget_ovr["gpu_s"] = float(budget_ovr["gpu_s"]) + float(extend_wall_s) * gpu_mult
+            elif type(spec_budget.get("gpu_s")) in (int, float) and float(spec_budget["gpu_s"]) > 0:
+                budget_ovr["gpu_s"] = float(spec_budget["gpu_s"]) + float(extend_wall_s) * gpu_mult
 
     if extend_attempts is not None and extend_attempts > 0:
         stop_key = "iteration_stop" if "iteration_stop" in overrides else ("stop" if "stop" in overrides else None)
@@ -1271,14 +1279,6 @@ def _apply_fork_config_extensions(
             stop_ovr = overrides[stop_key]
             if type(stop_ovr.get("max_attempts")) is int:
                 stop_ovr["max_attempts"] = int(stop_ovr["max_attempts"]) + extend_attempts
-                attempts_applied = True
-        else:
-            extra = spec_data.get("extra") if isinstance(spec_data.get("extra"), Mapping) else {}
-            declared_stop = extra.get("iteration_stop") if isinstance(extra, Mapping) else None
-            if isinstance(declared_stop, Mapping) and type(declared_stop.get("max_attempts")) is int:
-                new_stop = copy.deepcopy(dict(declared_stop))
-                new_stop["max_attempts"] = int(new_stop["max_attempts"]) + extend_attempts
-                overrides["iteration_stop"] = new_stop
                 attempts_applied = True
 
     return wall_applied, attempts_applied
@@ -1830,13 +1830,31 @@ def create_forked_run(
                 if wall_applied_in_cfg and extend_wall_s and isinstance(tspec.get("budget"), dict):
                     if type(tspec["budget"].get("wall_s")) in (int, float):
                         tspec["budget"]["wall_s"] = float(tspec["budget"]["wall_s"]) + extend_wall_s
+                    if type(tspec["budget"].get("gpu_s")) in (int, float) and float(tspec["budget"]["gpu_s"]) > 0:
+                        raw_mg = tspec["budget"].get("max_concurrent_gpus", 1)
+                        gm = max(1, int(raw_mg)) if isinstance(raw_mg, (int, float)) and not isinstance(raw_mg, bool) else 1
+                        tspec["budget"]["gpu_s"] = float(tspec["budget"]["gpu_s"]) + float(extend_wall_s) * gm
                 if attempts_applied_in_cfg and ext_attempts:
+                    def _bump_max(mapping):
+                        if isinstance(mapping, dict) and type(mapping.get("max_attempts")) is int:
+                            mapping["max_attempts"] = int(mapping["max_attempts"]) + ext_attempts
                     extra = tspec.get("extra")
-                    if isinstance(extra, dict) and isinstance(extra.get("iteration_stop"), dict):
-                        if type(extra["iteration_stop"].get("max_attempts")) is int:
-                            extra["iteration_stop"]["max_attempts"] = (
-                                int(extra["iteration_stop"]["max_attempts"]) + ext_attempts
-                            )
+                    if isinstance(extra, dict):
+                        _bump_max(extra.get("iteration_stop"))
+                        aib = extra.get("agent_iteration_budget")
+                        if isinstance(aib, dict):
+                            _bump_max(aib.get("effective"))
+                        egoals = extra.get("evaluation_goals")
+                        if isinstance(egoals, dict) and isinstance(egoals.get("targets"), list):
+                            for tgt in egoals["targets"]:
+                                if isinstance(tgt, dict):
+                                    _bump_max(tgt.get("stop"))
+                    ri = cfg_copy.get("run_intent")
+                    if isinstance(ri, dict):
+                        _bump_max(ri.get("iteration_stop"))
+                        ri_ev = ri.get("evaluation")
+                        if isinstance(ri_ev, dict):
+                            _bump_max(ri_ev.get("stop"))
             auth_doc = RunAuthority(cfg_copy).document()
         auth_doc = refresh_forked_authority(target, auth_doc)
         _write_json_atomic(target / "control" / "authority.json", auth_doc)

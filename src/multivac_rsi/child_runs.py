@@ -566,6 +566,18 @@ def fork_layer_chain(
                 comp_opts = comp.get("options") if isinstance(comp, dict) else None
                 if isinstance(comp_opts, dict) and type(comp_opts.get("placeholder_max_s")) in (int, float):
                     comp_opts["placeholder_max_s"] = int(float(comp_opts["placeholder_max_s"]) + float(extend_wall_s))
+                ts_opts = (rewritten_cfg.get("task_setup") or {}).get("options") if isinstance(rewritten_cfg.get("task_setup"), dict) else None
+                if isinstance(ts_opts, dict):
+                    ovr_b = (ts_opts.get("overrides") or {}).get("budget") if isinstance(ts_opts.get("overrides"), dict) else None
+                    if isinstance(ovr_b, dict) and type(ovr_b.get("gpu_s")) in (int, float) and float(ovr_b["gpu_s"]) > 0:
+                        raw_mg = ovr_b.get("max_concurrent_gpus", 1)
+                        gm = max(1, int(raw_mg)) if isinstance(raw_mg, (int, float)) and not isinstance(raw_mg, bool) else 1
+                        ovr_b["gpu_s"] = float(ovr_b["gpu_s"]) + float(extend_wall_s) * gm
+                    ev_b = ((ts_opts.get("evaluation") or {}).get("options") or {}).get("budget") if isinstance(ts_opts.get("evaluation"), dict) else None
+                    if isinstance(ev_b, dict) and type(ev_b.get("gpu_s")) in (int, float) and float(ev_b["gpu_s"]) > 0:
+                        raw_mg = ev_b.get("max_concurrent_gpus", 1)
+                        gm = max(1, int(raw_mg)) if isinstance(raw_mg, (int, float)) and not isinstance(raw_mg, bool) else 1
+                        ev_b["gpu_s"] = float(ev_b["gpu_s"]) + float(extend_wall_s) * gm
             rewritten_cfg["run_dir"] = str(dst_layer)
             _write_json_atomic(dst_layer / "control" / "run_config.json", rewritten_cfg)
 
@@ -682,6 +694,13 @@ def fork_layer_chain(
             cfg_body = src_auth_doc.get("configuration")
             if isinstance(cfg_body, dict):
                 rewritten_auth_cfg = _rewrite_path_strings(cfg_body, replacements)
+                if extend_wall_s is not None and extend_wall_s > 0:
+                    tspec_a = rewritten_auth_cfg.get("task_spec")
+                    b_a = tspec_a.get("budget") if isinstance(tspec_a, dict) else None
+                    if isinstance(b_a, dict) and type(b_a.get("gpu_s")) in (int, float) and float(b_a["gpu_s"]) > 0:
+                        raw_mg = b_a.get("max_concurrent_gpus", 1)
+                        gm = max(1, int(raw_mg)) if isinstance(raw_mg, (int, float)) and not isinstance(raw_mg, bool) else 1
+                        b_a["gpu_s"] = float(b_a["gpu_s"]) + float(extend_wall_s) * gm
                 auth_doc_out = (
                     RunAuthority(rewritten_auth_cfg).document()
                     if rewritten_auth_cfg != cfg_body
