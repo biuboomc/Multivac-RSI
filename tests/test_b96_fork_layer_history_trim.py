@@ -85,3 +85,60 @@ def test_fork_layer_chain_trims_control_layer_history_and_drops_fin_rounds(tmp_p
     assert [a["id"] for a in acts] == ["a001", "a002"]
     laps = [json.loads(l) for l in (dst / "control" / "layer" / "laps.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
     assert [r["round"] for r in laps] == [1, 2]
+
+
+def test_resume_child_watchdog_excludes_paused_time_and_honors_extend_wall_hours(tmp_path, monkeypatch):
+    """Resuming a child whose original started_at is older than limits.timeout_s must not be killed immediately."""
+    import time
+    from types import SimpleNamespace
+    from multivac_rsi.child_runs import ChildLimits, ChildRunService
+
+    run_dir = tmp_path / "top"
+    child_root = run_dir / "children" / "l001-deadbe"
+    child_run = child_root / "run"
+    (child_run / "control").mkdir(parents=True)
+    # Original run started 60 hours ago, ran for 10 seconds, then ended.
+    old_start = time.time() - 60 * 3600
+    (child_root / "child.json").write_text(json.dumps({
+        "child_id": "l001-deadbe",
+        "purpose": "layer",
+        "state": "interrupted",
+        "started_at": old_start,
+        "prior_elapsed_s": 10.0,
+        "harness_sha256": "a" * 64,
+    }), encoding="utf-8")
+    (child_run / "control" / "run_config.json").write_text(json.dumps({
+        "run_dir": str(child_run),
+        "child_control": {"child_id": "l001-deadbe", "purpose": "layer"},
+    }), encoding="utf-8")
+
+    events = []
+    ledger_rows = []
+    host = SimpleNamespace(
+        run_dir=run_dir,
+        trajectory_journal=lambda: SimpleNamespace(append=lambda ev, **kw: events.append((ev, kw))),
+        ledger=SimpleNamespace(record=lambda kind, **kw: ledger_rows.append((kind, kw))),
+    )
+
+    class _FakeProc:
+        pid = 999999
+        def poll(self):
+            return None
+
+    monkeypatch.setattr("multivac_rsi.child_runs.subprocess.Popen", lambda *a, **kw: _FakeProc())
+    svc = ChildRunService(host, source={}, limits=ChildLimits(timeout_s=30, stop_grace_s=1), poll_s=0.05)
+    stopped = []
+    monkeypatch.setattr(svc, "stop", lambda cid, reason="parent": stopped.append((cid, reason)))
+    try:
+        svc.resume_child("l001-deadbe", extend_wall_hours=2.0)
+        child = svc.get("l001-deadbe")
+        assert child.deadline_at is not None
+        # Remaining base (30 - 10 = 20s) + extend (7200s) ~= 7220s from now
+        assert child.deadline_at > time.time() + 7000
+        # Wait several poll ticks; watchdog must NOT fire timeout
+        time.sleep(0.25)
+        assert stopped == []
+    finally:
+        with svc._lock:
+            if "l001-deadbe" in svc._children: svc._children["l001-deadbe"].state = "stopped"
+            svc._closed = True

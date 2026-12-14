@@ -5794,6 +5794,11 @@ def main(argv=None):
                     after_attempt=args.after_attempt,
                     target_root=args.into,
                     fork_leaf_fn=_fork_leaf,
+                    extend_wall_s=(
+                        float(args.extend_wall_hours) * 3600.0
+                        if args.extend_wall_hours is not None
+                        else None
+                    ),
                 )
                 upper_staged = []
                 for src_layer, dst_layer in zip(

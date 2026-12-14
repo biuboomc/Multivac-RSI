@@ -492,6 +492,7 @@ def fork_layer_chain(
     target_root: Path,
     fork_leaf_fn,
     now_wall: float | None = None,
+    extend_wall_s: float | None = None,
 ) -> dict:
     """Fork a 1-, 2-, or 3-layer stack cleanly at ``after_attempt`` without mutating ``source_root``.
 
@@ -557,6 +558,14 @@ def fork_layer_chain(
                 rewritten_cfg = rebind_runtime_source_root(rewritten_cfg)
             except ImportError:
                 pass
+            if extend_wall_s is not None and extend_wall_s > 0:
+                ag = rewritten_cfg.get("agent")
+                if isinstance(ag, dict) and type(ag.get("timeout_s")) in (int, float):
+                    ag["timeout_s"] = int(float(ag["timeout_s"]) + float(extend_wall_s))
+                comp = rewritten_cfg.get("compute")
+                comp_opts = comp.get("options") if isinstance(comp, dict) else None
+                if isinstance(comp_opts, dict) and type(comp_opts.get("placeholder_max_s")) in (int, float):
+                    comp_opts["placeholder_max_s"] = int(float(comp_opts["placeholder_max_s"]) + float(extend_wall_s))
             rewritten_cfg["run_dir"] = str(dst_layer)
             _write_json_atomic(dst_layer / "control" / "run_config.json", rewritten_cfg)
 
@@ -630,6 +639,7 @@ def fork_layer_chain(
                         "resumed_at_wall": ts,
                         "paused_wall_s": paused_s,
                         "resume_episode_id": f"fork-upper-{idx}-{int(ts)}",
+                        **({"extend_wall_s": float(extend_wall_s)} if extend_wall_s is not None and extend_wall_s > 0 else {}),
                     },
                 )
             except (OSError, ValueError):
@@ -729,6 +739,13 @@ def fork_layer_chain(
                     rewritten = rebind_control_host(rewritten, extra_old_hosts=parent_hosts)
                     rewritten = rebind_runtime_source_root(rewritten)
                 if meta_name == "child.json" and isinstance(rewritten, dict):
+                    old_start = rewritten.get("started_at")
+                    old_end = cutoff_ts if cutoff_ts is not None else rewritten.get("ended_at")
+                    if (
+                        isinstance(old_start, (int, float)) and not isinstance(old_start, bool)
+                        and isinstance(old_end, (int, float)) and not isinstance(old_end, bool)
+                    ):
+                        rewritten["prior_elapsed_s"] = max(0.0, float(old_end) - float(old_start))
                     rewritten["state"] = "interrupted"
                     rewritten.pop("ended_at", None)
                     rewritten.pop("returncode", None)
@@ -1242,6 +1259,7 @@ class _Child:
     #: process to poll or signal, only the pid the owner recorded.
     adopted: bool = False
     pid: int | None = None
+    deadline_at: float | None = None
     owner: str | None = None
     #: Adopted children only. How long this service waits, after the pid is
     #: gone, for the owner to write the end before it settles for "ended"; and
@@ -1757,12 +1775,38 @@ class ChildRunService:
                 raise ChildRunError("failed to spawn resumed child controller: " + scrub(str(error))[:300],
                                     "spawn_failed") from None
 
+            now_ts = time.time()
             started_at = prev_meta.get("started_at")
             if not isinstance(started_at, (int, float)) or isinstance(started_at, bool):
-                started_at = time.time()
+                started_at = now_ts
+            prior_elapsed = prev_meta.get("prior_elapsed_s")
+            if not isinstance(prior_elapsed, (int, float)) or isinstance(prior_elapsed, bool) or prior_elapsed < 0:
+                prev_end = prev_meta.get("ended_at")
+                if isinstance(prev_end, (int, float)) and not isinstance(prev_end, bool):
+                    prior_elapsed = max(0.0, min(float(prev_end), now_ts) - float(started_at))
+                else:
+                    # Fallback for interrupted child without ended_at: read last trajectory ts so paused outage time is never charged.
+                    last_active = float(started_at)
+                    traj_p = child_run_dir / "monitor_trajectory.jsonl"
+                    if _no_symlink_components(base, traj_p) and traj_p.is_file():
+                        try:
+                            from multivac_rsi.run_fork import _parse_event_ts
+                            for raw in reversed(traj_p.read_text(encoding="utf-8", errors="ignore").splitlines()):
+                                if not raw.strip():
+                                    continue
+                                ev_ts = _parse_event_ts(json.loads(raw).get("ts"))
+                                if ev_ts is not None:
+                                    last_active = max(last_active, min(ev_ts, now_ts))
+                                    break
+                        except (OSError, ValueError):
+                            pass
+                    prior_elapsed = max(0.0, last_active - float(started_at))
+            extra_s = float(extend_wall_hours) * 3600.0 if extend_wall_hours is not None else 0.0
+            remaining_timeout_s = max(0.0, float(self.limits.timeout_s) - float(prior_elapsed)) + extra_s
             child = _Child(
                 child_id, purpose, root, harness_sha256, control["socket"], float(started_at),
                 process=proc, state="running", token=secrets.token_hex(16), owner=self.label,
+                deadline_at=now_ts + remaining_timeout_s,
             )
             self._children[child_id] = child
             self._write(child)
@@ -1827,7 +1871,8 @@ class ChildRunService:
                     self._watch_adopted(child)
                     continue
                 code = child.process.poll()
-                if code is None and time.time() - child.started_at > self.limits.timeout_s:
+                deadline = child.deadline_at if child.deadline_at is not None else (child.started_at + self.limits.timeout_s)
+                if code is None and time.time() > deadline:
                     self.stop(child.id, reason="timeout")
                 elif code is not None:
                     self._finish(child, code)
