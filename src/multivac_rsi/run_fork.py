@@ -1968,11 +1968,30 @@ def create_forked_run(
         source_root=source,
     )
 
-    # Remove parent run's stale run_intent.json projection so Host.from_task_package
-    # writes the canonical projection for this forked workspace and extended authority.
-    stale_ws_ri = target / "workspace" / ".rsi" / "run_intent.json"
-    if stale_ws_ri.is_file() and not stale_ws_ri.is_symlink():
-        stale_ws_ri.unlink()
+    # Keep workspace/.rsi/run_intent.json and agent_stage/.rsi/run_intent.json
+    # synchronized with any extended max_attempts so prepare_in_place_resume and
+    # Host.from_task_package -> write_run_intent agree byte-for-byte.
+    if attempts_applied_in_cfg and ext_attempts:
+        for ri_path in (
+            target / "workspace" / ".rsi" / "run_intent.json",
+            target / "agent_stage" / ".rsi" / "run_intent.json",
+        ):
+            if ri_path.is_file() and not ri_path.is_symlink():
+                ri_doc = json.loads(ri_path.read_text(encoding="utf-8"))
+                if isinstance(ri_doc, dict):
+                    for key in ("iteration_stop", "stop"):
+                        blk = ri_doc.get(key)
+                        if isinstance(blk, dict) and type(blk.get("max_attempts")) is int:
+                            blk["max_attempts"] = int(blk["max_attempts"]) + ext_attempts
+                    ev_blk = ri_doc.get("evaluation")
+                    if isinstance(ev_blk, dict):
+                        ev_stop = ev_blk.get("stop")
+                        if isinstance(ev_stop, dict) and type(ev_stop.get("max_attempts")) is int:
+                            ev_stop["max_attempts"] = int(ev_stop["max_attempts"]) + ext_attempts
+                    ri_path.write_text(
+                        json.dumps(ri_doc, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+                        encoding="utf-8",
+                    )
     staged_dir = target / "control" / "staged_checkpoint"
     staged_meta: dict[str, Any] = {
         "schema_version": FORK_CHECKPOINT_SCHEMA,
