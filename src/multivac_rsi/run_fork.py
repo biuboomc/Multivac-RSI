@@ -1844,6 +1844,15 @@ def create_forked_run(
                         aib = extra.get("agent_iteration_budget")
                         if isinstance(aib, dict):
                             _bump_max(aib.get("effective"))
+                            from multivac_rsi.iteration_stop import budget_record
+                            cfg_as = aib.get("configured_as")
+                            if not cfg_as or cfg_as == "task package":
+                                cfg_as = "overrides.iteration_stop"
+                            extra["agent_iteration_budget"] = budget_record(
+                                aib.get("effective"),
+                                aib.get("package_declared"),
+                                configured_as=cfg_as,
+                            )
                         egoals = extra.get("evaluation_goals")
                         if isinstance(egoals, dict) and isinstance(egoals.get("targets"), list):
                             for tgt in egoals["targets"]:
