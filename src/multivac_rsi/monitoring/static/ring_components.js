@@ -5,9 +5,9 @@
  * (run_facts.chart), a card of /api/overview -- or the same JSON saved to a file, which is how a recorded
  * run is replayed somewhere else. Every word drawn comes from that JSON, and is set as text, never as HTML.
  *
- * Colours are the README's eight and no others; a position is drawn two ways, recorded by the platform
- * (solid) or inferred from the kind of tool call (dashed, and the word "inferred"), so the difference never
- * rests on colour alone.
+ * Colours follow the Multivac-RSI white-paper editorial palette; a position is drawn two ways, recorded by
+ * the platform (solid) or inferred from the kind of tool call (dashed, and the word "inferred"), so the
+ * difference never rests on colour alone.
  */
 (function (root) {
   "use strict";
@@ -22,10 +22,14 @@
     }
     return namespace;
   }
-  const COLOURS = { night: "#1B2C56", mid: "#243D6C", steel: "#4D7298", mist: "#93A8C7",
-                    sky: "#B5D2EC", ochre: "#C89F32", gold: "#F2C94C", cream: "#F3EAD0" };
-  /* The three blocks: observe sky, change gold, experiment cream. */
-  const BLOCKS = { observe: COLOURS.sky, change: COLOURS.gold, experiment: COLOURS.cream };
+  const COLOURS = {
+    canvas: "#FFFFFF", surface: "#F8FAFC", sub: "#F1F5F9", line: "#E2E8F0", strong: "#CBD5E1",
+    ink: "#0F172A", body: "#334155", soft: "#475569", faint: "#64748B",
+    amber: "#B45309", amberWarm: "#D97706", amberBg: "#FEF3C7", amberInk: "#92400E",
+    teal: "#0F766E", blue: "#1D4ED8", violet: "#6D28D9", green: "#15803D", red: "#DC2626"
+  };
+  /* The three blocks: observe teal, change blue, experiment amber. */
+  const BLOCKS = { observe: COLOURS.teal, change: COLOURS.blue, experiment: COLOURS.amber };
   /* Where each block sits on a ring, in degrees from the top: three 90° arcs, three 30° hand-offs. */
   const ARCS = { observe: [-45, 45], change: [75, 165], experiment: [195, 285] };
   const HANDOFFS = [[45, 75], [165, 195], [285, 315]];
@@ -85,60 +89,56 @@
   /* ------------------------------------------------------------------ logo */
   function logo(size) {
     const svg = node("svg", { viewBox: "651 94 32 34", width: size || 27, height: size || 27, "aria-hidden": "true",
-                              class: "logo" });
-    node("path", { d: SPIRAL, fill: "none", stroke: COLOURS.gold, "stroke-width": "2.88",
-                   "stroke-linecap": "round" }, svg);
-    node("circle", { cx: 660, cy: 112, r: 2.9, fill: COLOURS.cream }, svg);
+                              class: "brand-logo" });
+    node("path", { d: SPIRAL, fill: "none", stroke: COLOURS.amber, "stroke-width": 2.4, "stroke-linecap": "round" }, svg);
     return svg;
   }
 
   /* ------------------------------------------------------------------ ring */
-  /* The ring: three blocks, the hand-offs between them, one faint orbit per lap with a star for a scored
-   * one, the lap in the middle, and a dot where the run is. `state`:
-   *   {ring: {block, how_known: "recorded"|"inferred", position} | null, lap, laps: [{n, scored}],
-   *    filter: block | null, onBlock(block)}
-   * A ring with no place drawn says so in its middle instead of guessing one. */
+  /* Draw one run's ring into `svg`.
+   * `state`: {ring: {block, how_known, position} or null, lap: number or null,
+   *           laps: [{n, scored, current}], filter: block or null, onBlock(block)}. */
   function ring(svg, state) {
-    state = state || {};
     clear(svg);
-    svg.setAttribute("viewBox", "-70 -6 540 412");
-    const C = 200, R = 150, place = state.ring || null;
-    HANDOFFS.forEach(([a, b]) => node("path", { d: arc(C, C, a + 7, b - 7, R), stroke: COLOURS.mist,
-      "stroke-width": 3, "stroke-dasharray": "1 7", "stroke-linecap": "round", fill: "none", opacity: 0.7 }, svg));
-    (state.laps || []).slice(-6).forEach((lap, i, shown) => {
-      const radius = 58 + i * 20;
-      node("circle", { cx: C, cy: C, r: radius, fill: "none", stroke: COLOURS.mist,
-                       "stroke-opacity": i === shown.length - 1 ? 0.8 : 0.28, "stroke-width": 1.2,
-                       "stroke-dasharray": i === shown.length - 1 ? "3 4" : null }, svg);
-      if (lap.scored) {
-        const [x, y] = point(C, C, 240 + i * 9, radius);
-        node("circle", { cx: x, cy: y, r: 3.2, fill: COLOURS.gold }, svg);
-      }
+    svg.setAttribute("viewBox", "0 0 360 360");
+    const C = 180, R = 116, place = state.ring;
+    for (const [a, b] of HANDOFFS) {
+      node("path", { d: arc(C, C, a + 4, b - 4, R), fill: "none", stroke: COLOURS.strong,
+                     "stroke-width": 2.4, "stroke-dasharray": "3 4" }, svg);
+    }
+    const laps = state.laps || [];
+    laps.forEach((lap, index) => {
+      const r = R - 18 - index * 9;
+      if (r < 54) return;
+      node("path", { d: arc(C, C, -38, 290, r), fill: "none",
+                     stroke: lap.scored ? COLOURS.amber : COLOURS.strong,
+                     "stroke-width": lap.current ? 2.4 : 1.5, opacity: lap.scored ? 0.85 : 0.6 }, svg);
     });
     for (const block of Object.keys(ARCS)) {
       const [a, b] = ARCS[block];
-      const on = !state.filter || state.filter === block;
-      const path = node("path", { d: arc(C, C, a + 4, b - 4, R), stroke: BLOCKS[block], "stroke-width": 16,
-        fill: "none", "stroke-linecap": "round", opacity: on ? 1 : 0.22, "data-block": block,
-        style: "cursor:pointer" }, svg);
-      const middle = (a + b) / 2, [x, y] = point(C, C, middle, R + (middle === 0 ? 30 : 22));
-      const label = node("text", { x, y: y + 4, "text-anchor": middle === 0 ? "middle" : middle < 180 ? "start" : "end",
-        fill: place && place.block === block ? COLOURS.cream : COLOURS.mist, "data-block": block,
+      const here = place && place.block === block;
+      const picked = state.filter === block;
+      const path = node("path", { d: arc(C, C, a + 4, b - 4, R), fill: "none", stroke: BLOCKS[block],
+        "stroke-width": here || picked ? 14 : 9, "stroke-linecap": "round", "data-block": block,
+        opacity: state.filter && !picked ? 0.25 : here ? 1 : 0.6, style: "cursor:pointer" }, svg);
+      const [lx, ly] = point(C, C, (a + b) / 2, R + 30);
+      const label = node("text", { x: lx, y: ly + 4, "text-anchor": "middle",
+        fill: here || picked ? COLOURS.ink : COLOURS.faint, "data-block": block,
         style: "font:600 11px ui-monospace,monospace;letter-spacing:.12em;cursor:pointer" }, svg, block.toUpperCase());
       if (state.onBlock) [path, label].forEach(e => e.addEventListener("click", () => state.onBlock(block)));
     }
-    node("text", { x: C, y: C - 6, "text-anchor": "middle", fill: COLOURS.mist,
+    node("text", { x: C, y: C - 6, "text-anchor": "middle", fill: COLOURS.faint,
                    style: "font:600 10px ui-monospace,monospace;letter-spacing:.18em" }, svg, "LAP");
-    node("text", { x: C, y: C + 28, "text-anchor": "middle", fill: COLOURS.cream,
+    node("text", { x: C, y: C + 28, "text-anchor": "middle", fill: COLOURS.ink,
                    style: "font:700 30px system-ui,sans-serif" }, svg, state.lap == null ? "-" : String(state.lap));
     if (place && ARCS[place.block]) {
       const [a, b] = ARCS[place.block], [x, y] = point(C, C, (a + b) / 2, R);
       const inferred = place.how_known === "inferred";
-      node("circle", { cx: x, cy: y, r: 7, fill: inferred ? COLOURS.night : COLOURS.cream,
-                       stroke: inferred ? COLOURS.cream : COLOURS.night, "stroke-width": 2,
+      node("circle", { cx: x, cy: y, r: 7, fill: inferred ? COLOURS.canvas : COLOURS.ink,
+                       stroke: inferred ? COLOURS.ink : COLOURS.canvas, "stroke-width": 2,
                        "stroke-dasharray": inferred ? "3 3" : null }, svg);
     }
-    node("text", { x: C, y: C + 52, "text-anchor": "middle", fill: COLOURS.mist,
+    node("text", { x: C, y: C + 52, "text-anchor": "middle", fill: COLOURS.soft,
                    style: "font:11px ui-monospace,monospace" }, svg,
          !place ? "no place known" : place.how_known === "inferred" ? "inferred from the tool call"
            : place.how_known === "defined" ? "platform operation · by definition" : "recorded by the platform");
@@ -153,17 +153,17 @@
     for (const block of Object.keys(ARCS)) {
       const [a, b] = ARCS[block], here = place && place.block === block;
       node("path", { d: arc(c, c, a + 5, b - 5, r), fill: "none", stroke: BLOCKS[block],
-                     "stroke-width": here ? 7 : 4, "stroke-linecap": "round", opacity: here ? 1 : 0.3 }, svg);
+                     "stroke-width": here ? 7 : 4, "stroke-linecap": "round", opacity: here ? 1 : 0.28 }, svg);
       if (here) {
         const [x, y] = point(c, c, (a + b) / 2, r), inferred = place.how_known === "inferred";
-        node("circle", { cx: x, cy: y, r: 5.5, fill: inferred ? COLOURS.night : COLOURS.cream,
-                         stroke: inferred ? COLOURS.cream : COLOURS.night, "stroke-width": 1.8,
+        node("circle", { cx: x, cy: y, r: 5.5, fill: inferred ? COLOURS.canvas : COLOURS.ink,
+                         stroke: inferred ? COLOURS.ink : COLOURS.canvas, "stroke-width": 1.8,
                          "stroke-dasharray": inferred ? "2.4 2.4" : null }, svg);
       }
     }
-    node("text", { x: c, y: c - 3, "text-anchor": "middle", fill: COLOURS.mist,
+    node("text", { x: c, y: c - 3, "text-anchor": "middle", fill: COLOURS.faint,
                    style: "font:600 8px ui-monospace,monospace;letter-spacing:.16em" }, svg, "LAP");
-    node("text", { x: c, y: c + 15, "text-anchor": "middle", fill: COLOURS.cream,
+    node("text", { x: c, y: c + 15, "text-anchor": "middle", fill: COLOURS.ink,
                    style: "font:700 18px system-ui,sans-serif" }, svg, lap == null ? "-" : String(lap));
     return svg;
   }
@@ -184,12 +184,12 @@
     let d = "";
     steps.forEach((p, i) => { d += i ? ` H${X(p[0]).toFixed(1)} V${Y(p[1]).toFixed(1)}` : `M${X(p[0]).toFixed(1)} ${Y(p[1]).toFixed(1)}`; });
     d += ` H${w - 3}`;
-    node("path", { d, fill: "none", stroke: COLOURS.gold, "stroke-width": 1.8, "vector-effect": "non-scaling-stroke" }, svg);
+    node("path", { d, fill: "none", stroke: COLOURS.amber, "stroke-width": 1.8, "vector-effect": "non-scaling-stroke" }, svg);
     return svg;
   }
 
   /* The score-against-tokens chart of one run: every scored attempt where the whole stack's tokens stood
-   * when it was submitted, the best so far as a gold line, the reference dashed. `chart` is run_facts.chart:
+   * when it was submitted, the best so far as an amber line, the reference dashed. `chart` is run_facts.chart:
    *   {status, metric, direction, points: [{kind, index, stack_tokens, score, best, label}], total_tokens}
    * `options`: {budget: token cap or null, onPoint(point), selected: index}. */
   function stepChart(svg, chart, options) {
@@ -199,7 +199,7 @@
     const X0 = 46, X1 = 388, Y0 = 14, Y1 = 150;
     const points = ((chart && chart.points) || []).filter(p => p.stack_tokens != null && isFinite(p.stack_tokens) && p.score != null && isFinite(p.score));
     if (!chart || chart.status !== "ok" || !points.length) {
-      node("text", { x: 200, y: 95, "text-anchor": "middle", fill: COLOURS.mist,
+      node("text", { x: 200, y: 95, "text-anchor": "middle", fill: COLOURS.faint,
                      style: "font:11px ui-monospace,monospace" }, svg,
            chart && chart.status && chart.status !== "ok" ? "no scored attempt yet (" + chart.status + ")"
              : "no scored attempt yet");
@@ -216,19 +216,19 @@
     const ys = v => lower ? Y0 + (Y1 - Y0) * (v - lo) / (hi - lo) : Y1 - (Y1 - Y0) * (v - lo) / (hi - lo);
     const ticks = [lo + pad, (lo + hi) / 2, hi - pad];
     labels(ticks, 2).forEach((text, i) => {
-      node("line", { x1: X0, x2: X1, y1: ys(ticks[i]), y2: ys(ticks[i]), stroke: COLOURS.mid, "stroke-width": 1 }, svg);
-      node("text", { x: X0 - 6, y: ys(ticks[i]) + 3, "text-anchor": "end", fill: COLOURS.mist,
+      node("line", { x1: X0, x2: X1, y1: ys(ticks[i]), y2: ys(ticks[i]), stroke: COLOURS.line, "stroke-width": 1 }, svg);
+      node("text", { x: X0 - 6, y: ys(ticks[i]) + 3, "text-anchor": "end", fill: COLOURS.faint,
                      style: "font:10px ui-monospace,monospace" }, svg, text);
     });
     [0, 0.25, 0.5, 0.75, 1].forEach(f => node("text", { x: xs(top * f), y: Y1 + 14, "text-anchor": "middle",
-      fill: COLOURS.mist, style: "font:10px ui-monospace,monospace" }, svg, tokens(top * f)));
-    node("text", { x: X1, y: Y1 + 30, "text-anchor": "end", fill: COLOURS.mist, style: "font:10px ui-monospace,monospace" },
+      fill: COLOURS.faint, style: "font:10px ui-monospace,monospace" }, svg, tokens(top * f)));
+    node("text", { x: X1, y: Y1 + 30, "text-anchor": "end", fill: COLOURS.faint, style: "font:10px ui-monospace,monospace" },
          svg, "tokens used by the whole stack" + (options.budget ? " · cap " + tokens(options.budget) : ""));
     const reference = points.find(p => p.kind === "reference");
     if (reference) {
-      node("line", { x1: X0, x2: X1, y1: ys(reference.score), y2: ys(reference.score), stroke: COLOURS.mist,
+      node("line", { x1: X0, x2: X1, y1: ys(reference.score), y2: ys(reference.score), stroke: COLOURS.faint,
                      "stroke-width": 1, "stroke-dasharray": "4 4" }, svg);
-      node("text", { x: X1, y: ys(reference.score) - 4, "text-anchor": "end", fill: COLOURS.mist,
+      node("text", { x: X1, y: ys(reference.score) - 4, "text-anchor": "end", fill: COLOURS.faint,
                      style: "font:10px ui-monospace,monospace" }, svg, "reference " + labels([reference.score], 4)[0]);
     }
     let d = "";
@@ -237,17 +237,17 @@
              : `M${xs(p.stack_tokens).toFixed(1)} ${ys(p.best).toFixed(1)}`;
     });
     if (d) node("path", { d: d + ` H${xs(chart.total_tokens || points[points.length - 1].stack_tokens).toFixed(1)}`,
-                          fill: "none", stroke: COLOURS.gold, "stroke-width": 2.4, "stroke-linejoin": "round" }, svg);
+                          fill: "none", stroke: COLOURS.amber, "stroke-width": 2.4, "stroke-linejoin": "round" }, svg);
     points.filter(p => p.kind !== "reference").forEach(p => {
       const dot = node("circle", { cx: xs(p.stack_tokens), cy: ys(p.score), r: 5,
-        fill: p.improved ? COLOURS.gold : COLOURS.steel, stroke: COLOURS.cream,
-        "stroke-width": options.selected === p.index ? 3 : 1.2, style: "cursor:pointer" }, svg);
+        fill: p.improved ? COLOURS.amber : COLOURS.soft, stroke: COLOURS.canvas,
+        "stroke-width": options.selected === p.index ? 3 : 1.5, style: "cursor:pointer" }, svg);
       node("title", {}, dot, "#" + p.index + " · " + labels([p.score], 4)[0]
            + (p.pool_rank != null && p.pool_size != null ? " · #" + p.pool_rank + "/" + p.pool_size : "")
            + (p.score_at_submit != null ? " (at-submit " + labels([p.score_at_submit], 4)[0] + ")" : "")
            + " at " + tokens(p.stack_tokens)
            + " tokens" + (p.label ? " · " + p.label : ""));
-      node("text", { x: xs(p.stack_tokens), y: ys(p.score) - 9, "text-anchor": "middle", fill: COLOURS.cream,
+      node("text", { x: xs(p.stack_tokens), y: ys(p.score) - 9, "text-anchor": "middle", fill: COLOURS.ink,
                      style: "font:600 10px ui-monospace,monospace" }, svg, "#" + p.index);
       if (options.onPoint) dot.addEventListener("click", () => options.onPoint(p));
     });
@@ -258,141 +258,126 @@
   /* Which block a row is in, and how that is known: the place the platform recorded or matched by time
    * (where.position, when it is a block), else the block a rule inferred from the tool call, else none. */
   function placeOf(row, call) {
-    const where = row.where || {};
-    if (where.position && BLOCKS[where.position] && where.how_known !== "unknown") {
-      return { block: where.position, how_known: where.how_known === "recorded" || where.how_known === "defined"
-                                                   ? where.how_known : "matched" };
+    const where = (row && row.where) || {};
+    if (where.position && BLOCKS[where.position]) return { block: where.position, how_known: where.how_known || "recorded" };
+    if (call && call.block && BLOCKS[call.block]) return { block: call.block, how_known: call.inferred ? "inferred" : "recorded" };
+    return { block: null, how_known: where.how_known || "unknown" };
+  }
+
+  function when(row) {
+    const t = row.started_at || row.ended_at || "";
+    return t.length >= 19 ? t.slice(11, 19) : t;
+  }
+
+  function duration(s) {
+    if (s == null || !isFinite(s)) return "";
+    return s < 10 ? s.toFixed(1) + "s" : s < 60 ? Math.round(s) + "s" : Math.round(s / 60) + "m";
+  }
+
+  function drawRow(id, row, call) {
+    const place = placeOf(row, call), colour = BLOCKS[place.block] || COLOURS.strong;
+    if (row.kind === "platform_cmd" || row.kind === "loop_step") {
+      const box = html("div", "host row");
+      box.dataset.id = id;
+      if (place.block) box.dataset.block = place.block;
+      const bits = [row.kind === "loop_step" ? "loop " + (row.name || "") : "platform ran"];
+      if (row.target) bits.push(row.target);
+      if (row.status) bits.push(row.status);
+      if (row.exit_code != null) bits.push("exit " + row.exit_code);
+      if (row.duration_s != null) bits.push(duration(row.duration_s));
+      if (when(row)) bits.push(when(row));
+      box.textContent = bits.join(" · ");
+      return box;
     }
-    if (call && BLOCKS[call.block]) return { block: call.block, how_known: "inferred" };
-    return { block: null, how_known: "unknown" };
+    const box = html("div", "row");
+    box.dataset.id = id;
+    if (place.block) box.dataset.block = place.block;
+    const gutter = html("div", place.how_known === "inferred" ? "gutter inf" : "gutter", box);
+    gutter.style.setProperty("--c", colour);
+    const body = html("div", "body", box);
+    const meta = html("div", "who", body);
+    const who = row.kind === "gate" ? "platform · " + (row.name || "")
+      : row.kind === "tool" ? (row.engine || "agent") + " · tool"
+      : row.kind === "model_turn" ? (row.model || "model")
+      : (row.engine || "agent") + (row.name && row.name !== "text" ? " · " + row.name : "");
+    html("span", "", meta, who);
+    if (when(row)) html("time", "", meta, when(row));
+    if (place.how_known === "inferred" && place.block) {
+      const tag = html("span", "tag", meta, "inferred " + place.block);
+      tag.title = (call && call.rule ? "inferred by rule " + call.rule : "inferred from the tool call");
+    }
+    if (row.kind === "agent_text") {
+      const text = (row.output && row.output.text) || "";
+      html("div", row.name === "text" ? "say" : "quiet", body, text);
+    } else if (row.kind === "tool" || row.kind === "gate") {
+      const details = html("details", "tool", body);
+      const summary = html("summary", "", details);
+      html("span", "tname", summary, row.name || row.kind);
+      html("span", "targs", summary, row.target || "");
+      const res = [row.outcome_word || row.status || "", row.exit_code != null ? "exit " + row.exit_code : "",
+                   duration(row.duration_s)].filter(Boolean).join(" · ");
+      html("span", row.status === "failed" || row.status === "error" ? "tres bad" : "tres", summary, res);
+      if (row.input != null) html("pre", "", details, typeof row.input === "string" ? row.input : JSON.stringify(row.input, null, 2));
+      const out = (row.output && row.output.text) || row.error || "";
+      if (out) html("pre", "", details, out);
+    } else if (row.kind === "model_turn") {
+      const tok = row.tokens || {};
+      const parts = [tok["in"] != null ? tokens(tok["in"]) + " in" : "", tok.out != null ? tokens(tok.out) + " out" : "",
+                     row.status || ""].filter(Boolean);
+      html("div", "quiet", body, parts.join(" · ") || "turn");
+    }
+    return box;
   }
 
-  function clock(iso) { return iso ? String(iso).slice(11, 19) : ""; }
-
-  function outcome(row) {
-    const parts = [];
-    if (row.status && row.status !== "ok") parts.push(row.status);
-    if (row.exit_code != null) parts.push("exit " + row.exit_code);
-    if (row.duration_s != null) parts.push(row.duration_s < 60 ? row.duration_s.toFixed(1) + "s"
-                                               : Math.round(row.duration_s / 60) + "m");
-    if (row.output && row.output.chars != null) parts.push(row.output.chars + " chars back");
-    return parts.join(" · ");
-  }
-
-  /* One answer of /api/activity after another, applied as multivac_rsi.activity.feed says: removed, then each
-   * row replaced where it stands or added at the end, then the order when one is sent. A call that ended is
-   * the same row, changed. */
+  /* A live conversation that applies Feed.answer(since) deltas in place. */
   class Conversation {
-    constructor(container, options) {
+    constructor(container) {
       this.container = container;
-      this.options = options || {};
       this.gen = 0;
+      this.order = [];
       this.rows = new Map();
       this.calls = new Map();
       this.elements = new Map();
-      this.order = [];
       this.filter = null;
-      this.answer = null;
+      this.timer = null;
     }
 
     apply(answer) {
-      if (!answer || answer.pending) { this.answer = answer || this.answer; return this; }
+      if (!answer || answer.pending || answer.error) return this;
+      this.gen = answer.gen || this.gen;
+      const inferred = answer.inferred || {};
       if (answer.full) {
-        this.rows.clear(); this.calls.clear(); this.order = [];
-        for (const element of this.elements.values()) element.remove();
-        this.elements.clear();
+        clear(this.container);
+        this.order = []; this.rows.clear(); this.calls.clear(); this.elements.clear();
       }
       for (const id of answer.removed || []) {
-        this.rows.delete(id); this.calls.delete(id);
         const element = this.elements.get(id);
         if (element) element.remove();
-        this.elements.delete(id);
-        this.order = this.order.filter(other => other !== id);
+        this.elements.delete(id); this.rows.delete(id); this.calls.delete(id);
       }
-      for (const item of answer.rows_upsert || []) {
-        if (!this.rows.has(item.id)) this.order.push(item.id);
-        this.rows.set(item.id, item.row);
-        const call = (answer.inferred || {})[item.id];
-        if (call) this.calls.set(item.id, call); else this.calls.delete(item.id);
-        const fresh = this.draw(item.id), old = this.elements.get(item.id);
-        if (old) old.replaceWith(fresh); else this.container.appendChild(fresh);
-        this.elements.set(item.id, fresh);
+      if (answer.removed && answer.removed.length) {
+        const gone = new Set(answer.removed);
+        this.order = this.order.filter(id => !gone.has(id));
+      }
+      for (const entry of answer.rows_upsert || []) {
+        const id = entry.id, row = entry.row, call = inferred[id] || null;
+        const element = drawRow(id, row, call);
+        const old = this.elements.get(id);
+        if (old) old.replaceWith(element);
+        else { this.container.appendChild(element); this.order.push(id); }
+        this.rows.set(id, row); this.calls.set(id, call); this.elements.set(id, element);
       }
       if (answer.order) {
-        this.order = answer.order.slice();
-        for (const id of this.order) { const element = this.elements.get(id); if (element) this.container.appendChild(element); }
+        this.order = answer.order.filter(id => this.elements.has(id));
+        for (const id of this.order) this.container.appendChild(this.elements.get(id));
       }
-      this.gen = answer.gen;
-      this.answer = answer;
-      this.dividers();
+      this.redrawDividers();
       this.applyFilter();
       return this;
     }
 
-    /* The latest place a row shows, for a ring with no recorded one. */
-    lastPlace() {
-      for (let i = this.order.length - 1; i >= 0; i -= 1) {
-        const place = placeOf(this.rows.get(this.order[i]), this.calls.get(this.order[i]));
-        if (place.block) return { block: place.block, how_known: place.how_known === "inferred" || place.how_known === "defined"
-                                                                 ? place.how_known : "recorded" };
-      }
-      return null;
-    }
-
-    draw(id) {
-      const row = this.rows.get(id), call = this.calls.get(id), place = placeOf(row, call);
-      const kind = row.kind;
-      if (kind === "gate" || kind === "platform_cmd") {
-        const line = html("div", "host row");
-        line.dataset.id = id; line.dataset.block = place.block || "";
-        if (place.how_known === "defined") line.title = "platform operation · by definition";
-        // What came of it, in the word the server chose (multivac_rsi.event_outcome): a refusal with the gate's own
-        // words, an answer not there yet, a wait, an old record never classified -- never "failed" unless it was.
-        const word = row.outcome_word && row.outcome_word !== "done" ? row.outcome_word : null;
-        const ended = word ? word + (row.error ? ": " + row.error : "") : outcome(row);
-        html("span", null, line, (kind === "gate" ? "gate · " + row.name : "platform ran") + (row.target ? " · " + row.target : "")
-             + (place.how_known === "defined" ? " · " + place.block + " (by definition)" : "")
-             + (ended ? " · " + ended : "") + " · " + clock(row.started_at));
-        return line;
-      }
-      const line = html("div", "row " + kind);
-      line.dataset.id = id; line.dataset.block = place.block || "";
-      const gutter = html("div", "gutter" + (place.how_known === "inferred" ? " inf" : ""), line);
-      gutter.style.setProperty("--c", place.block ? BLOCKS[place.block] : COLOURS.steel);
-      gutter.title = place.how_known === "recorded" ? "recorded by the platform"
-        : place.how_known === "matched" ? "matched by time to a recorded step"
-        : place.how_known === "inferred" ? "inferred from the tool call" : "no place known";
-      const body = html("div", "body", line);
-      const who = html("div", "who", body, kind === "tool" ? "tool call" : kind === "model_turn" ? "model"
-                       : kind === "loop_step" ? "loop" : row.name === "thinking" ? "thinking" : "agent");
-      html("time", null, who, clock(row.started_at));
-      if (place.how_known === "inferred") html("span", "tag", who, "inferred " + place.block);
-      if (kind === "tool") {
-        const details = html("details", "tool", body), summary = html("summary", null, details);
-        html("span", "tname", summary, row.name);
-        html("span", "targs", summary, row.target || "");
-        html("span", "tres" + (row.status === "failed" || (row.exit_code != null && row.exit_code !== 0) ? " bad" : ""),
-             summary, outcome(row));
-        const more = [row.input && row.input !== row.target ? "input " + row.input : "", row.error ? "error " + row.error : "",
-                      row.output && row.output.text != null ? row.output.text
-                        : row.output ? "(what the tool gave back is folded: " + row.output.chars + " characters)" : ""];
-        html("pre", null, details, more.filter(Boolean).join("\n") || "(nothing more recorded)");
-      } else if (kind === "agent_text") {
-        const text = row.output && row.output.text;
-        html("div", "say" + (row.name === "thinking" ? " quiet" : ""), body,
-             text != null ? text : "(" + (row.output ? row.output.chars : 0) + " characters of thinking, folded)");
-      } else if (kind === "model_turn") {
-        const t = row.tokens || {};
-        html("div", "quiet", body, (row.name || "reply") + (t.total != null ? " · " + tokens(t.total) + " tokens" : ""));
-      } else {
-        html("div", "quiet", body, [row.name, (row.where || {}).step, outcome(row)].filter(Boolean).join(" · "));
-      }
-      return line;
-    }
-
-    /* A divider before the first row of each (round, block) run of rows. */
-    dividers() {
-      for (const old of this.container.querySelectorAll(".divider")) old.remove();
+    redrawDividers() {
+      for (const old of [...this.container.querySelectorAll(".divider")]) old.remove();
       let last = "";
       for (const id of this.order) {
         const row = this.rows.get(id), place = placeOf(row, this.calls.get(id));

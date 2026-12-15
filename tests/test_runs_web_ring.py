@@ -20,7 +20,17 @@ from tests.test_runs_web import a_run, fetch
 
 ROOT = Path(__file__).resolve().parents[1]
 STATIC = ROOT / "src/multivac_rsi/monitoring/static"
-EIGHT = {"#1B2C56", "#243D6C", "#4D7298", "#93A8C7", "#B5D2EC", "#C89F32", "#F2C94C", "#F3EAD0"}
+# Multivac-RSI white-paper editorial palette (aligned with the project homepage).
+EIGHT = {
+    "#FFFFFF", "#F8FAFC", "#F1F5F9", "#E2E8F0", "#CBD5E1",
+    "#0F172A", "#334155", "#475569", "#64748B",
+    "#B45309", "#D97706", "#FEF3C7", "#92400E",
+    "#0F766E", "#F0FDFA",
+    "#1D4ED8", "#EFF6FF",
+    "#6D28D9", "#F5F3FF",
+    "#15803D", "#F0FDF4",
+    "#DC2626", "#FEF2F2",
+}
 SECRET = "s3cr3t-value-of-the-chart-route"
 
 # Every way CSS or SVG can name a colour by value: hex, the functional forms, and the named colours of CSS

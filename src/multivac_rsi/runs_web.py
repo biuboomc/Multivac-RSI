@@ -385,6 +385,7 @@ class Catalog:
         self.scan_note = ""
         self._site = None
         self._feeds = None
+        self._semantic = None
         #: The listed paths a controller is working on, from the last pass: what :attr:`live` (resolved
         #: paths) says about each run, worked out once a pass rather than once a request.
         self.running: set = set()
@@ -496,6 +497,20 @@ class Catalog:
                 self._feeds.start()
             return self._feeds
 
+    def semantic(self):
+        """Driver-backed semantic trajectory summarizer (:mod:`multivac_rsi.activity.semantic`)."""
+        with self.lock:
+            if self._semantic is None:
+                from multivac_rsi.activity.semantic import SemanticService
+                def _load_site():
+                    try:
+                        _p, s = self.site()
+                        return s
+                    except Exception:
+                        return None
+                self._semantic = SemanticService(site_loader=_load_site, max_workers=3)
+            return self._semantic
+
     def close(self) -> None:
         self._halt.set()
         self._asked.set()
@@ -503,6 +518,9 @@ class Catalog:
             if self._feeds is not None:
                 self._feeds.stop()
                 self._feeds = None
+            if self._semantic is not None:
+                self._semantic.close()
+                self._semantic = None
 
     def site(self):
         """The site profile a launch acts on, loaded once and kept.
@@ -901,6 +919,31 @@ def _handler(service: Service):
                 except ValueError:
                     since = 0
                 answer = self.catalog.activity().feed(where).answer(since)
+                self._json(200, {"child": child_id, **answer})
+                return
+            if route.startswith("/api/semantic/"):
+                name = unquote(route[len("/api/semantic/"):])
+                facts = self.catalog.find(name) if RUN_NAME.fullmatch(name) else None
+                if facts is None:
+                    self._json(404, {"error": "no such run"})
+                    return
+                query = parse_qs(urlparse(self.path).query)
+                child_id = (query.get("child") or [""])[0]
+                where = facts.path
+                if child_id:
+                    from multivac_rsi.child_runs import child_run_path
+                    where = child_run_path(facts.path, child_id)
+                    if where is None:
+                        self._json(404, {"error": "no such child run"})
+                        return
+                summarize = (query.get("summarize") or ["1"])[0] not in ("0", "false", "no")
+                refresh = (query.get("refresh") or ["0"])[0] in ("1", "true", "yes")
+                with self.catalog.lock:
+                    is_live = facts.path in self.catalog.running
+                feed = self.catalog.activity().feed(where)
+                answer = self.catalog.semantic().build_view(
+                    where, feed, summarize=summarize, refresh=refresh, is_live=is_live
+                )
                 self._json(200, {"child": child_id, **answer})
                 return
             if route.startswith("/api/run/"):
@@ -1533,243 +1576,373 @@ PAGE = r"""<!doctype html>
 <title>Multivac-RSI runs</title>
 <style>
 :root {
-  /* The README's eight colours and no others: one dark theme, night under
-     cream. There is no red and no green -- something that failed is drawn in
-     cream and bold, so the difference never rests on hue. */
-  color-scheme: dark;
-  --bg: #1B2C56; --panel: #1B2C56; --line: #4D7298; --ink: #F3EAD0;
-  --soft: #B5D2EC; --faint: #93A8C7; --accent: #F2C94C; --warn: #C89F32;
-  --bad: #F3EAD0; --live: #B5D2EC; --grid: #243D6C;
-  /* The three blocks of the ring: observe, change, experiment. */
-  --observe: #B5D2EC; --change: #F2C94C; --experiment: #F3EAD0;
-  /* The sticky header's height, measured rather than guessed: a hardcoded
-     offset under-shoots when the header wraps and leaves rows showing
-     through it. */
-  --head: 53px;
-  /* Series colours for a comparison, in fixed order and never cycled. Six
-     are hues; the seventh and eighth repeat the first two dashed, so no two
-     runs are drawn alike, and the page refuses a ninth. */
-  --s0: #F2C94C; --s1: #B5D2EC; --s2: #F3EAD0; --s3: #93A8C7;
-  --s4: #C89F32; --s5: #4D7298; --s6: #F2C94C; --s7: #B5D2EC;
+  /* Multivac-RSI white-paper editorial palette (aligned with the project homepage). */
+  color-scheme: light;
+  --bg: #FFFFFF; --panel: #FFFFFF; --surface: #F8FAFC; --sub: #F1F5F9;
+  --line: #E2E8F0; --line-strong: #CBD5E1; --grid: #F1F5F9;
+  --ink: #0F172A; --ink-soft: #334155; --soft: #475569; --faint: #64748B;
+  --accent: #B45309; --accent-warm: #D97706; --accent-bg: #FEF3C7; --accent-ink: #92400E;
+  --warn: #D97706; --bad: #DC2626; --bad-bg: #FEF2F2;
+  --live: #0F766E; --live-bg: #F0FDFA;
+  --up: #15803D; --up-bg: #F0FDF4;
+  /* Ring & trajectory phase accents: observe teal, change blue, experiment amber, layer violet. */
+  --observe: #0F766E; --observe-bg: #F0FDFA;
+  --change: #1D4ED8; --change-bg: #EFF6FF;
+  --experiment: #B45309; --experiment-bg: #FEF3C7;
+  --layer: #6D28D9; --layer-bg: #F5F3FF;
+  /* Sticky header height, measured at runtime. */
+  --head: 58px;
+  /* Series colours for comparisons, in fixed order. */
+  --s0: #B45309; --s1: #0F766E; --s2: #1D4ED8; --s3: #6D28D9;
+  --s4: #15803D; --s5: #DC2626; --s6: #B45309; --s7: #0F766E;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 * { box-sizing: border-box; }
 body {
   margin: 0; background: var(--bg); color: var(--ink);
-  font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font: 13.5px/1.55 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", Helvetica, Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
 header {
-  display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: baseline;
-  padding: 12px 16px; border-bottom: 1px solid var(--line); background: var(--panel);
+  display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center;
+  padding: 11px 22px; border-top: 2px solid var(--accent); border-bottom: 1px solid var(--line);
+  background: var(--panel); box-shadow: 0 1px 10px rgb(15 23 42 / 0.04);
   position: sticky; top: 0; z-index: 3;
 }
-/* The name as the README sets it: serif, weight 900, spaced 1.5; no font is fetched. */
-h1 { font: 900 15px 'Noto Serif SC', 'Songti SC', 'Source Han Serif SC', Georgia, serif;
-     margin: 0; letter-spacing: 1.5px; }
-nav { display: flex; gap: 4px; }
-nav button { border-color: transparent; color: var(--soft); }
-nav button[aria-current="true"] { color: var(--ink); border-color: var(--line); background: var(--bg); }
-.meta { color: var(--soft); }
+h1 {
+  font-size: 15.5px; font-weight: 700; letter-spacing: -0.02em; margin: 0;
+  color: var(--ink); display: inline-flex; align-items: center; gap: 8px;
+}
+nav { display: flex; gap: 4px; background: var(--surface); padding: 3px; border-radius: 999px; border: 1px solid var(--line); }
+nav button {
+  border: 1px solid transparent; border-radius: 999px; padding: 4px 12px;
+  color: var(--soft); background: transparent; font-size: 12.5px; font-weight: 500;
+}
+nav button:hover { color: var(--ink); border-color: transparent; background: var(--sub); }
+nav button[aria-current="true"] {
+  color: var(--bg); border-color: var(--ink); background: var(--ink); font-weight: 600;
+}
+.meta { color: var(--faint); font-size: 12px; font-family: var(--mono); }
 .meta b { color: var(--ink); font-weight: 600; }
 .grow { flex: 1 1 auto; }
 input, select, button {
-  font: inherit; color: inherit; background: var(--bg);
-  border: 1px solid var(--line); border-radius: 4px; padding: 3px 7px;
+  font: inherit; font-size: 12.5px; color: var(--ink); background: var(--bg);
+  border: 1px solid var(--line-strong); border-radius: 999px; padding: 5px 11px;
+  transition: border-color .15s, background-color .15s, color .15s;
 }
-button { cursor: pointer; }
-button:hover { border-color: var(--soft); }
-button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--bg); }
-button.danger { color: var(--bad); border-color: var(--bad); }
+input, select { border-radius: 8px; background: var(--surface); }
+input:focus, select:focus { outline: none; border-color: var(--accent); background: var(--bg); }
+button { cursor: pointer; font-weight: 500; }
+button:hover { border-color: var(--accent-warm); background: var(--surface); }
+button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+button.danger { color: var(--bad); border-color: var(--bad); background: var(--bad-bg); }
+button.danger:hover { background: var(--bad); color: var(--bg); }
 button:disabled { opacity: .45; cursor: default; }
 .error, .down, .pill.failed, button.danger, ol.raw li.failed .what { font-weight: 700; }
 main { display: grid; grid-template-columns: minmax(0, 1fr); }
 @media (min-width: 1100px) {
   main.open { grid-template-columns: minmax(0, 1fr) minmax(0, 560px); }
-  /* Its own scroll, so the panel never slides under the sticky header and the
-     list stays where it was while a run is open. */
   aside { position: sticky; top: var(--head); align-self: start;
           max-height: calc(100vh - var(--head)); overflow: auto; }
 }
-/* The cells do not wrap, so a long name would push the table past its column
-   and its sticky header would paint over the panel beside it. `clip` keeps the
-   table inside without making this a scroll container, which would take the
-   sticky header's positioning with it. */
-section { min-width: 0; padding: 0 16px 48px; overflow-x: clip; }
-table { width: 100%; border-collapse: collapse; }
-th, td { text-align: left; padding: 4px 8px 4px 0; white-space: nowrap; }
+section { min-width: 0; padding: 14px 22px 56px; overflow-x: clip; max-width: 1560px; width: 100%; margin: 0 auto; }
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 10px; }
+th, td { text-align: left; padding: 8px 10px 8px 0; white-space: nowrap; }
 th {
-  position: sticky; top: var(--head); background: var(--bg); color: var(--soft);
-  font-weight: 500; cursor: pointer; border-bottom: 1px solid var(--line); z-index: 2;
+  position: sticky; top: var(--head); background: var(--surface); color: var(--faint);
+  font-family: var(--mono); font-size: 11px; text-transform: uppercase; letter-spacing: .04em;
+  font-weight: 600; cursor: pointer; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
+  z-index: 2; padding: 8px 10px 8px 6px;
 }
-th.num, td.num { text-align: right; }
-th.clip, td.clip { max-width: 26ch; overflow: hidden; text-overflow: ellipsis; }
+td { padding: 8px 10px 8px 6px; color: var(--ink-soft); }
+th.num, td.num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+th.clip, td.clip { max-width: 28ch; overflow: hidden; text-overflow: ellipsis; }
 th.pick, td.pick { width: 2ch; cursor: default; }
-/* Clipping hides a column rather than shrinking it, so a narrow screen drops
-   the ones it can do without instead of silently cutting off the scores. */
 @media (max-width: 900px) {
   th.low, td.low { display: none; }
   th.clip, td.clip { max-width: 18ch; }
 }
-tbody tr { border-bottom: 1px solid var(--grid); cursor: pointer; }
-tbody tr:hover { background: var(--grid); }
-tbody tr[aria-selected="true"] { background: var(--grid); outline: 1px solid var(--accent); }
-tr.group td { color: var(--soft); padding-top: 14px; cursor: default; }
+tbody tr { border-bottom: 1px solid var(--line); cursor: pointer; transition: background-color .12s; }
+tbody tr:hover { background: var(--surface); }
+tbody tr[aria-selected="true"] { background: var(--accent-bg); outline: 1px solid var(--accent-warm); }
+tr.group td { color: var(--soft); padding-top: 16px; cursor: default; font-weight: 600; background: var(--bg); }
 tr.group:hover { background: none; }
-/* The position the loop is in. The row also carries a glyph and its own words,
-   so this colour repeats a distinction rather than being the only one. */
 tr.at td { color: var(--accent); }
 td.wrap { white-space: normal; min-width: 22ch; }
 .pill {
-  display: inline-block; min-width: 68px; text-align: center; padding: 0 6px;
-  border-radius: 999px; border: 1px solid var(--line); color: var(--soft); font-size: 11px;
+  display: inline-block; min-width: 64px; text-align: center; padding: 1px 8px;
+  border-radius: 999px; border: 1px solid var(--line-strong); color: var(--soft);
+  background: var(--surface); font-family: var(--mono); font-size: 10.5px; font-weight: 600;
 }
-.pill.running { border-color: var(--live); color: var(--live); }
-.pill.active { border-color: var(--accent); color: var(--accent); }
-.pill.released { border-color: var(--faint); color: var(--faint); }
-/* How a run ended, in the verdict's own words. A run that recorded no ending
-   is drawn as a question, not as a completion. */
-.pill.ok { border-color: var(--accent); color: var(--accent); }
-.pill.failed { border-color: var(--bad); color: var(--bad); }
-.pill.stopped, .pill.unknown { border-color: var(--warn); color: var(--warn); }
-.pill.unrecorded { border-style: dashed; border-color: var(--warn); color: var(--warn); }
-.pill.lineage { min-width: 0; border-color: var(--accent); color: var(--accent); }
-.pill.resumed { min-width: 0; border-color: var(--warn); color: var(--warn); }
-.name { color: var(--ink); }
-.desk-row { display: flex; justify-content: space-between; gap: 1rem;
-  align-items: flex-start; padding: .3rem 0; }
-.dim { color: var(--faint); }
-.up { color: var(--accent); }
+.pill.running { border-color: var(--live); color: var(--live); background: var(--live-bg); }
+.pill.active { border-color: var(--accent-warm); color: var(--accent-ink); background: var(--accent-bg); }
+.pill.released { border-color: var(--line); color: var(--faint); background: var(--sub); }
+.pill.ok { border-color: var(--up); color: var(--up); background: var(--up-bg); }
+.pill.failed { border-color: var(--bad); color: var(--bad); background: var(--bad-bg); }
+.pill.stopped { border-color: var(--line-strong); color: var(--soft); background: var(--sub); }
+.pill.unknown { border-color: var(--line-strong); color: var(--faint); border-style: dashed; }
+.pill.unrecorded { border-color: var(--line-strong); color: var(--faint); border-style: dashed; }
+.pill.lineage { min-width: 0; border-color: var(--change); color: var(--change); background: var(--change-bg);
+                max-width: 30ch; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+.pill.resumed { min-width: 0; border-color: var(--accent-warm); color: var(--accent-ink); background: var(--accent-bg); vertical-align: middle; }
+.name { color: var(--ink); font-weight: 600; }
+.up { color: var(--up); font-weight: 600; }
 .down { color: var(--bad); }
+.dim { color: var(--faint); }
+.warn { color: var(--accent-ink); font-weight: 600; }
+.error { color: var(--bad); }
+.ok { color: var(--up); font-weight: 600; }
 aside {
-  border-left: 1px solid var(--line); background: var(--panel); padding: 0 16px 48px;
+  border-left: 1px solid var(--line); padding: 16px 20px 36px; background: var(--surface);
   min-width: 0;
 }
-aside h2 { font-size: 13px; margin: 14px 0 2px; }
-aside h3, section h3 { font-size: 11px; letter-spacing: .08em; text-transform: uppercase;
-           color: var(--soft); margin: 18px 0 6px; font-weight: 500; }
-dl { display: grid; grid-template-columns: max-content 1fr; gap: 1px 12px; margin: 6px 0; }
-dt { color: var(--soft); }
-dd { margin: 0; overflow-wrap: anywhere; }
-svg { width: 100%; height: auto; display: block; }
-.axis { stroke: var(--line); }
-.gridline { stroke: var(--grid); }
-.tick { fill: var(--faint); font-size: 9px; }
-.best { fill: none; stroke: var(--accent); stroke-width: 1.5; }
-.pt { fill: var(--soft); }
-.pt.improved { fill: var(--accent); }
-.pt.reference { fill: var(--warn); }
-.pending { stroke: var(--faint); stroke-dasharray: 2 2; }
-.layer { stroke: var(--live); stroke-dasharray: 3 3; }
-ol.attempts { list-style: none; margin: 0; padding: 0; }
-ol.attempts li { padding: 4px 0; border-bottom: 1px solid var(--grid); }
-ol.attempts .label { color: var(--soft); white-space: normal; }
-ol.traj {
-  margin: 0; padding: 0; list-style: none; max-height: 420px; overflow: auto;
-  font-size: 11px;
+@media (max-width: 1099px) { aside { border-left: none; border-top: 1px solid var(--line); } }
+aside h2 { margin: 0 0 8px; font-size: 16px; color: var(--ink); letter-spacing: -0.01em; overflow-wrap: anywhere; }
+aside h3, section h3 {
+  margin: 18px 0 8px; font-family: var(--mono); font-size: 10.5px; letter-spacing: .1em;
+  text-transform: uppercase; color: var(--faint); font-weight: 600;
 }
-ol.traj li { padding: 3px 0 4px; border-bottom: 1px solid var(--grid); white-space: normal; }
-ol.traj li.wait { color: var(--faint); border-bottom-style: dashed; }
-ol.traj .when { color: var(--faint); margin-right: 6px; }
-ol.traj .what { color: var(--accent); margin-right: 8px; }
-ol.traj li.wait .what { color: var(--faint); }
-ol.traj .field { color: var(--soft); margin-right: 10px; }
-ol.traj .field b { color: var(--faint); font-weight: normal; }
-.note { color: var(--soft); white-space: normal; margin: 6px 0; }
-.error { color: var(--bad); white-space: normal; }
-.ok { color: var(--accent); white-space: normal; }
-.warn { color: var(--warn); white-space: normal; }
-.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
-footer { color: var(--faint); padding: 0 16px 24px; white-space: normal; }
-.card { border: 1px solid var(--line); border-radius: 6px; padding: 10px 14px; margin: 12px 0;
-        background: var(--panel); }
-.card h2 { font-size: 13px; margin: 0 0 2px; }
-.bar { height: 8px; border-radius: 2px; background: var(--grid); position: relative; min-width: 60px; }
-.bar > i { position: absolute; inset: 0 auto 0 0; border-radius: 2px; background: var(--accent); }
-.swatch { display: inline-block; width: 9px; height: 9px; border-radius: 2px; vertical-align: baseline;
-          background: var(--c); }
-.swatch.dashed { width: 16px; height: 0; border-radius: 0; background: none;
-                 border-top: 2px dashed var(--c); vertical-align: middle; }
-.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 6px 0; color: var(--soft); }
-fieldset { border: 1px solid var(--line); border-radius: 6px; margin: 10px 0; padding: 8px 12px; }
-legend { color: var(--soft); padding: 0 4px; }
-.chips { display: flex; flex-wrap: wrap; gap: 4px; max-height: 108px; overflow: auto; }
-.chips label { border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; cursor: pointer; }
-.chips input { margin-right: 4px; }
-/* The raw journal. One row per line, its own fields under it, numbered by its
-   place in the file so a reader can say which row they mean. */
+dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 14px; margin: 0; font-size: 12.5px; }
+dt { color: var(--faint); font-family: var(--mono); font-size: 11.5px; }
+dd { margin: 0; color: var(--ink-soft); overflow-wrap: anywhere; }
+svg { display: block; width: 100%; height: auto; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+.note { color: var(--soft); font-size: 12.5px; margin: 6px 0; white-space: normal; }
+pre.log {
+  background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+  font-family: var(--mono); font-size: 11px; line-height: 1.5; max-height: 280px; overflow: auto;
+  white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink-soft);
+}
+footer { padding: 12px 0; color: var(--faint); font-size: 12px; font-family: var(--mono); }
+.card {
+  border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px;
+  background: var(--bg); box-shadow: 0 4px 16px rgb(15 23 42 / 0.04); margin: 12px 0;
+}
+.card h2 { margin: 0 0 8px; font-size: 15px; color: var(--ink); }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+.bar { height: 7px; background: var(--sub); border-radius: 999px; overflow: hidden; margin: 4px 0; }
+.bar > i { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+.swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; vertical-align: -1px; margin-right: 6px; }
+.legend { display: flex; flex-wrap: wrap; gap: 10px 18px; margin: 8px 0; font-size: 12px; }
+.choices { display: flex; flex-wrap: wrap; gap: 6px; }
+.choices label {
+  display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line-strong);
+  border-radius: 999px; padding: 3px 10px; cursor: pointer; background: var(--bg); font-size: 12px;
+}
+fieldset { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin: 10px 0; background: var(--bg); }
+legend { color: var(--soft); font-weight: 600; padding: 0 6px; font-size: 12px; }
+.desk-row { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center;
+            justify-content: space-between; padding: 8px 0; border-top: 1px solid var(--line); }
+.desk-row:first-of-type { border-top: none; }
+.desk-row > div:last-child { display: flex; flex-wrap: wrap; gap: 6px; }
+details { margin: 8px 0; }
+summary { cursor: pointer; color: var(--soft); font-weight: 500; }
+summary:hover { color: var(--ink); }
 ol.raw { list-style: none; margin: 0; padding: 0; max-height: 540px; overflow: auto;
-         font-size: 11px; }
-ol.raw li { padding: 5px 0 6px; border-bottom: 1px solid var(--grid); white-space: normal; }
-ol.raw li.failed { border-left: 2px solid var(--bad); padding-left: 7px; }
+         font-family: var(--mono); font-size: 11px; }
+ol.raw li { padding: 6px 0 7px; border-bottom: 1px solid var(--line); white-space: normal; }
+ol.raw li.failed { border-left: 2px solid var(--bad); padding-left: 8px; }
 ol.raw .n { color: var(--faint); margin-right: 6px; font-variant-numeric: tabular-nums; }
 ol.raw .when { color: var(--faint); margin-right: 6px; }
-ol.raw .what { color: var(--accent); margin-right: 8px; }
+ol.raw .what { color: var(--accent); margin-right: 8px; font-weight: 600; }
 ol.raw li.failed .what { color: var(--bad); }
 dl.fields { grid-template-columns: max-content minmax(0, 1fr); margin: 3px 0 0; gap: 0 12px; }
 dl.fields dt { color: var(--faint); }
-dl.fields dd { color: var(--soft); overflow-wrap: anywhere; }
-/* What the journal is made of. On a layered run this one list is the most
-   informative thing on the page: 619 of 712 rows were the same wait. */
+dl.fields dd { color: var(--ink-soft); overflow-wrap: anywhere; }
 .descent button[aria-pressed="true"] { font-weight: 600; }
-ul.census { list-style: none; margin: 4px 0 10px; padding: 0; font-size: 11px; }
+ul.census { list-style: none; margin: 4px 0 10px; padding: 0; font-family: var(--mono); font-size: 11px; }
 ul.census li { display: grid; grid-template-columns: minmax(0, 18ch) 1fr 6ch; gap: 10px;
-               align-items: center; padding: 1px 0; }
+               align-items: center; padding: 2px 0; }
 ul.census .count { color: var(--faint); text-align: right; font-variant-numeric: tabular-nums; }
-ul.nodes { list-style: none; margin: 4px 0 6px; padding: 0; font-size: 11px; }
-ul.nodes li { padding: 2px 0; border-bottom: 1px solid var(--grid); white-space: normal; }
+ul.nodes { list-style: none; margin: 4px 0 6px; padding: 0; font-family: var(--mono); font-size: 11px; }
+ul.nodes li { padding: 3px 0; border-bottom: 1px solid var(--line); white-space: normal; }
 ul.nodes button.link { margin-right: 8px; }
-ul.nodes button.link[aria-pressed="true"]::before { content: "\u25c6 "; }
-input.digest { font-family: inherit; min-width: 0; flex: 1 1 32ch; }
+ul.nodes button.link[aria-pressed="true"]::before { content: "◆ "; }
+input.digest { font-family: var(--mono); min-width: 0; flex: 1 1 32ch; }
 button.link { background: none; border: none; padding: 0; font: inherit; cursor: pointer;
-              color: var(--accent); text-align: left; overflow: hidden;
-              text-overflow: ellipsis; white-space: nowrap; }
+              color: var(--accent); font-weight: 600; text-align: left; overflow: hidden;
+              text-overflow: ellipsis; white-space: nowrap; border-radius: 0; }
+button.link:hover { color: var(--accent-warm); background: none; text-decoration: underline; }
 button.link[aria-pressed="true"] { color: var(--ink); text-decoration: underline; }
 .hide { display: none !important; }
-#logo svg { width: 22px; height: 22px; display: inline-block; vertical-align: -5px; margin-right: 6px; }
-/* The overview: four counts, a card per running run, the tasks. */
-.strip { display: flex; flex-wrap: wrap; gap: 6px 22px; padding: 12px 0 8px; color: var(--soft); }
-.strip b { color: var(--ink); font-size: 15px; }
-.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; }
-.runcard { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; background: var(--grid);
-           display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 2px 12px; cursor: pointer; }
-.runcard:hover, .runcard:focus { border-color: var(--accent); outline: none; }
-.runcard svg.mini { width: 72px; height: 72px; grid-row: span 3; }
-.runcard .said { grid-column: 1 / -1; color: var(--soft); white-space: normal; overflow-wrap: anywhere;
-                 font-size: 11px; border-top: 1px solid var(--line); padding-top: 4px; margin-top: 4px; }
-.runcard .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
-.tok { height: 4px; background: var(--bg); border-radius: 2px; position: relative; margin-top: 3px; }
-.tok > i { position: absolute; inset: 0 auto 0 0; border-radius: 2px; background: var(--accent); }
-.tasks-row { display: flex; flex-wrap: wrap; gap: 4px; margin: 10px 0 4px; }
-.tasks-row button { border-radius: 999px; }
+#logo svg { width: 22px; height: 22px; display: inline-block; vertical-align: -5px; }
+/* Overview strip and running cards: clean white-paper figure plates. */
+.strip {
+  display: flex; flex-wrap: wrap; gap: 8px 24px; padding: 8px 0 12px; color: var(--soft);
+  font-size: 13px; border-bottom: 1px solid var(--line); margin-bottom: 14px;
+}
+.strip b { color: var(--ink); font-size: 16px; font-weight: 700; margin-right: 2px; font-family: var(--mono); }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }
+.runcard {
+  border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; background: var(--bg);
+  box-shadow: 0 4px 16px rgb(15 23 42 / 0.04);
+  display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 3px 14px; cursor: pointer;
+  transition: border-color .15s, box-shadow .15s, transform .15s;
+}
+.runcard:hover, .runcard:focus {
+  border-color: var(--accent-warm); box-shadow: 0 6px 20px rgb(15 23 42 / 0.08);
+  transform: translateY(-1px); outline: none;
+}
+.runcard svg.mini { width: 74px; height: 74px; grid-row: span 3; }
+.runcard .said {
+  grid-column: 1 / -1; color: var(--soft); white-space: normal; overflow-wrap: anywhere;
+  font-size: 12px; border-top: 1px solid var(--line); padding-top: 8px; margin-top: 6px;
+}
+.runcard .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; font-size: 13.5px; }
+.tok { height: 5px; background: var(--sub); border-radius: 999px; position: relative; margin-top: 5px; }
+.tok > i { position: absolute; inset: 0 auto 0 0; border-radius: 999px; background: var(--accent); }
+.tasks-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0 8px; }
+.tasks-row button { border-radius: 999px; font-size: 12px; padding: 4px 12px; background: var(--surface); }
+.tasks-row button[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
 svg.spark { width: 90px; height: 18px; display: inline-block; vertical-align: middle; }
 .runcard svg.spark { width: 120px; height: 22px; }
-/* One run: the ring and its numbers beside what it did, row by row. */
-.conv { display: grid; grid-template-columns: minmax(0, 360px) minmax(0, 1fr); gap: 18px; }
-@media (max-width: 900px) { .conv { grid-template-columns: minmax(0, 1fr); } }
-.conv-side svg { max-width: 360px; }
-ol.laps { list-style: none; margin: 0; padding: 0; font-size: 11px; color: var(--soft); }
-ol.laps li { padding: 1px 0; border-bottom: 1px solid var(--grid); }
-.stream { max-height: calc(100vh - var(--head) - 110px); overflow: auto; padding-right: 6px; }
+/* One run view: editorial figure plate on the left, semantic story / raw stream on the right. */
+.conv-topbar {
+  display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center;
+  padding: 6px 0 14px; border-bottom: 1px solid var(--line); margin-bottom: 16px;
+}
+.conv-topbar .name { font-size: 17px; font-weight: 700; letter-spacing: -0.015em; }
+.conv { display: grid; grid-template-columns: minmax(0, 360px) minmax(0, 1fr); gap: 22px; align-items: start; }
+@media (max-width: 960px) { .conv { grid-template-columns: minmax(0, 1fr); } }
+.conv-side {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+  padding: 16px 18px 20px; box-shadow: 0 2px 12px rgb(15 23 42 / 0.03);
+}
+.conv-side svg { max-width: 320px; margin: 0 auto; }
+.chart-plate {
+  background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px 10px 6px;
+}
+ol.laps { list-style: none; margin: 0; padding: 0; font-family: var(--mono); font-size: 11.5px; color: var(--soft); }
+ol.laps li { padding: 4px 0; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; }
+ol.laps li:last-child { border-bottom: none; }
+/* Right pane controls & segmented mode switch. */
+.conv-controls {
+  display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between;
+  margin-bottom: 10px;
+}
+.conv-pills { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.conv-pills button { font-size: 12px; padding: 4px 12px; background: var(--surface); border-color: var(--line); color: var(--soft); }
+.conv-pills button:hover { border-color: var(--accent-warm); color: var(--ink); }
+.conv-pills button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+.mode-switch {
+  display: inline-flex; background: var(--surface); border: 1px solid var(--line);
+  border-radius: 999px; padding: 3px; gap: 2px;
+}
+.mode-switch button {
+  border: none; background: transparent; color: var(--soft); font-size: 12px;
+  padding: 4px 12px; border-radius: 999px;
+}
+.mode-switch button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+.sem-status-bar {
+  display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: space-between;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+  padding: 9px 14px; margin: 6px 0 14px; font-size: 12px; color: var(--soft);
+}
+.sem-status-bar .ai-tag {
+  display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 11px;
+  font-weight: 600; color: var(--accent-ink); background: var(--accent-bg);
+  border: 1px solid var(--accent-warm); border-radius: 999px; padding: 2px 9px;
+}
+.sem-status-bar .ai-tag.auto {
+  color: var(--soft); background: var(--sub); border-color: var(--line-strong);
+}
+/* Semantic Trajectory Story Cards. */
+.sem-stream {
+  max-height: calc(100vh - var(--head) - 185px); overflow: auto; padding-right: 6px;
+  display: flex; flex-direction: column; gap: 12px;
+}
+.sem-card {
+  background: var(--bg); border: 1px solid var(--line); border-left: 3.5px solid var(--accent);
+  border-radius: 10px; padding: 14px 16px; box-shadow: 0 2px 10px rgb(15 23 42 / 0.03);
+  transition: border-color .15s, box-shadow .15s;
+}
+.sem-card:hover { box-shadow: 0 4px 16px rgb(15 23 42 / 0.06); }
+.sem-card.phase-observe { border-left-color: var(--observe); }
+.sem-card.phase-change { border-left-color: var(--change); }
+.sem-card.phase-experiment { border-left-color: var(--experiment); }
+.sem-card.phase-layer { border-left-color: var(--layer); }
+.sem-head {
+  display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; margin-bottom: 7px;
+  font-family: var(--mono); font-size: 11px; color: var(--faint);
+}
+.sem-phase {
+  display: inline-block; padding: 1px 8px; border-radius: 999px; font-weight: 700;
+  font-size: 10px; letter-spacing: .06em; text-transform: uppercase;
+}
+.sem-phase.observe { color: var(--observe); background: var(--observe-bg); border: 1px solid var(--observe); }
+.sem-phase.change { color: var(--change); background: var(--change-bg); border: 1px solid var(--change); }
+.sem-phase.experiment { color: var(--accent-ink); background: var(--accent-bg); border: 1px solid var(--accent-warm); }
+.sem-phase.layer { color: var(--layer); background: var(--layer-bg); border: 1px solid var(--layer); }
+.sem-badges { margin-left: auto; display: inline-flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.sem-chip {
+  display: inline-block; padding: 1px 8px; border-radius: 999px; font-family: var(--mono);
+  font-size: 10.5px; font-weight: 600; border: 1px solid var(--line); background: var(--surface); color: var(--soft);
+}
+.sem-chip.driver { color: var(--accent-ink); background: var(--accent-bg); border-color: var(--accent-warm); }
+.sem-chip.up { color: var(--up); background: var(--up-bg); border-color: var(--up); }
+.sem-chip.running { color: var(--live); background: var(--live-bg); border-color: var(--live); }
+.sem-chip.bad { color: var(--bad); background: var(--bad-bg); border-color: var(--bad); }
+.sem-title {
+  margin: 0 0 6px; font-size: 15px; font-weight: 700; line-height: 1.35;
+  color: var(--ink); letter-spacing: -0.01em;
+}
+.sem-summary {
+  margin: 0 0 8px; font-size: 13.5px; line-height: 1.6; color: var(--ink-soft);
+}
+.sem-highlights {
+  margin: 0 0 8px; padding-left: 18px; color: var(--soft); font-size: 12.5px; line-height: 1.5;
+}
+.sem-highlights li { margin: 2px 0; }
+.sem-artifacts { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0 8px; }
+.sem-artifacts code {
+  font-family: var(--mono); font-size: 11px; color: var(--ink-soft); background: var(--sub);
+  border: 1px solid var(--line); border-radius: 5px; padding: 1px 7px;
+}
+.sem-steps {
+  border-top: 1px solid var(--line); padding-top: 7px; margin-top: 6px; font-size: 12px;
+}
+.sem-steps summary { font-family: var(--mono); font-size: 11px; color: var(--faint); }
+.sem-steps summary:hover { color: var(--accent); }
+.sem-raw-list {
+  list-style: none; margin: 8px 0 0; padding: 0; font-family: var(--mono); font-size: 11px;
+  max-height: 280px; overflow: auto; background: var(--surface); border: 1px solid var(--line);
+  border-radius: 8px; padding: 6px 10px;
+}
+.sem-raw-list li {
+  padding: 4px 0; border-bottom: 1px solid var(--line); color: var(--ink-soft);
+  overflow-wrap: anywhere;
+}
+.sem-raw-list li:last-child { border-bottom: none; }
+.sem-raw-list .r-time { color: var(--faint); margin-right: 6px; }
+.sem-raw-list .r-op { color: var(--accent); font-weight: 600; margin-right: 6px; }
+.sem-raw-list .r-bad { color: var(--bad); font-weight: 700; }
+/* Raw activity stream (preserved when toggled to Raw Events or Replay). */
+.stream {
+  max-height: calc(100vh - var(--head) - 185px); overflow: auto; padding: 8px 12px;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
+  font-family: var(--mono); font-size: 12px;
+}
 .stream .row { display: grid; grid-template-columns: 4px minmax(0, 1fr); gap: 10px; margin: 0;
-               padding: 5px 0; align-items: stretch; flex-wrap: nowrap; }
+               padding: 6px 0; align-items: stretch; flex-wrap: nowrap; border-bottom: 1px solid var(--line); }
 .stream .gutter { background: var(--c); border-radius: 2px; }
 .stream .gutter.inf { background: none; border-left: 2px dashed var(--c); }
 .stream .who { color: var(--faint); font-size: 11px; }
 .stream .who time { margin-left: 8px; }
 .stream .who .tag { margin-left: 8px; border: 1px dashed var(--faint); border-radius: 999px; padding: 0 6px; }
-.stream .say { white-space: pre-wrap; overflow-wrap: anywhere; }
+.stream .say { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); font-family: inherit; }
 .stream .quiet { color: var(--faint); white-space: pre-wrap; overflow-wrap: anywhere; }
 .stream details.tool summary { cursor: pointer; display: flex; gap: 10px; min-width: 0; }
-.stream .tname { color: var(--accent); }
-.stream .targs { color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+.stream .tname { color: var(--accent); font-weight: 600; }
+.stream .targs { color: var(--ink-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
                  flex: 1 1 auto; min-width: 0; }
 .stream .tres { color: var(--faint); white-space: nowrap; }
 .stream .tres.bad { color: var(--bad); font-weight: 700; }
-.stream pre { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--soft); background: var(--grid);
-              padding: 6px 8px; margin: 4px 0; max-height: 300px; overflow: auto; }
+.stream pre { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink-soft); background: var(--surface);
+              border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin: 4px 0; max-height: 300px; overflow: auto; }
 .stream .host.row { display: block; color: var(--faint); font-size: 11px; text-align: center;
-                    border-top: 1px dashed var(--line); margin: 4px 0; padding: 2px 0; }
-.stream .divider { font-size: 11px; letter-spacing: .12em; text-transform: uppercase; margin: 14px 0 4px;
-                   border-bottom: 1px solid currentColor; }
+                    border-top: 1px dashed var(--line); border-bottom: none; margin: 4px 0; padding: 4px 0; }
+.stream .divider { font-size: 11px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; margin: 14px 0 4px;
+                   border-bottom: 1px solid currentColor; padding-bottom: 2px; }
 </style>
 </head>
 <body>
@@ -3104,7 +3277,8 @@ async function loadOverview() {
 // configured loop, else the block of the latest tool call a rule placed,
 // drawn dashed and called inferred.
 const conv = { name: "", child: null, gen: 0, ui: null, detail: null, filter: null, busy: false,
-               note: "", picked: null, asked: 0 };
+               note: "", picked: null, asked: 0, mode: "semantic", newestFirst: true,
+               semantic: null, semanticBusy: false, semanticLastPoll: 0 };
 
 function convPlace() {
   const loop = conv.detail && conv.detail.cycle;
@@ -3161,7 +3335,148 @@ function setConversationFilter(block) {
   for (const button of document.querySelectorAll("#conv-filters button")) {
     button.setAttribute("aria-pressed", String((button.dataset.block || null) === block));
   }
+  drawSemanticStream();
   drawConversationSide();
+}
+
+function setConversationMode(mode) {
+  conv.mode = mode === "raw" ? "raw" : "semantic";
+  for (const button of document.querySelectorAll("#conv-mode button")) {
+    button.setAttribute("aria-pressed", String(button.dataset.mode === conv.mode));
+  }
+  const semWrap = document.getElementById("conv-semantic-wrap");
+  const rawWrap = document.getElementById("conv-raw-wrap");
+  if (semWrap) semWrap.hidden = conv.mode !== "semantic";
+  if (rawWrap) rawWrap.hidden = conv.mode !== "raw";
+  if (conv.mode === "semantic" && !conv.semantic) pollSemantic(false);
+}
+
+function fmtDur(s) {
+  if (s == null || !isFinite(s)) return "";
+  if (s < 60) return `${Math.round(s)}s`;
+  if (s < 3600) return `${Math.round(s / 60)}m`;
+  return `${(s / 3600).toFixed(1)}h`;
+}
+
+function drawSemanticStream() {
+  const box = document.getElementById("conv-semantic");
+  const bar = document.getElementById("conv-sem-bar");
+  if (!box || !bar) return;
+  const data = conv.semantic;
+  if (!data) {
+    bar.innerHTML = `<span>Analyzing run activity and requesting Driver semantic summaries…</span>`;
+    box.innerHTML = `<div class="card"><p class="note">Building semantic episodes from activity logs…</p></div>`;
+    return;
+  }
+  if (data.error) {
+    bar.innerHTML = `<span class="error">${esc(data.error)}</span>`;
+    box.innerHTML = "";
+    return;
+  }
+  if (data.pending) {
+    bar.innerHTML = `<span>Reading run trace archives…</span>`;
+    box.innerHTML = `<div class="card"><p class="note">Reading run files in background…</p></div>`;
+    return;
+  }
+  const llm = data.llm || {};
+  const allEps = data.episodes || [];
+  const shown = allEps.filter(ep => !conv.filter || ep.phase === conv.filter);
+  const ordered = conv.newestFirst ? shown.slice().reverse() : shown.slice();
+
+  const tagClass = llm.enabled ? "ai-tag" : "ai-tag auto";
+  const tagText = llm.enabled
+    ? `Driver AI · ${llm.model || "driver"}${llm.pending ? ` · summarizing ${llm.pending}…` : ` · ${llm.cached || 0}/${llm.total || 0} summarized`}`
+    : `Heuristic summary${llm.reason ? " · " + llm.reason : ""}`;
+  const foldedText = `${big(data.total_raw_rows || 0)} raw events → ${allEps.length} semantic episodes`
+    + (data.folded_polls ? ` (${big(data.folded_polls)} polls folded)` : "");
+  bar.innerHTML = `<div class="row" style="margin:0"><span class="${tagClass}">${esc(tagText)}</span>`
+    + `<span>${esc(foldedText)}</span></div>`
+    + `<div class="row" style="margin:0">`
+    + (llm.last_error ? `<span class="error" title="${esc(llm.last_error)}">summary warning</span>` : "")
+    + `<button id="sem-order" title="Toggle episode order">${conv.newestFirst ? "Newest first" : "Oldest first"}</button>`
+    + (llm.enabled ? `<button id="sem-refresh" title="Refresh Driver AI summaries">Refresh AI</button>` : "")
+    + `</div>`;
+  const orderBtn = document.getElementById("sem-order");
+  if (orderBtn) orderBtn.addEventListener("click", () => { conv.newestFirst = !conv.newestFirst; drawSemanticStream(); });
+  const refBtn = document.getElementById("sem-refresh");
+  if (refBtn) refBtn.addEventListener("click", () => pollSemantic(true));
+
+  if (!ordered.length) {
+    box.innerHTML = `<div class="card"><p class="note">No semantic episodes match the current filter.</p></div>`;
+    return;
+  }
+
+  const openIds = new Set([...box.querySelectorAll("details.sem-steps[open]")].map(d => d.dataset.ep));
+
+  box.innerHTML = ordered.map(ep => {
+    const phase = ep.phase || "observe";
+    const kicker = [
+      `#${ep.index}`,
+      ep.lap != null ? `LAP ${ep.lap}` : "",
+      ep.started_at ? isoWhen(ep.started_at) : "",
+      ep.duration_s ? fmtDur(ep.duration_s) : "",
+      `${ep.event_count || 0} steps`,
+    ].filter(Boolean).join(" · ");
+    const badges = [];
+    if (ep.score) {
+      const sc = ep.score;
+      badges.push(`<span class="sem-chip ${sc.improved ? "up" : ""}">Attempt #${esc(sc.index)} · ${esc(fmt(sc.score))}${sc.improved ? " ↑" : ""}</span>`);
+    }
+    if (ep.status === "running") badges.push(`<span class="sem-chip running">ACTIVE</span>`);
+    if (ep.failed_count > 0) badges.push(`<span class="sem-chip bad">${esc(ep.failed_count)} err</span>`);
+    if (ep.summarized_by === "driver_llm") {
+      badges.push(`<span class="sem-chip driver" title="Summarized by run driver ${esc(ep.summary_model || llm.model || "")}">Driver AI</span>`);
+    } else {
+      badges.push(`<span class="sem-chip" title="Instant heuristic summary">Auto</span>`);
+    }
+    const hlHtml = (ep.highlights && ep.highlights.length)
+      ? `<ul class="sem-highlights">${ep.highlights.map(h => `<li>${esc(h)}</li>`).join("")}</ul>` : "";
+    const artHtml = (ep.artifacts && ep.artifacts.length)
+      ? `<div class="sem-artifacts">${ep.artifacts.map(a => `<code>${esc(a)}</code>`).join("")}</div>` : "";
+    const steps = ep.raw_steps || [];
+    const drawerLabel = `Inspect ${steps.length} underlying step${steps.length === 1 ? "" : "s"}`
+      + (ep.folded_polls ? ` · ${ep.folded_polls} status polls folded` : "");
+    const stepsHtml = steps.length ? `<details class="sem-steps" data-ep="${esc(ep.episode_id)}"${openIds.has(ep.episode_id) ? " open" : ""}>`
+      + `<summary>${esc(drawerLabel)}</summary><ul class="sem-raw-list">`
+      + steps.map(s => `<li><span class="r-time">${esc(s.ts ? String(s.ts).slice(11, 19) : "")}</span>`
+        + `<span class="r-op">${esc((s.name || s.kind || "step"))}</span>`
+        + (s.status === "failed" ? `<span class="r-bad">[failed] </span>` : "")
+        + `${esc(s.target || s.snippet || "")}</li>`).join("")
+      + `</ul></details>` : "";
+    return `<article class="sem-card phase-${esc(phase)}">
+      <div class="sem-head">
+        <span class="sem-phase ${esc(phase)}">${esc(phase)}</span>
+        <span>${esc(kicker)}</span>
+        <span class="sem-badges">${badges.join("")}</span>
+      </div>
+      <h4 class="sem-title">${esc(ep.title || "Episode")}</h4>
+      <p class="sem-summary">${esc(ep.summary || "")}</p>
+      ${hlHtml}${artHtml}${stepsHtml}
+    </article>`;
+  }).join("");
+}
+
+async function pollSemantic(forceRefresh) {
+  if (state.view !== "run" || !conv.name || conv.child === null || conv.semanticBusy || document.hidden) return;
+  conv.semanticBusy = true;
+  const asked = conv.asked;
+  try {
+    const qs = [];
+    if (conv.child) qs.push("child=" + encodeURIComponent(conv.child));
+    if (forceRefresh) qs.push("refresh=1");
+    const data = await api(`api/semantic/${encodeURIComponent(conv.name)}` + (qs.length ? "?" + qs.join("&") : ""));
+    if (asked !== conv.asked) return;
+    conv.semantic = data;
+    conv.semanticLastPoll = Date.now();
+    drawSemanticStream();
+  } catch (error) {
+    if (asked === conv.asked) {
+      conv.semantic = { error: error.message };
+      drawSemanticStream();
+    }
+  } finally {
+    conv.semanticBusy = false;
+  }
 }
 
 function drawChildChoice() {
@@ -3176,12 +3491,16 @@ function drawChildChoice() {
 function startReading(child) {
   conv.child = child;
   conv.gen = 0;
+  conv.semantic = null;
+  conv.semanticLastPoll = 0;
   conv.asked += 1;
   const stream = document.getElementById("conv-stream");
   stream.innerHTML = "";
   conv.ui = new MultivacRsiUI.Conversation(stream);
   conv.ui.setFilter(conv.filter);
+  drawSemanticStream();
   pollConversation();
+  pollSemantic(false);
 }
 
 async function refreshConversationDetail() {
@@ -3229,6 +3548,11 @@ async function pollConversation() {
         + (stopped.length ? ` <span class="warn">live stream stopped (${esc(stopped.join(", "))})</span>` : "")
         + (ended.length ? ` <span class="warn" data-turns="1">${esc(ended.join("; "))}</span>` : "");
     drawConversationSide();
+    if (conv.mode === "semantic") {
+      const pending = conv.semantic && (conv.semantic.pending || (conv.semantic.llm && conv.semantic.llm.pending > 0));
+      const age = Date.now() - (conv.semanticLastPoll || 0);
+      if (!conv.semantic || (pending && age > 3500) || age > 12000) pollSemantic(false);
+    }
   } catch (error) {
     if (asked === conv.asked) {
       document.getElementById("conv-note").innerHTML = `<span class="error">${esc(error.message)}</span>`;
@@ -3240,33 +3564,49 @@ async function pollConversation() {
 
 function openConversation(name) {
   if (conv.ui) conv.ui.stop();
-  Object.assign(conv, { name, child: null, gen: 0, ui: null, detail: null, filter: null, picked: null });
+  Object.assign(conv, { name, child: null, gen: 0, ui: null, detail: null, filter: null, picked: null,
+                        mode: "semantic", semantic: null, semanticLastPoll: 0 });
   conv.asked += 1;
   showView("run");
   const view = document.getElementById("view-run");
-  view.innerHTML = `<div class="row"><button class="link" id="conv-back">← all runs</button>
+  view.innerHTML = `<div class="conv-topbar"><button class="link" id="conv-back">← all runs</button>
       <span class="name" id="conv-name"></span><span class="grow"></span>
-      <label class="dim" hidden>read <select id="conv-child"></select></label>
+      <label class="dim" hidden>layer <select id="conv-child"></select></label>
       <button id="conv-replay">replay</button></div>
     <div class="conv">
       <div class="conv-side">
         <svg id="conv-ring" role="img" aria-label="where the run is in its loop"></svg>
         <dl id="conv-stats"></dl>
         <h3>score against tokens</h3>
-        <svg id="conv-chart" role="img" aria-label="score against tokens"></svg>
+        <div class="chart-plate">
+          <svg id="conv-chart" role="img" aria-label="score against tokens"></svg>
+        </div>
         <p class="note" id="conv-point"></p>
         <h3>laps</h3>
         <ol class="laps" id="conv-laps"></ol>
       </div>
       <div>
-        <div class="row" id="conv-filters">
-          <button data-block="" aria-pressed="true">all</button>
-          <button data-block="observe" aria-pressed="false">observe</button>
-          <button data-block="change" aria-pressed="false">change</button>
-          <button data-block="experiment" aria-pressed="false">experiment</button>
+        <div class="conv-controls">
+          <div class="conv-pills" id="conv-filters">
+            <button data-block="" aria-pressed="true">all</button>
+            <button data-block="observe" aria-pressed="false">observe</button>
+            <button data-block="change" aria-pressed="false">change</button>
+            <button data-block="experiment" aria-pressed="false">experiment</button>
+            <button data-block="layer" aria-pressed="false">layer</button>
+          </div>
+          <div class="mode-switch" id="conv-mode" role="group" aria-label="trajectory view mode">
+            <button data-mode="semantic" aria-pressed="true">Semantic Story</button>
+            <button data-mode="raw" aria-pressed="false">Raw Events</button>
+          </div>
         </div>
-        <p class="note" id="conv-note">reading this run…</p>
-        <div class="stream" id="conv-stream"></div>
+        <div id="conv-semantic-wrap">
+          <div class="sem-status-bar" id="conv-sem-bar">Analyzing trajectory…</div>
+          <div class="sem-stream" id="conv-semantic"></div>
+        </div>
+        <div id="conv-raw-wrap" hidden>
+          <p class="note" id="conv-note">reading this run…</p>
+          <div class="stream" id="conv-stream"></div>
+        </div>
       </div>
     </div>`;
   document.getElementById("conv-name").textContent = name;
@@ -3275,9 +3615,14 @@ function openConversation(name) {
     const button = event.target.closest("button[data-block]");
     if (button) setConversationFilter(button.dataset.block || null);
   });
+  document.getElementById("conv-mode").addEventListener("click", event => {
+    const button = event.target.closest("button[data-mode]");
+    if (button) setConversationMode(button.dataset.mode);
+  });
   document.getElementById("conv-child").addEventListener("change", event => startReading(event.target.value));
   document.getElementById("conv-replay").addEventListener("click", () => {
     if (!conv.ui) return;
+    setConversationMode("raw");
     conv.ui.replay((row, place) => {
       if (!conv.detail) return;
       MultivacRsiUI.ring(document.getElementById("conv-ring"), {
