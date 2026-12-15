@@ -298,4 +298,4 @@ def test_semantic_service_persists_sidecar_and_serves_cached_api(tmp_path):
 
     # Co-located sidecar written beside monitor_trajectory.jsonl
     assert (run / SIDECAR_FILENAME).is_file()
-    assert "api/semantic/" in PAGE and "Summary" in PAGE and "tl-item" in PAGE
+    assert "api/semantic/" in PAGE and "Activity" in PAGE and "act-item" in PAGE

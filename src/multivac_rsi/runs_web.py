@@ -1824,119 +1824,154 @@ svg.spark { width: 90px; height: 18px; display: inline-block; vertical-align: mi
 ol.laps { list-style: none; margin: 0; padding: 0; font-family: var(--mono); font-size: 11.5px; color: var(--soft); }
 ol.laps li { padding: 4px 0; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; }
 ol.laps li:last-child { border-bottom: none; }
-/* Right pane controls & segmented mode switch. */
-.conv-controls {
-  display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between;
-  margin-bottom: 10px;
+/* Right pane Activity panel: clean connected vertical timeline matching reference layout in light white-paper theme. */
+.act-panel {
+  background: var(--bg); border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: 0 2px 12px rgb(15 23 42 / 0.03); overflow: hidden;
 }
-.conv-pills { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
-.conv-pills button { font-size: 12px; padding: 4px 12px; background: var(--surface); border-color: var(--line); color: var(--soft); }
-.conv-pills button:hover { border-color: var(--accent-warm); color: var(--ink); }
-.conv-pills button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--bg); }
-.mode-switch {
-  display: inline-flex; background: var(--surface); border: 1px solid var(--line);
-  border-radius: 999px; padding: 3px; gap: 2px;
+.act-head {
+  display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: space-between;
+  padding: 15px 20px; border-bottom: 1px solid var(--line); background: var(--bg);
 }
-.mode-switch button {
-  border: none; background: transparent; color: var(--soft); font-size: 12px;
-  padding: 4px 12px; border-radius: 999px;
+.act-head-left { display: inline-flex; align-items: baseline; gap: 10px; }
+.act-head-left h2 { margin: 0; font-size: 16px; font-weight: 700; color: var(--ink); letter-spacing: -0.015em; }
+.act-head-left .act-count { font-size: 13px; color: var(--faint); font-weight: 400; }
+.act-head-right { display: inline-flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.act-select {
+  background: transparent; border: 1px solid transparent; border-radius: 6px;
+  padding: 4px 8px; font-size: 12.5px; color: var(--soft); cursor: pointer;
 }
-.mode-switch button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
-/* Quiet editorial lab-notebook trajectory list (hairline-ruled, zero colored stripe cards). */
-.sem-meta-bar {
-  display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; justify-content: space-between;
-  padding: 4px 2px 10px; border-bottom: 1px solid var(--line); margin-bottom: 2px;
-  font-family: var(--mono); font-size: 11.5px; color: var(--faint);
+.act-select:hover, .act-select:focus { border-color: var(--line); background: var(--surface); color: var(--ink); outline: none; }
+.act-btn {
+  background: transparent; border: 1px solid transparent; border-radius: 6px;
+  padding: 4px 8px; font-size: 12.5px; color: var(--soft); font-weight: 500;
+  display: inline-flex; align-items: center; gap: 5px;
 }
-.sem-meta-actions { display: inline-flex; gap: 12px; align-items: center; }
-.sem-meta-actions button.subtle {
-  background: none; border: none; padding: 0; border-radius: 0; font-family: var(--mono);
-  font-size: 11.5px; color: var(--soft); font-weight: 500;
+.act-btn:hover { background: var(--surface); border-color: var(--line); color: var(--ink); }
+.act-btn[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+.act-body {
+  max-height: calc(100vh - var(--head) - 210px); overflow: auto; padding: 6px 20px 10px;
 }
-.sem-meta-actions button.subtle:hover { color: var(--ink); text-decoration: underline; background: none; }
-.sem-stream {
-  max-height: calc(100vh - var(--head) - 175px); overflow: auto; padding-right: 6px;
+.act-date-row {
+  display: flex; align-items: center; gap: 12px; padding: 12px 0 8px;
 }
-.tl-item {
-  display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 8px 20px;
-  padding: 15px 2px; border-bottom: 1px solid var(--line); align-items: start;
+.act-date-label {
+  font-size: 12.5px; font-weight: 600; color: var(--ink); white-space: nowrap;
 }
-.tl-item:last-child { border-bottom: none; }
-@media (max-width: 720px) { .tl-item { grid-template-columns: minmax(0, 1fr); gap: 4px; } }
-.tl-rail {
-  font-family: var(--mono); font-size: 11px; line-height: 1.55; color: var(--faint);
-  font-variant-numeric: tabular-nums; padding-top: 2px;
+.act-date-line { flex: 1 1 auto; height: 1px; background: var(--line); }
+.act-date-meta {
+  font-family: var(--mono); font-size: 11.5px; color: var(--faint); white-space: nowrap;
 }
-.tl-when { color: var(--soft); display: block; }
-.tl-phase {
-  display: inline-flex; align-items: center; gap: 6px; margin-top: 3px;
-  color: var(--soft); font-size: 11px; letter-spacing: .01em;
+.act-item {
+  display: grid; grid-template-columns: 70px 26px minmax(0, 1fr); gap: 0 12px;
+  align-items: stretch;
 }
-.tl-dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; flex: 0 0 auto; background: var(--faint); }
-.tl-dot.observe { background: var(--observe); }
-.tl-dot.change { background: var(--change); }
-.tl-dot.experiment { background: var(--experiment); }
-.tl-dot.layer { background: var(--layer); }
-.tl-sub { display: block; margin-top: 2px; color: var(--faint); font-size: 10.5px; }
-.tl-body { min-width: 0; }
-.tl-head {
-  display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; justify-content: space-between;
-  margin-bottom: 4px;
+@media (max-width: 680px) { .act-item { grid-template-columns: 58px 22px minmax(0, 1fr); gap: 0 8px; } }
+.act-time {
+  text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums;
+  padding: 13px 0 14px; line-height: 1.45;
 }
-.tl-title {
-  margin: 0; font-size: 14.5px; font-weight: 600; line-height: 1.4;
-  color: var(--ink); letter-spacing: -0.01em;
+.act-clock { display: block; font-size: 11.5px; color: var(--soft); }
+.act-idx { display: block; font-size: 11px; color: var(--faint); margin-top: 2px; }
+.act-axis {
+  display: flex; flex-direction: column; align-items: center; padding-top: 13px;
 }
-.tl-metrics {
-  font-family: var(--mono); font-size: 11.5px; color: var(--soft);
-  display: inline-flex; gap: 10px; align-items: baseline; white-space: nowrap;
+.act-icon {
+  width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center;
+  flex: 0 0 auto; color: var(--faint);
 }
-.tl-score { font-weight: 600; color: var(--ink); }
-.tl-score.up { color: var(--up); }
-.tl-live { color: var(--live); font-weight: 600; }
-.tl-err { color: var(--bad); font-weight: 600; }
-.tl-summary {
-  margin: 0; font-size: 13.5px; line-height: 1.62; color: var(--ink-soft);
+.act-icon svg { width: 17px; height: 17px; display: block; }
+.act-icon.ok { color: var(--up); }
+.act-icon.observe { color: var(--observe); }
+.act-icon.change { color: var(--change); }
+.act-icon.experiment { color: var(--experiment); }
+.act-icon.layer { color: var(--layer); }
+.act-icon.failed { color: var(--bad); }
+.act-icon.running { color: var(--live); }
+.act-spine {
+  width: 1px; flex: 1 1 auto; background: var(--line); margin-top: 5px; min-height: 14px;
 }
-.tl-points {
-  list-style: none; margin: 7px 0 0; padding: 0; font-size: 12.5px; line-height: 1.55; color: var(--soft);
+.act-item.last-in-group .act-spine { display: none; }
+.act-content {
+  min-width: 0; border-bottom: 1px solid var(--line); padding: 12px 0 14px;
 }
-.tl-points li { position: relative; padding-left: 14px; margin: 2px 0; }
-.tl-points li::before { content: "—"; position: absolute; left: 0; color: var(--line-strong); }
-.tl-files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
-.tl-files code {
-  font-family: var(--mono); font-size: 11px; color: var(--soft); background: var(--sub);
-  border-radius: 4px; padding: 1px 6px;
+.act-item.last-in-group .act-content { border-bottom: none; }
+.act-trigger {
+  width: 100%; background: none; border: none; border-radius: 0; padding: 0;
+  text-align: left; display: flex; gap: 12px; align-items: flex-start; justify-content: space-between;
+  cursor: pointer;
 }
-.tl-steps { margin: 8px 0 0; }
-.tl-steps summary {
+.act-trigger:hover { background: none; border-color: transparent; }
+.act-trigger:hover .act-title { color: var(--accent); }
+.act-main { min-width: 0; flex: 1 1 auto; }
+.act-title {
+  margin: 0; font-size: 14.5px; font-weight: 600; line-height: 1.38; color: var(--ink);
+  letter-spacing: -0.01em; transition: color .12s;
+}
+.act-sub {
+  margin-top: 3px; font-size: 12.5px; color: var(--faint); line-height: 1.4;
+}
+.act-right {
+  display: inline-flex; align-items: center; gap: 10px; flex: 0 0 auto;
+  font-size: 12.5px; font-weight: 500; color: var(--faint); padding-top: 2px; white-space: nowrap;
+}
+.act-status-ok { color: var(--up); font-weight: 600; }
+.act-status-bad { color: var(--bad); font-weight: 600; }
+.act-status-live { color: var(--live); font-weight: 600; }
+.act-chev {
+  display: inline-flex; width: 16px; height: 16px; align-items: center; justify-content: center;
+  color: var(--faint); transition: transform .15s;
+}
+.act-chev svg { width: 14px; height: 14px; }
+.act-item[data-open="true"] .act-chev { transform: rotate(90deg); color: var(--ink); }
+/* Expanded inset sub-card (matches reference inner detail table). */
+.act-detail {
+  margin-top: 11px; background: var(--surface); border: 1px solid var(--line);
+  border-radius: 8px; overflow: hidden;
+}
+.act-detail-summary {
+  padding: 10px 14px; font-size: 13px; line-height: 1.55; color: var(--ink-soft);
+  border-bottom: 1px solid var(--line); background: var(--bg);
+}
+.act-subrows { list-style: none; margin: 0; padding: 0; }
+.act-subrows li {
+  display: flex; gap: 14px; align-items: baseline; justify-content: space-between;
+  padding: 9px 14px; border-bottom: 1px solid var(--line); font-size: 13px;
+}
+.act-subrows li:last-child { border-bottom: none; }
+.act-subrows .sr-desc { color: var(--ink-soft); min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; }
+.act-subrows .sr-ref {
+  font-family: var(--mono); font-size: 12px; color: var(--ink); flex: 0 0 auto;
+  max-width: 44%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right;
+}
+.act-raw-toggle {
+  padding: 7px 14px; border-top: 1px solid var(--line); background: var(--bg);
+}
+.act-raw-toggle summary {
   font-family: var(--mono); font-size: 11px; color: var(--faint); font-weight: 400;
-  list-style: none; display: inline-flex; align-items: center; gap: 5px;
 }
-.tl-steps summary::-webkit-details-marker { display: none; }
-.tl-steps summary::before { content: "+"; font-weight: 600; color: var(--faint); }
-.tl-steps[open] summary::before { content: "−"; }
-.tl-steps summary:hover { color: var(--ink); }
+.act-raw-toggle summary:hover { color: var(--ink); }
 .sem-raw-list {
   list-style: none; margin: 8px 0 0; font-family: var(--mono); font-size: 11px;
-  max-height: 260px; overflow: auto; background: var(--surface); border: 1px solid var(--line);
+  max-height: 240px; overflow: auto; background: var(--surface); border: 1px solid var(--line);
   border-radius: 6px; padding: 6px 10px;
 }
-.sem-raw-list li {
-  padding: 4px 0; border-bottom: 1px solid var(--line); color: var(--ink-soft);
-  overflow-wrap: anywhere;
-}
+.sem-raw-list li { padding: 4px 0; border-bottom: 1px solid var(--line); color: var(--ink-soft); overflow-wrap: anywhere; }
 .sem-raw-list li:last-child { border-bottom: none; }
 .sem-raw-list .r-time { color: var(--faint); margin-right: 6px; }
 .sem-raw-list .r-op { color: var(--ink); font-weight: 600; margin-right: 6px; }
 .sem-raw-list .r-bad { color: var(--bad); font-weight: 700; }
-.tl-more {
-  padding: 14px 2px 4px; text-align: center;
+.act-foot {
+  display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between;
+  padding: 11px 20px; border-top: 1px solid var(--line); background: var(--bg);
+  font-size: 12px; color: var(--faint);
 }
-.tl-more button {
-  font-family: var(--mono); font-size: 11.5px; color: var(--soft); background: var(--surface);
-  border: 1px solid var(--line); padding: 5px 14px;
+.act-foot-model { font-family: var(--mono); font-size: 11.5px; color: var(--faint); }
+.act-foot button.subtle {
+  background: none; border: none; padding: 0; border-radius: 0; font: inherit;
+  color: var(--accent); font-weight: 500;
 }
+.act-foot button.subtle:hover { text-decoration: underline; background: none; }
 /* Raw activity stream (preserved when toggled to Raw Events or Replay). */
 .stream {
   max-height: calc(100vh - var(--head) - 185px); overflow: auto; padding: 8px 12px;
@@ -3299,7 +3334,8 @@ async function loadOverview() {
 // drawn dashed and called inferred.
 const conv = { name: "", child: null, gen: 0, ui: null, detail: null, filter: null, busy: false,
                note: "", picked: null, asked: 0, mode: "semantic", newestFirst: true,
-               semantic: null, semanticBusy: false, semanticLastPoll: 0, semanticLimit: 50 };
+               semantic: null, semanticBusy: false, semanticLastPoll: 0, semanticLimit: 50,
+               openEpisodes: new Set() };
 
 function convPlace() {
   const loop = conv.detail && conv.detail.cycle;
@@ -3351,130 +3387,245 @@ function drawConversationSide() {
 }
 
 function setConversationFilter(block) {
-  conv.filter = block;
-  if (conv.ui) conv.ui.setFilter(block);
-  for (const button of document.querySelectorAll("#conv-filters button")) {
-    button.setAttribute("aria-pressed", String((button.dataset.block || null) === block));
-  }
+  conv.filter = block || null;
+  if (conv.ui) conv.ui.setFilter(conv.filter);
+  const sel = document.getElementById("conv-stage");
+  if (sel) sel.value = conv.filter || "";
   drawSemanticStream();
   drawConversationSide();
 }
 
 function setConversationMode(mode) {
   conv.mode = mode === "raw" ? "raw" : "semantic";
-  for (const button of document.querySelectorAll("#conv-mode button")) {
-    button.setAttribute("aria-pressed", String(button.dataset.mode === conv.mode));
-  }
+  const rawBtn = document.getElementById("conv-raw-toggle");
+  if (rawBtn) rawBtn.setAttribute("aria-pressed", String(conv.mode === "raw"));
   const semWrap = document.getElementById("conv-semantic-wrap");
   const rawWrap = document.getElementById("conv-raw-wrap");
   if (semWrap) semWrap.hidden = conv.mode !== "semantic";
   if (rawWrap) rawWrap.hidden = conv.mode !== "raw";
   if (conv.mode === "semantic" && !conv.semantic) pollSemantic(false);
+  if (conv.mode === "raw" && conv.gen === 0) pollConversation();
 }
 
 function fmtDur(s) {
   if (s == null || !isFinite(s)) return "";
   if (s < 60) return `${Math.round(s)}s`;
-  if (s < 3600) return `${Math.round(s / 60)}m`;
-  return `${(s / 3600).toFixed(1)}h`;
+  if (s < 3600) return `${Math.round(s / 60)} min`;
+  return `${(s / 3600).toFixed(1)} hr`;
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function fmtDateHeading(ts) {
+  if (!ts || String(ts).length < 10) return "Recent";
+  const m = parseInt(String(ts).slice(5, 7), 10);
+  const d = parseInt(String(ts).slice(8, 10), 10);
+  return (m >= 1 && m <= 12 && !isNaN(d)) ? `${MONTHS[m - 1]} ${d}` : String(ts).slice(0, 10);
+}
+function fmtClock(ts) {
+  return ts && String(ts).length >= 19 ? String(ts).slice(11, 19) : "—";
+}
+function phaseLabel(p) {
+  return p ? p.charAt(0).toUpperCase() + p.slice(1) : "Observe";
+}
+
+function phaseIconSvg(ep) {
+  const phase = ep.phase || "observe";
+  if (ep.status === "failed") {
+    return { cls: "failed", svg: `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10" cy="10" r="7.5"/><path d="M7.5 7.5l5 5M12.5 7.5l-5 5" stroke-linecap="round"/></svg>` };
+  }
+  if (ep.status === "improved" || (phase === "experiment" && ep.status === "ok" && ep.failed_count === 0)) {
+    return { cls: "ok", svg: `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10" cy="10" r="7.5"/><path d="M6.8 10.2l2.1 2.1 4.4-4.6" stroke-linecap="round" stroke-linejoin="round"/></svg>` };
+  }
+  if (ep.status === "running") {
+    return { cls: "running", svg: `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10" cy="10" r="7.5"/><circle cx="10" cy="10" r="2.6" fill="currentColor"/></svg>` };
+  }
+  if (phase === "observe") {
+    return { cls: "observe", svg: `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.2 10s2.9-4.8 7.8-4.8S17.8 10 17.8 10s-2.9 4.8-7.8 4.8S2.2 10 2.2 10z"/><circle cx="10" cy="10" r="2.2"/></svg>` };
+  }
+  if (phase === "change") {
+    return { cls: "change", svg: `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M13.6 3.8l2.6 2.6-8.6 8.6-3.4.8.8-3.4 8.6-8.6z" stroke-linejoin="round"/></svg>` };
+  }
+  if (phase === "layer") {
+    return { cls: "layer", svg: `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M10 3.5l7 3.8-7 3.8-7-3.8 7-3.8z" stroke-linejoin="round"/><path d="M3 10.5l7 3.8 7-3.8M3 13.7l7 3.8 7-3.8" stroke-linecap="round" stroke-linejoin="round"/></svg>` };
+  }
+  return { cls: "experiment", svg: `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="7.5"/><path d="M8.5 7.2l5 2.8-5 2.8V7.2z" stroke-linejoin="round"/></svg>` };
+}
+
+function buildDetailRows(ep) {
+  const rows = [];
+  const steps = ep.raw_steps || [];
+  // Pair semantic highlights with grouped command/target refs where available
+  const hl = ep.highlights || [];
+  const refs = [];
+  const grouped = new Map();
+  for (const s of steps) {
+    const op = s.name || s.kind || "step";
+    let key = op;
+    if (s.kind === "gate") key = `gate/${op}`;
+    else if (s.target) {
+      const m = String(s.target).match(/([A-Za-z0-9_.-]+\.(?:py|sh|json|yaml|yml|md|toml))/);
+      key = m ? m[1] : String(s.target).slice(0, 32);
+    }
+    grouped.set(key, (grouped.get(key) || 0) + 1);
+  }
+  for (const [k, count] of grouped.entries()) {
+    refs.push(count > 1 ? `${k} · ${count} calls` : k);
+  }
+  if (hl.length) {
+    hl.forEach((h, i) => rows.push({ desc: h, ref: refs[i] || "" }));
+  } else if (refs.length) {
+    for (const [k, count] of grouped.entries()) {
+      rows.push({ desc: count > 1 ? `Executed ${count} operations` : `Executed operation`, ref: k });
+      if (rows.length >= 4) break;
+    }
+  }
+  return rows;
 }
 
 function drawSemanticStream() {
-  const box = document.getElementById("conv-semantic");
-  const bar = document.getElementById("conv-sem-bar");
-  if (!box || !bar) return;
+  const countEl = document.getElementById("act-count");
+  const body = document.getElementById("conv-semantic");
+  const foot = document.getElementById("act-foot");
+  const orderBtn = document.getElementById("sem-order");
+  if (!body || !foot) return;
+  if (orderBtn) orderBtn.textContent = conv.newestFirst ? "⇅ Newest first" : "⇅ Oldest first";
+
   const data = conv.semantic;
   if (!data || data.pending) {
-    bar.innerHTML = `<span>Reading log archive…</span>`;
-    box.innerHTML = `<p class="note" style="padding:12px 2px">Loading cached trajectory entries…</p>`;
+    if (countEl) countEl.textContent = "loading…";
+    body.innerHTML = `<p class="note" style="padding:18px 0">Loading cached activity episodes…</p>`;
+    foot.innerHTML = `<span>Reading run archive…</span><span class="act-foot-model"></span>`;
     return;
   }
   if (data.error) {
-    bar.innerHTML = `<span class="error">${esc(data.error)}</span>`;
-    box.innerHTML = "";
+    if (countEl) countEl.textContent = "";
+    body.innerHTML = `<p class="error" style="padding:14px 0">${esc(data.error)}</p>`;
+    foot.innerHTML = "";
     return;
   }
+
   const llm = data.llm || {};
   const allEps = data.episodes || [];
   const totalEps = data.total_episodes != null ? data.total_episodes : allEps.length;
   const shown = allEps.filter(ep => !conv.filter || ep.phase === conv.filter);
   const ordered = conv.newestFirst ? shown.slice().reverse() : shown.slice();
 
-  const metaBits = [
-    `${totalEps} episode${totalEps === 1 ? "" : "s"}`,
-    data.folded_polls ? `${big(data.folded_polls)} polls folded` : "",
-    llm.enabled && llm.cached ? `${llm.cached}/${llm.total || totalEps} indexed` : "",
-    llm.pending ? `indexing ${llm.pending}…` : "",
-  ].filter(Boolean).join(" · ");
-
-  bar.innerHTML = `<span>${esc(metaBits)}</span>`
-    + `<span class="sem-meta-actions">`
-    + (llm.last_error ? `<span class="error" title="${esc(llm.last_error)}">index error</span>` : "")
-    + `<button class="subtle" id="sem-order">${conv.newestFirst ? "newest first ↓" : "oldest first ↑"}</button>`
-    + (llm.enabled ? `<button class="subtle" id="sem-refresh" title="Re-index uncached entries">re-index</button>` : "")
-    + `</span>`;
-  const orderBtn = document.getElementById("sem-order");
-  if (orderBtn) orderBtn.addEventListener("click", () => { conv.newestFirst = !conv.newestFirst; drawSemanticStream(); });
-  const refBtn = document.getElementById("sem-refresh");
-  if (refBtn) refBtn.addEventListener("click", () => pollSemantic(true));
+  if (countEl) countEl.textContent = `${totalEps} episode${totalEps === 1 ? "" : "s"}`;
 
   if (!ordered.length) {
-    box.innerHTML = `<p class="note" style="padding:12px 2px">No episodes match the selected phase.</p>`;
-    return;
+    body.innerHTML = `<p class="note" style="padding:18px 0">No episodes match this stage.</p>`;
+  } else {
+    // Group episodes by calendar day (Dec 15, Dec 14, ...)
+    const groups = [];
+    for (const ep of ordered) {
+      const day = fmtDateHeading(ep.started_at);
+      if (!groups.length || groups[groups.length - 1].day !== day) {
+        groups.push({ day, items: [] });
+      }
+      groups[groups.length - 1].items.push(ep);
+    }
+
+    const chevSvg = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5l4.5 4.5L6 12.5"/></svg>`;
+    const totalMeta = `${big(data.total_raw_rows || 0)} events`
+      + (data.folded_polls ? ` · ${big(data.folded_polls)} polls folded` : "");
+
+    body.innerHTML = groups.map((group, gIdx) => {
+      const dayEvents = group.items.reduce((acc, e) => acc + (e.event_count || 0) + (e.folded_polls || 0), 0);
+      const dayPolls = group.items.reduce((acc, e) => acc + (e.folded_polls || 0), 0);
+      const rightMeta = gIdx === 0 && !conv.filter && !data.truncated
+        ? totalMeta
+        : `${big(dayEvents)} events${dayPolls ? ` · ${big(dayPolls)} polls folded` : ""}`;
+
+      const rowsHtml = group.items.map((ep, idx) => {
+        const isLast = idx === group.items.length - 1;
+        const isOpen = conv.openEpisodes.has(ep.episode_id);
+        const icon = phaseIconSvg(ep);
+        const subParts = [
+          phaseLabel(ep.phase),
+          `${ep.event_count || 0} step${ep.event_count === 1 ? "" : "s"}`,
+          ep.folded_polls ? `${ep.folded_polls} polls folded` : (ep.failed_count != null ? `${ep.failed_count} failed` : ""),
+        ].filter(Boolean).join(" · ");
+
+        let rightLabel = "";
+        if (ep.score) {
+          const sc = ep.score;
+          rightLabel = `<span class="${sc.improved ? "act-status-ok" : ""}">#${esc(sc.index)} · ${esc(fmt(sc.score))}${sc.improved ? " ↑" : ""}</span>`;
+        } else if (ep.status === "running") {
+          rightLabel = `<span class="act-status-live">Running</span>`;
+        } else if (ep.status === "failed") {
+          rightLabel = `<span class="act-status-bad">Failed</span>`;
+        } else if (ep.duration_s && ep.duration_s >= 60) {
+          rightLabel = `<span>${esc(fmtDur(ep.duration_s))}</span>`;
+        } else if (ep.phase === "experiment" && ep.failed_count === 0) {
+          rightLabel = `<span class="act-status-ok">Succeeded</span>`;
+        } else if (ep.duration_s != null && ep.duration_s > 0) {
+          rightLabel = `<span>${esc(fmtDur(ep.duration_s))}</span>`;
+        }
+
+        let detailHtml = "";
+        if (isOpen) {
+          const detailRows = buildDetailRows(ep);
+          const steps = ep.raw_steps || [];
+          const summaryHtml = ep.summary
+            ? `<div class="act-detail-summary">${esc(ep.summary)}</div>` : "";
+          const subRowsHtml = detailRows.length
+            ? `<ul class="act-subrows">${detailRows.map(r =>
+                `<li><span class="sr-desc">${esc(r.desc)}</span>${r.ref ? `<span class="sr-ref">${esc(r.ref)}</span>` : ""}</li>`
+              ).join("")}</ul>` : "";
+          const rawHtml = steps.length
+            ? `<details class="act-raw-toggle"><summary>Show ${steps.length} raw step${steps.length === 1 ? "" : "s"}</summary>`
+              + `<ul class="sem-raw-list">${steps.map(s =>
+                `<li><span class="r-time">${esc(s.ts ? String(s.ts).slice(11, 19) : "")}</span>`
+                + `<span class="r-op">${esc(s.name || s.kind || "step")}</span>`
+                + (s.status === "failed" ? `<span class="r-bad">[failed] </span>` : "")
+                + `${esc(s.target || s.snippet || "")}</li>`
+              ).join("")}</ul></details>` : "";
+          detailHtml = `<div class="act-detail">${summaryHtml}${subRowsHtml}${rawHtml}</div>`;
+        }
+
+        return `<article class="act-item${isLast ? " last-in-group" : ""}" data-ep="${esc(ep.episode_id)}" data-open="${isOpen}">
+          <div class="act-time">
+            <span class="act-clock">${esc(fmtClock(ep.started_at))}</span>
+            <span class="act-idx">#${esc(ep.index)}</span>
+          </div>
+          <div class="act-axis">
+            <span class="act-icon ${esc(icon.cls)}">${icon.svg}</span>
+            <span class="act-spine"></span>
+          </div>
+          <div class="act-content">
+            <button class="act-trigger" data-toggle-ep="${esc(ep.episode_id)}" aria-expanded="${isOpen}">
+              <div class="act-main">
+                <h4 class="act-title">${esc(ep.title || "Episode")}</h4>
+                <div class="act-sub">${esc(subParts)}</div>
+              </div>
+              <div class="act-right">${rightLabel}<span class="act-chev">${chevSvg}</span></div>
+            </button>
+            ${detailHtml}
+          </div>
+        </article>`;
+      }).join("");
+
+      return `<div class="act-date-row">
+        <span class="act-date-label">${esc(group.day)}</span>
+        <span class="act-date-line"></span>
+        <span class="act-date-meta">${esc(rightMeta)}</span>
+      </div>${rowsHtml}`;
+    }).join("");
   }
 
-  const openIds = new Set([...box.querySelectorAll("details.tl-steps[open]")].map(d => d.dataset.ep));
+  // Footer range + model name (exact reference layout)
+  const indices = ordered.map(e => e.index).filter(n => n != null);
+  const rangeText = indices.length
+    ? `Episodes ${Math.min(...indices)}\u2013${Math.max(...indices)}` + (data.truncated ? ` of ${totalEps}` : "")
+    : `0 episodes`;
+  const moreBtnHtml = data.truncated
+    ? ` · <button class="subtle" id="sem-more">Show all ${esc(totalEps)}</button>` : "";
+  const modelRight = [
+    llm.pending ? `indexing ${llm.pending}…` : "",
+    llm.model || "",
+  ].filter(Boolean).join(" · ");
+  foot.innerHTML = `<span>${esc(rangeText)}${moreBtnHtml}</span><span class="act-foot-model">${esc(modelRight)}</span>`;
 
-  const itemsHtml = ordered.map(ep => {
-    const phase = ep.phase || "observe";
-    const subBits = [
-      ep.lap != null ? `lap ${ep.lap}` : `#${ep.index}`,
-      ep.duration_s ? fmtDur(ep.duration_s) : "",
-    ].filter(Boolean).join(" · ");
-
-    const metrics = [];
-    if (ep.score) {
-      const sc = ep.score;
-      metrics.push(`<span class="tl-score ${sc.improved ? "up" : ""}">#${esc(sc.index)} · ${esc(fmt(sc.score))}${sc.improved ? " ↑" : ""}</span>`);
-    }
-    if (ep.status === "running") metrics.push(`<span class="tl-live">live</span>`);
-    if (ep.failed_count > 0) metrics.push(`<span class="tl-err">${esc(ep.failed_count)} failed</span>`);
-
-    const hlHtml = (ep.highlights && ep.highlights.length)
-      ? `<ul class="tl-points">${ep.highlights.map(h => `<li>${esc(h)}</li>`).join("")}</ul>` : "";
-    const artHtml = (ep.artifacts && ep.artifacts.length)
-      ? `<div class="tl-files">${ep.artifacts.map(a => `<code>${esc(a)}</code>`).join("")}</div>` : "";
-    const steps = ep.raw_steps || [];
-    const drawerLabel = `${steps.length} step${steps.length === 1 ? "" : "s"}`
-      + (ep.folded_polls ? ` · ${ep.folded_polls} polls folded` : "");
-    const stepsHtml = steps.length ? `<details class="tl-steps" data-ep="${esc(ep.episode_id)}"${openIds.has(ep.episode_id) ? " open" : ""}>`
-      + `<summary>${esc(drawerLabel)}</summary><ul class="sem-raw-list">`
-      + steps.map(s => `<li><span class="r-time">${esc(s.ts ? String(s.ts).slice(11, 19) : "")}</span>`
-        + `<span class="r-op">${esc((s.name || s.kind || "step"))}</span>`
-        + (s.status === "failed" ? `<span class="r-bad">[failed] </span>` : "")
-        + `${esc(s.target || s.snippet || "")}</li>`).join("")
-      + `</ul></details>` : "";
-
-    return `<article class="tl-item">
-      <div class="tl-rail">
-        <span class="tl-when">${esc(ep.started_at ? isoWhen(ep.started_at) : "—")}</span>
-        <span class="tl-phase"><i class="tl-dot ${esc(phase)}"></i>${esc(phase)}</span>
-        <span class="tl-sub">${esc(subBits)}</span>
-      </div>
-      <div class="tl-body">
-        <div class="tl-head">
-          <h4 class="tl-title">${esc(ep.title || "Episode")}</h4>
-          ${metrics.length ? `<span class="tl-metrics">${metrics.join("")}</span>` : ""}
-        </div>
-        <p class="tl-summary">${esc(ep.summary || "")}</p>
-        ${hlHtml}${artHtml}${stepsHtml}
-      </div>
-    </article>`;
-  }).join("");
-
-  const moreHtml = data.truncated
-    ? `<div class="tl-more"><button id="sem-more">Show all ${esc(totalEps)} episodes</button></div>` : "";
-  box.innerHTML = itemsHtml + moreHtml;
   const moreBtn = document.getElementById("sem-more");
   if (moreBtn) moreBtn.addEventListener("click", () => { conv.semanticLimit = 0; pollSemantic(false); });
 }
@@ -3493,7 +3644,6 @@ async function pollSemantic(forceRefresh) {
     conv.semantic = data;
     conv.semanticLastPoll = Date.now();
     drawSemanticStream();
-    // Fast retry during cold initial archive read so first paint lands immediately
     if (data && data.pending) {
       setTimeout(() => { if (asked === conv.asked) pollSemantic(false); }, 700);
     }
@@ -3524,14 +3674,16 @@ function startReading(child) {
   conv.semanticBusy = false;
   conv.semanticLastPoll = 0;
   conv.semanticLimit = 50;
+  conv.openEpisodes = new Set();
   conv.asked += 1;
   const stream = document.getElementById("conv-stream");
   stream.innerHTML = "";
   conv.ui = new MultivacRsiUI.Conversation(stream);
   conv.ui.setFilter(conv.filter);
   drawSemanticStream();
-  pollConversation();
-  pollSemantic(false);
+  // Lazy raw DOM: only fetch /api/activity when in Raw log mode so opening a run stays instant!
+  if (conv.mode === "raw") pollConversation();
+  else pollSemantic(false);
 }
 
 async function refreshConversationDetail() {
@@ -3596,7 +3748,8 @@ async function pollConversation() {
 function openConversation(name) {
   if (conv.ui) conv.ui.stop();
   Object.assign(conv, { name, child: null, gen: 0, ui: null, detail: null, filter: null, picked: null,
-                        mode: "semantic", semantic: null, semanticLastPoll: 0 });
+                        mode: "semantic", semantic: null, semanticBusy: false, semanticLastPoll: 0,
+                        semanticLimit: 50, openEpisodes: new Set() });
   conv.asked += 1;
   showView("run");
   const view = document.getElementById("view-run");
@@ -3616,25 +3769,29 @@ function openConversation(name) {
         <h3>laps</h3>
         <ol class="laps" id="conv-laps"></ol>
       </div>
-      <div>
-        <div class="conv-controls">
-          <div class="conv-pills" id="conv-filters">
-            <button data-block="" aria-pressed="true">all</button>
-            <button data-block="observe" aria-pressed="false">observe</button>
-            <button data-block="change" aria-pressed="false">change</button>
-            <button data-block="experiment" aria-pressed="false">experiment</button>
-            <button data-block="layer" aria-pressed="false">layer</button>
+      <div class="act-panel">
+        <div class="act-head">
+          <div class="act-head-left">
+            <h2>Activity</h2>
+            <span class="act-count" id="act-count"></span>
           </div>
-          <div class="mode-switch" id="conv-mode" role="group" aria-label="trajectory view mode">
-            <button data-mode="semantic" aria-pressed="true">Summary</button>
-            <button data-mode="raw" aria-pressed="false">Raw log</button>
+          <div class="act-head-right">
+            <select class="act-select" id="conv-stage" aria-label="Filter by stage">
+              <option value="">All stages</option>
+              <option value="observe">Observe</option>
+              <option value="change">Change</option>
+              <option value="experiment">Experiment</option>
+              <option value="layer">Layer</option>
+            </select>
+            <button class="act-btn" id="sem-order">⇅ Newest first</button>
+            <button class="act-btn" id="conv-raw-toggle" aria-pressed="false">Raw log</button>
           </div>
         </div>
         <div id="conv-semantic-wrap">
-          <div class="sem-meta-bar" id="conv-sem-bar">Loading cached trajectory…</div>
-          <div class="sem-stream" id="conv-semantic"></div>
+          <div class="act-body" id="conv-semantic"></div>
+          <div class="act-foot" id="act-foot"></div>
         </div>
-        <div id="conv-raw-wrap" hidden>
+        <div id="conv-raw-wrap" hidden style="padding:12px 20px">
           <p class="note" id="conv-note">reading this run…</p>
           <div class="stream" id="conv-stream"></div>
         </div>
@@ -3642,13 +3799,21 @@ function openConversation(name) {
     </div>`;
   document.getElementById("conv-name").textContent = name;
   document.getElementById("conv-back").addEventListener("click", () => { if (conv.ui) conv.ui.stop(); showView("runs"); });
-  document.getElementById("conv-filters").addEventListener("click", event => {
-    const button = event.target.closest("button[data-block]");
-    if (button) setConversationFilter(button.dataset.block || null);
+  document.getElementById("conv-stage").addEventListener("change", event => setConversationFilter(event.target.value));
+  document.getElementById("sem-order").addEventListener("click", () => {
+    conv.newestFirst = !conv.newestFirst;
+    drawSemanticStream();
   });
-  document.getElementById("conv-mode").addEventListener("click", event => {
-    const button = event.target.closest("button[data-mode]");
-    if (button) setConversationMode(button.dataset.mode);
+  document.getElementById("conv-raw-toggle").addEventListener("click", () => {
+    setConversationMode(conv.mode === "raw" ? "semantic" : "raw");
+  });
+  document.getElementById("conv-semantic").addEventListener("click", event => {
+    const btn = event.target.closest("button[data-toggle-ep]");
+    if (!btn) return;
+    const id = btn.dataset.toggleEp;
+    if (conv.openEpisodes.has(id)) conv.openEpisodes.delete(id);
+    else conv.openEpisodes.add(id);
+    drawSemanticStream();
   });
   document.getElementById("conv-child").addEventListener("change", event => startReading(event.target.value));
   document.getElementById("conv-replay").addEventListener("click", () => {
@@ -3924,7 +4089,13 @@ document.addEventListener("visibilitychange", () => {
   load();
   if (state.selected) openRun(state.selected);
 });
-setInterval(pollConversation, 3000);
+setInterval(() => {
+  if (state.view !== "run" || !conv.name || document.hidden) return;
+  if (conv.mode === "raw") { pollConversation(); return; }
+  const pending = conv.semantic && (conv.semantic.pending || (conv.semantic.llm && conv.semantic.llm.pending > 0));
+  const age = Date.now() - (conv.semanticLastPoll || 0);
+  if (!conv.semantic || (pending && age > 3500) || age > 12000) pollSemantic(false);
+}, 3000);
 setInterval(() => {
   if (!document.hidden && state.view === "run" && conv.name) refreshConversationDetail();
 }, 15000);

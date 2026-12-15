@@ -100,7 +100,7 @@
    *           laps: [{n, scored, current}], filter: block or null, onBlock(block)}. */
   function ring(svg, state) {
     clear(svg);
-    svg.setAttribute("viewBox", "0 0 360 360");
+    svg.setAttribute("viewBox", "0 0 360 376");
     const C = 180, R = 116, place = state.ring;
     for (const [a, b] of HANDOFFS) {
       node("path", { d: arc(C, C, a + 4, b - 4, R), fill: "none", stroke: COLOURS.strong,
@@ -138,7 +138,7 @@
                        stroke: inferred ? COLOURS.ink : COLOURS.canvas, "stroke-width": 2,
                        "stroke-dasharray": inferred ? "3 3" : null }, svg);
     }
-    node("text", { x: C, y: C + 48, "text-anchor": "middle", fill: COLOURS.soft,
+    node("text", { x: C, y: 362, "text-anchor": "middle", fill: COLOURS.faint,
                    style: "font:10.5px ui-monospace,monospace" }, svg,
          !place ? "no place known" : place.how_known === "inferred" ? "inferred from the tool call"
            : place.how_known === "defined" ? "platform operation · by definition" : "recorded by the platform");
