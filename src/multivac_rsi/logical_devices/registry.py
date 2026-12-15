@@ -412,6 +412,12 @@ def resolve_bindings(
                         f"capability {g.capability_id!r} on device {spec.device_id!r} does not support access mode {g.mode!r}",
                         code="unsupported_access_mode",
                     )
+                cap_splits = cap.get("splits")
+                if isinstance(cap_splits, (list, tuple)) and cap_splits and g.split not in cap_splits:
+                    raise DeviceConfigError(
+                        f"capability {g.capability_id!r} on device {spec.device_id!r} does not allow split {g.split!r}",
+                        code="unsupported_split",
+                    )
                 if g.mode == "managed":
                     if is_reserved_managed_capability(g.capability_id):
                         raise DeviceConfigError(

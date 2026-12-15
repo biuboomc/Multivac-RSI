@@ -19,5 +19,8 @@ spatialrt-nav3d = "multivac_rsi_evals_spatialrt.evaluation:SpatialRTNav3DEvaluat
 spatialrt-isaaclab = "multivac_rsi_evals_spatialrt.evaluation:SpatialRTIsaacLabEvaluation [scorer]"
 spatialrt-robocasa-vla = "multivac_rsi_evals_spatialrt.robocasa_vla_eval:SpatialRTRoboCasaVLAEvaluation [scorer]"
 
+[project.entry-points."multivac_rsi.logical_devices"]
+spatialrt = "multivac_rsi_evals_spatialrt.logical_device:SpatialRTLogicalDeviceProvider"
+
 [tool.setuptools.packages.find]
 where = ["src"]
