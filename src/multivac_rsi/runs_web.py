@@ -3475,7 +3475,7 @@ async function pollSemantic(forceRefresh) {
       drawSemanticStream();
     }
   } finally {
-    conv.semanticBusy = false;
+    if (asked === conv.asked) conv.semanticBusy = false;
   }
 }
 
@@ -3491,7 +3491,9 @@ function drawChildChoice() {
 function startReading(child) {
   conv.child = child;
   conv.gen = 0;
+  conv.busy = false;
   conv.semantic = null;
+  conv.semanticBusy = false;
   conv.semanticLastPoll = 0;
   conv.asked += 1;
   const stream = document.getElementById("conv-stream");
@@ -3558,7 +3560,7 @@ async function pollConversation() {
       document.getElementById("conv-note").innerHTML = `<span class="error">${esc(error.message)}</span>`;
     }
   } finally {
-    conv.busy = false;
+    if (asked === conv.asked) conv.busy = false;
   }
 }
 

@@ -376,6 +376,16 @@
       return this;
     }
 
+    /* The latest place a row shows, for a ring with no recorded one. */
+    lastPlace() {
+      for (let i = this.order.length - 1; i >= 0; i -= 1) {
+        const place = placeOf(this.rows.get(this.order[i]), this.calls.get(this.order[i]));
+        if (place.block) return { block: place.block, how_known: place.how_known === "inferred" || place.how_known === "defined"
+                                                                 ? place.how_known : "recorded" };
+      }
+      return null;
+    }
+
     redrawDividers() {
       for (const old of [...this.container.querySelectorAll(".divider")]) old.remove();
       let last = "";
