@@ -786,7 +786,7 @@ class Host:
             layer=layer,
             default_audience=default_audience,
             journal_dir=self.run_dir / "control",
-            services={"gateway": self.gateway},
+            services={"gateway": self.gateway, "task_actions": self._task_actions},
             trajectory_journal=self.trajectory_journal(),
             publisher=publisher,
         )

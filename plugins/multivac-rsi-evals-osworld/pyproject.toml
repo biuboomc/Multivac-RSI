@@ -19,5 +19,8 @@ osworld-outer-harness = "multivac_rsi_evals_osworld.outer_harness_evaluation:OsW
 [project.entry-points."multivac_rsi.task_actions"]
 cua_rollout = "multivac_rsi_evals_osworld.self_rollout:create"
 
+[project.entry-points."multivac_rsi.logical_devices"]
+osworld = "multivac_rsi_evals_osworld.logical_device:OsWorldLogicalDeviceProvider"
+
 [tool.setuptools.packages.find]
 where = ["src"]
