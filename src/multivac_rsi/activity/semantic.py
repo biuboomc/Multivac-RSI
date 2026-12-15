@@ -936,9 +936,15 @@ class SummaryCache:
         self._lock = threading.Lock()
         self._mem: dict[str, dict[str, dict[str, Any]]] = {}
         self._sidecar_sig: dict[str, tuple[int, int]] = {}
+        self._resolved: dict[str, str] = {}
 
     def _run_bucket_key(self, run_dir: Path) -> str:
-        return hashlib.sha256(str(run_dir.resolve()).encode("utf-8")).hexdigest()[:16]
+        raw = str(run_dir)
+        resolved = self._resolved.get(raw)
+        if resolved is None:
+            resolved = str(run_dir.resolve())
+            self._resolved[raw] = resolved
+        return hashlib.sha256(resolved.encode("utf-8")).hexdigest()[:16]
 
     def _ext_file(self, bucket_key: str) -> Path:
         return self.cache_dir / f"{bucket_key}.json"
@@ -957,7 +963,7 @@ class SummaryCache:
             return self._mem[bucket_key]
 
         data: dict[str, dict[str, Any]] = {}
-        # 1. Load external cache entries first (lowest priority)
+        loaded_from_ext = False
         ext = self._ext_file(bucket_key)
         if ext.is_file():
             try:
@@ -966,10 +972,10 @@ class SummaryCache:
                     for k, v in loaded.items():
                         if isinstance(k, str) and isinstance(v, dict):
                             data[k] = v
+                            loaded_from_ext = True
             except (OSError, ValueError):
                 pass
 
-        # 2. Overlay co-located <run_dir>/monitor_semantic.jsonl (source of truth)
         sc = sidecar_path(run_dir)
         if sc.is_file():
             try:
@@ -985,19 +991,34 @@ class SummaryCache:
                         data[rec["entry_key"]] = rec
             except OSError:
                 pass
+        elif loaded_from_ext and self.write_sidecar and run_dir.is_dir():
+            # Migrate existing cached summaries into co-located monitor_semantic.jsonl once
+            try:
+                lines = []
+                for k, v in data.items():
+                    rec = {"schema": SCHEMA, "entry_key": k, **v}
+                    lines.append(json.dumps(rec, ensure_ascii=False))
+                if lines:
+                    sc.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                    sig = self._stat_sidecar(run_dir)
+            except OSError:
+                pass
 
         self._mem[bucket_key] = data
         self._sidecar_sig[bucket_key] = sig
         return data
+
+    def snapshot(self, run_dir: Path) -> dict[str, dict[str, Any]]:
+        """Return a shallow copy of all cached entries for ``run_dir`` in one single stat."""
+        bucket_key = self._run_bucket_key(run_dir)
+        with self._lock:
+            return dict(self._load_locked(run_dir, bucket_key))
 
     def get(self, run_dir: Path, entry_key: str) -> dict[str, Any] | None:
         bucket_key = self._run_bucket_key(run_dir)
         with self._lock:
             hit = self._load_locked(run_dir, bucket_key).get(entry_key)
             return dict(hit) if hit is not None else None
-
-    def sidecar_signature(self, run_dir: Path) -> tuple[int, int]:
-        return self._stat_sidecar(run_dir)
 
     def put(self, run_dir: Path, entry_key: str, value: dict[str, Any]) -> None:
         bucket_key = self._run_bucket_key(run_dir)
@@ -1030,6 +1051,34 @@ class SummaryCache:
                     pass
 
 
+def _sidecar_record(episode: Mapping[str, Any], summary_result: Mapping[str, Any]) -> dict[str, Any]:
+    """Store full renderable episode metadata alongside the LLM summary in monitor_semantic.jsonl."""
+    merged = {
+        "episode_id": episode.get("episode_id"),
+        "index": episode.get("index"),
+        "lap": episode.get("lap"),
+        "phase": summary_result.get("phase") or episode.get("phase") or "observe",
+        "how_known": episode.get("how_known") or "unknown",
+        "started_at": episode.get("started_at"),
+        "ended_at": episode.get("ended_at"),
+        "duration_s": episode.get("duration_s"),
+        "event_count": episode.get("event_count"),
+        "folded_polls": episode.get("folded_polls"),
+        "failed_count": episode.get("failed_count"),
+        "status": episode.get("status") or "ok",
+        "score": episode.get("score"),
+        "artifacts": episode.get("artifacts") or [],
+        "raw_steps": episode.get("raw_steps") or [],
+        "title": summary_result.get("title") or episode.get("title"),
+        "summary": summary_result.get("summary") or episode.get("summary"),
+        "highlights": summary_result.get("highlights") or episode.get("highlights") or [],
+        "summarized_by": "driver_llm",
+        "model": summary_result.get("model") or "",
+        "updated_at": summary_result.get("updated_at") or time.time(),
+    }
+    return merged
+
+
 # ------------------------------------------------------------------ Write-time Log Indexer (attached to TrajectoryJournal)
 
 class SemanticLogIndexer:
@@ -1038,7 +1087,6 @@ class SemanticLogIndexer:
     As substantive events are appended to ``monitor_trajectory.jsonl``, triggers
     an asynchronous background pass that segments newly closed episodes and
     appends their Driver summaries directly to ``<run_dir>/monitor_semantic.jsonl``.
-    Never blocks ``TrajectoryJournal.append`` and never bills to the run budget.
     """
 
     def __init__(
@@ -1113,17 +1161,17 @@ class SemanticLogIndexer:
             chart_points=_chart_points_for_run(self.run_dir),
             is_live=True,
         )
-        # Summarize newly closed episodes (all except the still-open live tail, unless only 1 exists)
+        snap = self._cache.snapshot(self.run_dir)
         targets = episodes[:-1] if len(episodes) > 1 else episodes
         for idx, ep in enumerate(reversed(targets)):
             ekey = f"{ep['episode_id']}:{config.model}:{PROMPT_VERSION}"
-            if self._cache.get(self.run_dir, ekey) is not None:
+            if ekey in snap:
                 continue
             orig_idx = len(targets) - 1 - idx
             prev_title = targets[orig_idx - 1]["title"] if orig_idx > 0 else ""
             try:
                 res = self._summarizer(config, api_key, ep, task_name=task_name, prev_title=prev_title)
-                self._cache.put(self.run_dir, ekey, res)
+                self._cache.put(self.run_dir, ekey, _sidecar_record(ep, res))
             except Exception:
                 break
 
@@ -1151,14 +1199,16 @@ class SemanticService:
         self._in_flight_per_run: Counter[str] = Counter()
         self._failed: dict[str, tuple[float, str]] = {}
         self._tail_last_run: dict[str, float] = {}
-        # Priority LIFO queue so whichever run the operator opens or newly writes gets summarized first
         self._queue: deque[tuple[Path, str, str, SummaryDriverConfig, str, dict[str, Any], str, str]] = deque()
         self._queue_keys: set[str] = set()
         self._cond = threading.Condition(self._lock)
-        # In-memory segmented episode cache keyed by run_dir -> (feed_gen, episodes, stats)
-        self._seg_cache: dict[str, tuple[int, list[dict[str, Any]], dict[str, int]]] = {}
-        # Driver config cache keyed by run_dir -> (monotonic_ts, config, api_key, task_name)
+        # In-memory segmented episode cache: run_key -> (feed_gen, monotonic_ts, episodes, stats)
+        self._seg_cache: dict[str, tuple[int, float, list[dict[str, Any]], dict[str, int]]] = {}
+        # Chart points cache: run_key -> (monotonic_ts, points)
+        self._chart_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+        # Driver config cache: run_key -> (monotonic_ts, config, api_key, task_name)
         self._drv_cache: dict[str, tuple[float, SummaryDriverConfig, str, str]] = {}
+        self._resolved: dict[str, str] = {}
         self._workers: list[threading.Thread] = []
         for i in range(max(1, max_workers)):
             t = threading.Thread(target=self._worker_loop, name=f"semantic-ui-{i}", daemon=True)
@@ -1175,6 +1225,14 @@ class SemanticService:
             self._queue_keys.clear()
             self._cond.notify_all()
 
+    def _run_key(self, run_dir: Path) -> str:
+        raw = str(run_dir)
+        hit = self._resolved.get(raw)
+        if hit is None:
+            hit = str(run_dir.resolve())
+            self._resolved[raw] = hit
+        return hit
+
     def _entry_key(self, episode_id: str, model: str) -> str:
         return f"{episode_id}:{model}:{PROMPT_VERSION}"
 
@@ -1187,16 +1245,28 @@ class SemanticService:
             return None
 
     def _resolve_driver_cached(self, run_dir: Path) -> tuple[SummaryDriverConfig, str, str]:
-        key = str(run_dir.resolve())
+        key = self._run_key(run_dir)
         now = time.monotonic()
         with self._lock:
             hit = self._drv_cache.get(key)
-            if hit is not None and (now - hit[0]) < 60.0:
+            if hit is not None and (now - hit[0]) < 120.0:
                 return hit[1], hit[2], hit[3]
         cfg, api_key, task_name = resolve_driver_config(run_dir, site=self._load_site())
         with self._lock:
             self._drv_cache[key] = (now, cfg, api_key, task_name)
         return cfg, api_key, task_name
+
+    def _chart_cached(self, run_dir: Path) -> list[dict[str, Any]]:
+        key = self._run_key(run_dir)
+        now = time.monotonic()
+        with self._lock:
+            hit = self._chart_cache.get(key)
+            if hit is not None and (now - hit[0]) < 60.0:
+                return hit[1]
+        pts = _chart_points_for_run(run_dir)
+        with self._lock:
+            self._chart_cache[key] = (now, pts)
+        return pts
 
     def _enqueue(
         self,
@@ -1210,7 +1280,7 @@ class SemanticService:
         *,
         front: bool = True,
     ) -> bool:
-        run_key = str(run_dir.resolve())
+        run_key = self._run_key(run_dir)
         with self._cond:
             if self._closed or entry_key in self._in_flight or entry_key in self._queue_keys:
                 return False
@@ -1243,7 +1313,7 @@ class SemanticService:
                 result = self._summarizer(
                     config, api_key, episode, task_name=task_name, prev_title=prev_title,
                 )
-                self.cache.put(run_dir, entry_key, result)
+                self.cache.put(run_dir, entry_key, _sidecar_record(episode, result))
                 with self._lock:
                     self._failed.pop(entry_key, None)
             except Exception as exc:  # noqa: BLE001
@@ -1267,8 +1337,7 @@ class SemanticService:
             self._watcher_stop.clear()
 
             def loop() -> None:
-                # Brief grace delay after server boot so initial listing completes first
-                if self._watcher_stop.wait(2.0):
+                if self._watcher_stop.wait(1.5):
                     return
                 while not self._watcher_stop.is_set():
                     try:
@@ -1301,16 +1370,19 @@ class SemanticService:
                 pass
             for target in targets[:2]:
                 feed = feeds.feed(target)
-                # Warm feed and schedule newest uncached episodes into monitor_semantic.jsonl
+                # Pre-warm feed, segment cache, and background Driver summaries into monitor_semantic.jsonl
                 self.build_view(target, feed, summarize=True, refresh=False, is_live=True, max_schedule=4, front=False)
 
     def _get_segmented(self, run_dir: Path, feed: Feed, *, is_live: bool) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, int]]:
-        run_key = str(run_dir.resolve())
+        run_key = self._run_key(run_dir)
+        now = time.monotonic()
         with self._lock:
             cached = self._seg_cache.get(run_key)
-        # Fast-path: check feed generation without copying all rows when unchanged!
+        # Fast-path 1: within 15s TTL (even if eval.status polls bumped feed.gen!), serve cached segmentation in <1ms!
         if cached is not None:
-            cached_gen = cached[0]
+            cached_gen, cached_at, cached_eps, cached_stats = cached
+            if (now - cached_at) < 15.0:
+                return {"pending": False, "gen": cached_gen, "read_at": None}, [dict(ep) for ep in cached_eps], dict(cached_stats)
             delta = feed.answer(cached_gen)
             if (
                 not delta.get("pending")
@@ -1319,9 +1391,9 @@ class SemanticService:
                 and not delta.get("rows_upsert")
                 and not delta.get("removed")
             ):
-                # Deep-copy only lightweight episode dicts so cache overlay never mutates cached template
-                eps_copy = [dict(ep) for ep in cached[1]]
-                return delta, eps_copy, dict(cached[2])
+                with self._lock:
+                    self._seg_cache[run_key] = (cached_gen, now, cached_eps, cached_stats)
+                return delta, [dict(ep) for ep in cached_eps], dict(cached_stats)
 
         answer = feed.answer(0)
         if answer.get("pending") or answer.get("error"):
@@ -1331,7 +1403,7 @@ class SemanticService:
         raw_rows = [item["row"] for item in upserts if isinstance(item, Mapping) and "row" in item]
         row_ids = [str(item.get("id") or "") for item in upserts if isinstance(item, Mapping) and "row" in item]
         inferred = answer.get("inferred") or {}
-        chart_points = _chart_points_for_run(run_dir)
+        chart_points = self._chart_cached(run_dir)
 
         episodes, stats = segment_episodes(
             raw_rows,
@@ -1343,8 +1415,20 @@ class SemanticService:
         )
         gen = int(answer.get("gen") or 0)
         with self._lock:
-            self._seg_cache[run_key] = (gen, [dict(ep) for ep in episodes], dict(stats))
+            self._seg_cache[run_key] = (gen, now, [dict(ep) for ep in episodes], dict(stats))
         return answer, episodes, stats
+
+    def _sidecar_episodes_instant(self, run_dir: Path, snap: Mapping[str, dict[str, Any]]) -> list[dict[str, Any]]:
+        """Build an instant episode list directly from persisted monitor_semantic.jsonl while Feed warms up."""
+        eps = [
+            dict(rec) for rec in snap.values()
+            if isinstance(rec, Mapping) and rec.get("episode_id") and rec.get("title") and rec.get("started_at")
+        ]
+        eps.sort(key=lambda e: (str(e.get("started_at") or ""), int(e.get("index") or 0)))
+        for idx, ep in enumerate(eps, start=1):
+            ep["index"] = idx
+            ep.setdefault("summarized_by", "driver_llm")
+        return eps
 
     def build_view(
         self,
@@ -1358,9 +1442,27 @@ class SemanticService:
         limit: int | None = None,
         front: bool = True,
     ) -> dict[str, Any]:
-        """Build the semantic episode view for ``run_dir`` with instant gen-cached reads."""
+        """Build the semantic episode view for ``run_dir`` with instant cached reads (<15ms warm)."""
+        snap = self.cache.snapshot(run_dir)
         answer, episodes, stats = self._get_segmented(run_dir, feed, is_live=is_live)
         if answer.get("pending"):
+            # Even while cold raw trace archives unzip, serve pre-persisted monitor_semantic.jsonl instantly!
+            pre = self._sidecar_episodes_instant(run_dir, snap)
+            if pre:
+                total_pre = len(pre)
+                returned_pre = pre[-limit:] if (limit is not None and limit > 0 and total_pre > limit) else pre
+                return {
+                    "schema": SCHEMA,
+                    "pending": False,
+                    "warming": True,
+                    "read_at": answer.get("read_at"),
+                    "total_raw_rows": sum(int(e.get("event_count") or 0) + int(e.get("folded_polls") or 0) for e in pre),
+                    "folded_polls": sum(int(e.get("folded_polls") or 0) for e in pre),
+                    "total_episodes": total_pre,
+                    "truncated": len(returned_pre) < total_pre,
+                    "episodes": returned_pre,
+                    "llm": {"enabled": True, "cached": total_pre, "pending": 0, "failed": 0, "total": total_pre},
+                }
             return {
                 "schema": SCHEMA,
                 "pending": True,
@@ -1395,7 +1497,7 @@ class SemanticService:
             if not config.model:
                 continue
             ekey = self._entry_key(ep["episode_id"], config.model)
-            hit = None if refresh else self.cache.get(run_dir, ekey)
+            hit = None if refresh else snap.get(ekey)
             if hit is not None:
                 ep["title"] = hit.get("title") or ep["title"]
                 ep["summary"] = hit.get("summary") or ep["summary"]
@@ -1409,7 +1511,7 @@ class SemanticService:
 
         if summarize and config.enabled and episodes:
             now = time.monotonic()
-            tail_key = str(run_dir.resolve())
+            tail_key = self._run_key(run_dir)
             for rev_idx, ep in enumerate(reversed(episodes)):
                 if ep["summarized_by"] == "driver_llm":
                     continue
