@@ -61,6 +61,8 @@ ACTION_GATE = ("action.list",)
 VERIFY = ("register", "run", "list")
 #: Host-managed persistent memory protocol (#9).
 MEM = ("list", "read", "upsert", "supersede", "promote", "core")
+#: Logical device discovery, inspection, managed dispatch, and state (docs/RFC_LOGICAL_DEVICES.md).
+DEVICE = ("list", "describe", "call", "state")
 
 FORWARDED = {
     "loop": LOOP,
@@ -71,6 +73,7 @@ FORWARDED = {
     "action": ACTION,
     "verify": VERIFY,
     "mem": MEM,
+    "device": DEVICE,
 }
 
 
@@ -88,5 +91,5 @@ def every() -> tuple[str, ...]:
     return tuple(dict.fromkeys(names))
 
 
-__all__ = ["ACTION", "ACTION_GATE", "CONNECTION", "EVAL", "FORWARDED", "INFER", "LAYER_BASE", "LAYER_UPPER",
+__all__ = ["ACTION", "ACTION_GATE", "CONNECTION", "DEVICE", "EVAL", "FORWARDED", "INFER", "LAYER_BASE", "LAYER_UPPER",
            "LEASE", "LOOP", "OBSERVATION", "SEALED", "SEALED_PREFIX", "TOP", "MEM", "TRAIN", "VERIFY", "every", "is_sealed"]

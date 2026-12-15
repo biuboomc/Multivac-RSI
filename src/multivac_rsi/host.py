@@ -310,6 +310,7 @@ class Host:
     #: The run configuration this Host was started from (``multivac_rsi.run_config``).
     run_config: object | None = field(default=None, repr=False)
     _trajectory: object | None = field(default=None, repr=False)
+    _device_action: object | None = field(default=None, repr=False)
     #: ``(thread, stop_event)`` of the maintenance tick, when one is running.
     _maintenance: object | None = field(default=None, repr=False)
 
@@ -679,6 +680,8 @@ class Host:
         self._agent_gate = gate
         if self._eval_broker is not None:
             gate.set_eval_broker(self._eval_broker)
+        if self._device_action is not None:
+            gate.set_device_action(self._device_action)
         if self._task_actions is not None:
             gate.set_task_actions(self._task_actions)
         if self._training_action is not None:
@@ -747,6 +750,48 @@ class Host:
                 semantic_indexer=indexer,
             )
         return self._trajectory
+
+    def bind_devices(self, bound_set, *, layer: int = 0, default_audience: str = "outer_agent",
+                     verify_resume_digest: bool = True):
+        """Bind resolved Logical Devices once before Agent startup (docs/RFC_LOGICAL_DEVICES.md §3.1).
+
+        Hot-swapping bindings on a live run is refused. Persists non-sensitive binding summary
+        and digest to ``control/logical_devices.json``; on resume verifies digest consistency.
+        """
+        from multivac_rsi.logical_devices.registry import BoundDeviceSet
+        from multivac_rsi.logical_devices.runtime import LogicalDeviceAction
+
+        if not isinstance(bound_set, BoundDeviceSet):
+            raise TypeError("bind_devices requires a resolved BoundDeviceSet")
+        if self._device_action is not None:
+            raise ValueError("logical device bindings cannot be replaced during a live run")
+
+        record_path = self.run_dir / "control" / "logical_devices.json"
+        if verify_resume_digest and record_path.is_file():
+            try:
+                prev = json.loads(record_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as err:
+                raise ValueError("cannot verify prior logical_devices.json binding digest on resume") from err
+            if not isinstance(prev, dict) or prev.get("binding_digest") != bound_set.binding_digest:
+                raise ValueError(
+                    "logical device binding digest mismatch on resume; privilege escalation or rebinding refused"
+                )
+        else:
+            record_path.parent.mkdir(parents=True, exist_ok=True)
+            record_path.write_text(json.dumps(dict(bound_set.summary), ensure_ascii=False, indent=2), encoding="utf-8")
+
+        action = LogicalDeviceAction(
+            bound_set,
+            run_id=self.run_dir.name,
+            layer=layer,
+            default_audience=default_audience,
+            journal_dir=self.run_dir / "control",
+            services={"gateway": self.gateway},
+        )
+        self._device_action = action
+        if self._agent_gate is not None:
+            self._agent_gate.set_device_action(action)
+        return action
 
     def bind_task_actions(self, actions):
         """Trusted startup binds selected actions; no Agent binding operation."""
@@ -1413,7 +1458,10 @@ class Host:
                     try:
                         if self._task_actions is not None:self._task_actions.close()
                     finally:
-                        if self._layer_action is not None:self._layer_action.close()
+                        try:
+                            if self._device_action is not None:self._device_action.close()
+                        finally:
+                            if self._layer_action is not None:self._layer_action.close()
             finally:
                 try:
                     if self.accounting_root is None:

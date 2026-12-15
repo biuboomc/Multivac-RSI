@@ -98,6 +98,9 @@ DEFINED: dict[str, tuple[str, str]] = {
     "mem.upsert": (CHANGE, "creates or updates an atomic persistent memory entry"),
     "mem.supersede": (CHANGE, "marks an obsolete memory entry superseded out of active view"),
     "mem.promote": (CHANGE, "promotes an evidence-backed memory entry to a broader scope"),
+    "device.list": (OBSERVE, "lists logical devices visible to the caller"),
+    "device.describe": (OBSERVE, "reads the authorized capability view of a bound logical device"),
+    "device.state": (OBSERVE, "reads restricted status of a bound logical device or operation"),
 }
 
 #: Gate operations with no block, and why.
@@ -122,6 +125,7 @@ NO_PLACE: dict[str, str] = {
                           "the ring's change block means the latter"),
     "train.cancel": "cancels a queued or provisioning training job before execution begins",
     "train.abandon": "releases a retained training candidate slot when no longer pursued",
+    "device.call": "executes a bound logical device capability whose block depends on the capability family",
 }
 
 #: The label a view shows beside a defined place.

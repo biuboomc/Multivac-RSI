@@ -258,6 +258,8 @@ class RunConfig:
     #: an inline lower run's -- already carries it in its options; this is the
     #: record, and what a lower run named by path inherits.
     placement: Mapping = field(default_factory=dict)
+    #: Optional logical device bindings (``docs/RFC_LOGICAL_DEVICES.md``). Empty preserves existing behavior.
+    logical_devices: tuple = ()
     #: This run's ownership limits (``multivac_rsi.run_takeover.parse_ownership``):
     #: how often it beats, how many missed intervals make it takeable, and how
     #: long any ownership operation waits for the lock. Empty means the
@@ -319,7 +321,7 @@ class RunConfig:
                 raise ValueError("a generation needs a self_iteration section")
             raw["run_dir"] = str(generation[0])
             raw["self_iteration"] = {**raw["self_iteration"], "parent": generation[1]}
-        _fields(raw, ("schema_version", "package", "run_dir", "compute", "runtime", "agent", "plugins", "task_setup", "driver_service", "served_driver", "training", "inference", "framework_images", "artifact_object_store", "self_iteration", "child_control", "nodes", "fork", "storage", "loop", "invocation_levels", "observation", "placement", "ownership"), "run config")
+        _fields(raw, ("schema_version", "package", "run_dir", "compute", "runtime", "agent", "plugins", "task_setup", "driver_service", "served_driver", "training", "inference", "framework_images", "artifact_object_store", "self_iteration", "child_control", "nodes", "fork", "storage", "loop", "invocation_levels", "observation", "placement", "ownership", "logical_devices"), "run config")
         if "runtime" in raw and "compute" in raw:
             raise ValueError("run config cannot specify both 'runtime' and 'compute'")
         if raw.get("schema_version") != SCHEMA:
@@ -748,6 +750,11 @@ class RunConfig:
             # Refused at load: a channel the package does not declare, or a role
             # that does not exist, is a configuration that must not run at all.
             observation = parse_run_section(raw["observation"])
+        logical_devices = ()
+        if "logical_devices" in raw:
+            from multivac_rsi.logical_devices import parse_binding_specs
+            parse_binding_specs(raw["logical_devices"])
+            logical_devices = freeze_json(raw["logical_devices"])
         invocation_levels = ()
         if "invocation_levels" in raw:
             from multivac_rsi.eval_levels import load_invocation_level
@@ -764,7 +771,7 @@ class RunConfig:
                    transport, worker, setup_name, expand(_object(setup.get("options", {}), "task_setup.options")), source, service, training, inference, framework_images, object_store, self_iteration,
                    harness_profile, child_control, overlay, nodes, fork, storage, loop,
                    invocation_levels, observation=observation, placement=placement,
-                   ownership=ownership, served_driver=served_driver,
+                   ownership=ownership, served_driver=served_driver, logical_devices=logical_devices,
                    algorithm_library_plugins=_names(
                        plugins.get("algorithm_libraries", []), "plugins.algorithm_libraries"),
                    algorithm_plugins=_names(
@@ -821,6 +828,8 @@ class RunConfig:
             raw["ownership"] = thaw_json(self.ownership)
         if self.placement:
             raw["placement"] = thaw_json(self.placement)
+        if self.logical_devices:
+            raw["logical_devices"] = thaw_json(self.logical_devices)
         return raw
 
     def ignored_agent_env(self) -> dict[str, str]:

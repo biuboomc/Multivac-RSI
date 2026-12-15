@@ -9,7 +9,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-from multivac_rsi import agent_gate, gate_ops, inference_action, layer_link, loop_session, task_actions, training_action
+from multivac_rsi import agent_gate, gate_ops, inference_action, layer_link, logical_devices, loop_session, task_actions, training_action
 from multivac_rsi.observation import derived
 
 SRC = Path(__file__).resolve().parents[1] / "src/multivac_rsi"
@@ -41,7 +41,7 @@ def function(path: Path, owner: str | None, name: str) -> ast.AST:
 def test_the_gate_answers_69_operations_each_named_once():
     names = gate_ops.every()
     # 75 with train.cancel, train.abandon (Batch 73).
-    assert len(names) == len(set(names)) == 87
+    assert len(names) == len(set(names)) == 91
     for family, operations in gate_ops.FORWARDED.items():
         assert len(operations) == len(set(operations)), family
 
@@ -64,6 +64,7 @@ def test_every_forwarded_family_takes_its_names_from_gate_ops():
     assert task_actions.OPERATIONS == frozenset(gate_ops.ACTION)
     assert training_action.OPERATIONS is gate_ops.TRAIN
     assert inference_action.OPERATIONS is gate_ops.INFER
+    assert logical_devices.LogicalDeviceAction.OPERATIONS is gate_ops.DEVICE
 
 
 def test_training_and_inference_answer_exactly_the_operations_named():

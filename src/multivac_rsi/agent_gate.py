@@ -163,6 +163,7 @@ class AgentGateHandler:
         self._observation_action = None
         self._verify_action = None
         self._memory_action = None
+        self._device_action = None
         self._storage_guard = None
         self._as_host = False
         self._pending_job_policy: str = "async"
@@ -175,6 +176,9 @@ class AgentGateHandler:
 
     def set_task_actions(self, actions: Any | None) -> None:
         self._task_actions = actions
+
+    def set_device_action(self, action: Any | None) -> None:
+        self._device_action = action
 
     def set_training_action(self, action) -> None:
         self._training_action=action
@@ -558,6 +562,24 @@ class AgentGateHandler:
                                                              {key: value for key, value in req.items() if key != "op"}))
                 except ObservationError as error:
                     return _err(error, typ="ObservationError", code=getattr(error, "code", "invalid"))
+            if op.startswith("device."):
+                from multivac_rsi.logical_devices.contracts import DeviceAccessError, DeviceError
+                if self._as_host:
+                    raise PermissionError("logical device operations require an Agent request")
+                if self._device_action is None:
+                    err = DeviceAccessError("device or capability is not available", code="not_available")
+                    return _err(err, typ="DeviceAccessError", code=err.code)
+                try:
+                    return _ok(self._device_action.call(
+                        op.split(".", 1)[1],
+                        {k: v for k, v in req.items() if k != "op"},
+                    ))
+                except DeviceError as error:
+                    return _err(error, typ=type(error).__name__, code=error.code)
+                except Exception as error:
+                    _LOG.error("logical device operation %s failed", op, exc_info=error)
+                    err = DeviceError("device operation failed; private diagnostics retained", code="internal_error")
+                    return _err(err, typ="DeviceError", code=err.code)
             if op.startswith("action."):
                 from multivac_rsi.task_actions import TaskActionError
                 if self._task_actions is None:
@@ -1153,6 +1175,9 @@ class AgentGateServer:
 
     def set_verify_action(self, action) -> None:
         self._handler.set_verify_action(action)
+
+    def set_device_action(self, action) -> None:
+        self._handler.set_device_action(action)
 
     def set_memory_action(self, action) -> None:
         self._handler.set_memory_action(action)
