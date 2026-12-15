@@ -106,27 +106,7 @@
       node("path", { d: arc(C, C, a + 5, b - 5, R), fill: "none", stroke: COLOURS.strong,
                      "stroke-width": 2, "stroke-dasharray": "2 5" }, svg);
     }
-    /* Minimalist single inner guide track with delicate radial lap ticks (zero nested C-arcs). */
-    const innerR = R - 18;
-    node("path", { d: `M ${C} ${C - innerR} A ${innerR} ${innerR} 0 1 1 ${C} ${C + innerR} A ${innerR} ${innerR} 0 1 1 ${C} ${C - innerR}`,
-                   fill: "none", stroke: COLOURS.line, "stroke-width": 1 }, svg);
     const laps = state.laps || [];
-    if (laps.length) {
-      const shown = laps.slice(-24);
-      const step = 360 / Math.max(shown.length, 12);
-      shown.forEach((lap, index) => {
-        const deg = index * step;
-        const [x0, y0] = point(C, C, deg, innerR - 3.5);
-        const [x1, y1] = point(C, C, deg, innerR + 3.5);
-        node("line", {
-          x1: x0.toFixed(2), y1: y0.toFixed(2), x2: x1.toFixed(2), y2: y1.toFixed(2),
-          stroke: lap.scored ? COLOURS.amber : COLOURS.strong,
-          "stroke-width": lap.current ? 2.2 : (lap.scored ? 1.7 : 1.3),
-          "stroke-linecap": "round",
-          opacity: lap.scored ? 0.9 : 0.65,
-        }, svg);
-      });
-    }
     for (const block of Object.keys(ARCS)) {
       const [a, b] = ARCS[block];
       const here = place && place.block === block;
