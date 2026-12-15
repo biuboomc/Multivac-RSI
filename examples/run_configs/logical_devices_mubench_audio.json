@@ -1,0 +1,41 @@
+{
+  "schema_version": "multivac_rsi.run_config.v1",
+  "package": "../task_packages/mu_bench_minicpmo45",
+  "run_dir": "../../runs/example_mubench_logical_device",
+  "compute": {
+    "backend": "local"
+  },
+  "agent": {
+    "harness": "claude-code",
+    "transport": "local_process",
+    "driver": {
+      "model": "example-model",
+      "base_url": "http://127.0.0.1:8000/v1"
+    }
+  },
+  "logical_devices": [
+    {
+      "device_id": "mubench_audio",
+      "provider": "mubench",
+      "options": {
+        "allowed_splits": [
+          "practice",
+          "dev"
+        ],
+        "max_clips": 4,
+        "max_turns": 8
+      },
+      "grants": [
+        {
+          "capability_id": "audio.observe",
+          "mode": "managed",
+          "audience": "outer_agent",
+          "split": "dev",
+          "limits": {
+            "max_clips": 4
+          }
+        }
+      ]
+    }
+  ]
+}

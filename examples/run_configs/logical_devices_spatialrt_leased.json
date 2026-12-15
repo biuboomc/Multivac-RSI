@@ -1,0 +1,36 @@
+{
+  "schema_version": "multivac_rsi.run_config.v1",
+  "package": "../task_packages/spatialrt_robocasa_vla",
+  "run_dir": "../../runs/example_spatialrt_logical_device",
+  "compute": {
+    "backend": "local"
+  },
+  "agent": {
+    "harness": "claude-code",
+    "transport": "local_process",
+    "driver": {
+      "model": "example-model",
+      "base_url": "http://127.0.0.1:8000/v1"
+    }
+  },
+  "logical_devices": [
+    {
+      "device_id": "sim_robocasa",
+      "provider": "spatialrt",
+      "member": "robocasa_vla",
+      "options": {
+        "allow_user_code_in_lease": true,
+        "max_gpus": 1,
+        "max_wall_s": 3600
+      },
+      "grants": [
+        {
+          "capability_id": "sim.collect",
+          "mode": "leased",
+          "audience": "outer_agent",
+          "split": "train"
+        }
+      ]
+    }
+  ]
+}

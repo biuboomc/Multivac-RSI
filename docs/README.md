@@ -17,6 +17,7 @@ grouped selection; this is the full list.
 - [Evaluation invocation levels](EVAL_INVOCATION_LEVELS.md) · [Evaluation adapters](EVALUATION_ADAPTERS.md)
 - [Compute adapter contract](ADAPTER_CONTRACT.md) · [SCP-Lab device profile](SCP_LAB_COMPUTE_PROFILE.md) · [Direct ssh](DIRECT_SSH.md)
 - [Observation (sources, channels, roles, capability preflight)](OBSERVATION.md) · [Image input](IMAGE_INPUT.md)
+- [Logical devices & controlled interaction](LOGICAL_DEVICES.md) · [Logical devices RFC](RFC_LOGICAL_DEVICES.md)
 - [Agent drivers](AGENT_DRIVERS.md) · [Agent CLI](AGENT_CLI.md) · [Harness availability matrix](HARNESS_AVAILABILITY.md) · [Harness self-improvement](HARNESS_SELF_IMPROVEMENT.md)
 - [Managed model services](MANAGED_DRIVER_SERVICES.md) · [Library support matrix](LIBRARY_SUPPORT.md) · [Delivery state](DELIVERY_STATE.md)
 - [Driving the loop from one instruction (using the platform as your own harness)](DSH_INSTRUCTION_PATH.md)

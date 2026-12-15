@@ -1,0 +1,35 @@
+{
+  "schema_version": "multivac_rsi.run_config.v1",
+  "package": "../task_packages/osworld_harness",
+  "run_dir": "../../runs/example_osworld_logical_device",
+  "compute": {
+    "backend": "local"
+  },
+  "agent": {
+    "harness": "claude-code",
+    "transport": "local_process",
+    "driver": {
+      "model": "example-model",
+      "base_url": "http://127.0.0.1:8000/v1"
+    }
+  },
+  "logical_devices": [
+    {
+      "device_id": "desktop",
+      "provider": "osworld",
+      "grants": [
+        {
+          "capability_id": "desktop.collect",
+          "mode": "managed",
+          "audience": "outer_agent",
+          "split": "synthetic",
+          "limits": {
+            "max_tasks": 8,
+            "max_steps": 30,
+            "max_parallel": 2
+          }
+        }
+      ]
+    }
+  ]
+}

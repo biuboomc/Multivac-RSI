@@ -183,3 +183,30 @@ five fields in `result.json`:
    over baseline clearly exceeds judge `std`.
 5. **Integrity**: confirm `candidate.digest_matches` is `true` and inspect
    `practice_carryover` for any leakage warning.
+
+## Optional: Binding & Using Logical Devices (`device.*`)
+
+If your task exposes external environments, simulators, sensors, or read-only
+data sources as **Logical Devices** (see `docs/LOGICAL_DEVICES.md`), bind them
+explicitly via the optional top-level `logical_devices` array in your run
+configuration:
+
+- **Component providers** (e.g. `osworld`, `mubench`) expose one member and
+  allow omitting `member`.
+- **Collection providers** (e.g. `spatialrt` with `nav3d` / `isaaclab` /
+  `robocasa_vla`) require an explicit `member` per binding; never rely on
+  wildcard access.
+- Inside an active run, interact with bound devices through AgentGate:
+  1. `device.list` — discover devices authorized for your role.
+  2. `device.describe` — read projected capability schemas, limits,
+     `descriptor_revision`, and whether a capability is `managed` or `leased`.
+  3. `device.call` — invoke `managed` capabilities with
+     `expected_descriptor_revision` and a unique `request_id` per intent
+     (for two-phase collectors like OSWorld `desktop.collect`, use distinct
+     `request_id`s for `phase="submit"` and `phase="execute"`).
+  4. `device.state` — inspect restricted device state or reconcile an
+     in-flight/interrupted `operation_id`.
+- For `leased` capabilities (such as SpatialRT `sim.collect`), follow the
+  `invocation.operations` guidance returned by `device.describe` and use the
+  standard `lease.request` / `lease.exec` / `lease.release` flow rather than
+  `device.call`.

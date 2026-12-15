@@ -14,5 +14,8 @@ dependencies = ["multivac-rsi"]
 [project.entry-points."multivac_rsi.task_evaluations"]
 mubench-duplex = "multivac_rsi_evals_mubench.evaluation:MuBenchWeightsEvaluation [scorer]"
 
+[project.entry-points."multivac_rsi.logical_devices"]
+mubench = "multivac_rsi_evals_mubench.logical_device:MuBenchAudioDeviceProvider"
+
 [tool.setuptools.packages.find]
 where = ["src"]
