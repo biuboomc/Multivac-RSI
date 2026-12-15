@@ -752,7 +752,7 @@ class Host:
         return self._trajectory
 
     def bind_devices(self, bound_set, *, layer: int = 0, default_audience: str = "outer_agent",
-                     verify_resume_digest: bool = True):
+                     verify_resume_digest: bool = True, publisher=None):
         """Bind resolved Logical Devices once before Agent startup (docs/RFC_LOGICAL_DEVICES.md §3.1).
 
         Hot-swapping bindings on a live run is refused. Persists non-sensitive binding summary
@@ -787,6 +787,8 @@ class Host:
             default_audience=default_audience,
             journal_dir=self.run_dir / "control",
             services={"gateway": self.gateway},
+            trajectory_journal=self.trajectory_journal(),
+            publisher=publisher,
         )
         self._device_action = action
         if self._agent_gate is not None:

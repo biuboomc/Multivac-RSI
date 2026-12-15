@@ -48,6 +48,14 @@ from multivac_rsi.logical_devices.registry import (
     resolve_bindings,
 )
 from multivac_rsi.logical_devices.runtime import LogicalDeviceAction
+from multivac_rsi.logical_devices.journal import ExecutionRecord, OperationJournal
+from multivac_rsi.logical_devices.observations import (
+    ArtifactPublisher,
+    ObservationBindingRule,
+    PublishedArtifact,
+    derive_audience,
+    discover_observation_sources,
+)
 
 __all__ = [
     "ACCESS_MODES",
@@ -73,6 +81,13 @@ __all__ = [
     "GrantSpec",
     "LogicalDevice",
     "LogicalDeviceAction",
+    "ExecutionRecord",
+    "OperationJournal",
+    "ArtifactPublisher",
+    "ObservationBindingRule",
+    "PublishedArtifact",
+    "derive_audience",
+    "discover_observation_sources",
     "LogicalDeviceRegistry",
     "ManagedOperations",
     "OPERATION_STATUSES",

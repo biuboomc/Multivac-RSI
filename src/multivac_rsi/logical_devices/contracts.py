@@ -403,6 +403,11 @@ class OperationRef:
     result: Mapping[str, Any] | None = None
     error: str | None = None
     metadata: Mapping[str, Any] = field(default_factory=dict)
+    execution_run_id: str | None = None
+    lease_refs: tuple[str, ...] = ()
+    usage_refs: tuple[str, ...] = ()
+    artifact_refs: tuple[str, ...] = ()
+    publish_candidates: tuple[Mapping[str, Any], ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.operation_id, str) or not self.operation_id:
