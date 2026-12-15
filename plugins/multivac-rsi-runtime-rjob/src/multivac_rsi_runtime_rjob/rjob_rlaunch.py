@@ -97,6 +97,30 @@ from multivac_rsi.compute.transport import CommandTransport, LocalTransport
 
 _BOUNDARY_PROBE_TIMEOUT_S = 90
 
+# Transient cluster control-plane rejections during ``rjob submit`` (for example,
+# kubebrain admission webhook timing out while querying quota-manager-webserver).
+# Retried only when ``rjob submit`` exited non-zero without creating a job.
+_SUBMIT_RETRY_BACKOFF_S = (5.0, 15.0, 30.0)
+_TRANSIENT_SUBMIT_ERROR_RE = re.compile(
+    r"context deadline exceeded"
+    r"|quota-manager-webserver"
+    r"|i/o timeout"
+    r"|TLS handshake timeout"
+    r"|connection refused"
+    r"|connection reset by peer"
+    r"|the server is currently unable to handle the request"
+    r"|TooManyRequests"
+    r"|\b50[234]\b"
+    r"|unexpected EOF",
+    re.IGNORECASE,
+)
+
+
+def _is_transient_submit_error(text: str) -> bool:
+    if not text or _CREATED_NAME_RE.search(text):
+        return False
+    return bool(_TRANSIENT_SUBMIT_ERROR_RE.search(text))
+
 
 def _probe_failure_detail(result: ExecResult) -> str:
     """Return bounded transport/exit diagnostics without leaking remote probe stderr."""
@@ -737,8 +761,9 @@ class RjobRlaunchBackend:
 
     def _run_rjob(self, args: list[str], *, timeout_s: float, offline_loopback: bool = False,
                   namespace: str | None = None) -> tuple[str, str]:
+        is_submit = bool(args and args[0] == "submit")
         argv = [self._rjob, *args]
-        if args and args[0] == "submit" and not self._automount_service_account_token:
+        if is_submit and not self._automount_service_account_token:
             # The installed CLI has no flag for this Pod field. Use its own
             # SDK and parser, changing the generated task templates before
             # creation. Auth stays on the control plane. Never fall back to
@@ -747,15 +772,23 @@ class RjobRlaunchBackend:
             program = program.replace('BOOTSTRAP_CAPABILITIES = []',
                 'BOOTSTRAP_CAPABILITIES = '+json.dumps(list(self._worker_bootstrap_capabilities)), 1)
             argv = [self._control_python, "-c", program, *args]
-        res = self._transport.run(argv, timeout_s=timeout_s, env=self._rjob_env(namespace))
-        if res.timed_out:
-            raise BackendError(f"rjob timed out: {' '.join(args[:4])}...")
-        if res.exit_code != 0:
+        env = self._rjob_env(namespace)
+        delays = _SUBMIT_RETRY_BACKOFF_S if is_submit else ()
+        for attempt in range(len(delays) + 1):
+            res = self._transport.run(argv, timeout_s=timeout_s, env=env)
+            if res.timed_out:
+                raise BackendError(f"rjob timed out: {' '.join(args[:4])}...")
+            if res.exit_code == 0:
+                return res.stdout, res.stderr
+            combined = (res.stdout or "") + "\n" + (res.stderr or "")
+            if attempt < len(delays) and _is_transient_submit_error(combined):
+                time.sleep(delays[attempt])
+                continue
             raise BackendError(
                 f"rjob {' '.join(args[:3])} failed rc={res.exit_code}: "
                 f"{(res.stderr or res.stdout)[-800:]}"
             )
-        return res.stdout, res.stderr
+        raise BackendError(f"rjob {' '.join(args[:3])} failed")
 
     def _log(self, job: _Job, line: str) -> None:
         with job.lock:

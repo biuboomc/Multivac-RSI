@@ -843,7 +843,12 @@ class ManagedModelService:
                     raise ValueError('unexpected service model metadata')
                 break
             except (OSError,ValueError):
-                if host.serve_process_alive(self.lease,port=self.port) is False:
+                try:
+                    alive=host.serve_process_alive(self.lease,port=self.port)
+                except (OSError,RuntimeError,ValueError):
+                    # An unavailable process-state observation is not verified exit.
+                    alive=None
+                if alive is False:
                     raise RuntimeError('Driver exited during startup')
                 if time.monotonic()>=deadline:
                     raise TimeoutError('Driver did not become ready')

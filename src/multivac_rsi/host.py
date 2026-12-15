@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
@@ -68,6 +69,10 @@ DEFAULT_EVALUATION_DRAIN_TIMEOUT_S = 10800.0
 #: After a drain that ran out, how long ``Host.close`` waits for the evaluation
 #: backend to close before it goes on, so the run's result is still written.
 EXPIRED_DRAIN_CLOSE_WAIT_S = 60.0
+#: Transient exit codes when observing a remote serve PID (command timeout /
+#: transport disconnect) and retry backoff before treating observation as failed.
+_SERVE_ALIVE_TRANSIENT_EXITS = frozenset({124, 255})
+_SERVE_ALIVE_RETRY_BACKOFF_S = (2.0, 5.0)
 
 
 def evaluation_drain_timeout_s(task: TaskSpec) -> float:
@@ -1119,10 +1124,19 @@ class Host:
             "s=pathlib.Path('/proc')/str(pid)/'stat'; "
             "print(json.dumps({'alive':s.exists() and s.read_text().rsplit(')',1)[1].split()[0]!='Z'}))"
         )
-        result = self.host_compute().connect_exec(LeaseId(str(lease_id)),
-            ["python3", "-c", code, serve_pid_path(port)], timeout_s=30)
-        if result.exit_code != 0:
+        delays = _SERVE_ALIVE_RETRY_BACKOFF_S
+        result = None
+        for attempt in range(len(delays) + 1):
+            result = self.host_compute().connect_exec(LeaseId(str(lease_id)),
+                ["python3", "-c", code, serve_pid_path(port)], timeout_s=30)
+            if result.exit_code == 0 and not result.timed_out:
+                break
+            transient = bool(result.timed_out or result.exit_code in _SERVE_ALIVE_TRANSIENT_EXITS)
+            if transient and attempt < len(delays):
+                time.sleep(delays[attempt])
+                continue
             raise RuntimeError("model service process-state observation failed")
+        assert result is not None
         value = json.loads(result.stdout)
         if not isinstance(value.get("alive"), bool):
             raise RuntimeError("invalid model service process state")

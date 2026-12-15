@@ -517,7 +517,12 @@ def served_target(host, settings: ServeSettings, weights: Path, *, adapter: Path
                         raise _NotServingYet(mismatch)
                     break
                 except (OSError, ValueError, _NotServingYet):
-                    if host.serve_process_alive(lease, port=settings.port) is False:
+                    try:
+                        alive = host.serve_process_alive(lease, port=settings.port)
+                    except (OSError, RuntimeError, ValueError):
+                        # An unavailable process-state observation is not verified exit.
+                        alive = None
+                    if alive is False:
                         raise RuntimeError("the " + settings.subject + " target server exited during startup")
                     if time.monotonic() >= deadline:
                         if mismatch is not None:
