@@ -1,4 +1,4 @@
-"""Tests for Driver-backed semantic trajectory segmentation, caching, redaction, and /api/semantic/<run>."""
+"""Tests for write-time & background Driver semantic trajectory indexing, sidecar caching, and /api/semantic/<run>."""
 from __future__ import annotations
 
 import json
@@ -6,6 +6,8 @@ import time
 from pathlib import Path
 
 from multivac_rsi.activity.semantic import (
+    SIDECAR_FILENAME,
+    SemanticLogIndexer,
     SemanticService,
     SummaryDriverConfig,
     _parse_summary_json,
@@ -13,13 +15,13 @@ from multivac_rsi.activity.semantic import (
     resolve_driver_config,
     segment_episodes,
 )
+from multivac_rsi.monitor import TrajectoryJournal
 from multivac_rsi.runs_web import PAGE, serve
 from tests.test_runs_web import a_run, fetch
 
 
 def _sample_rows() -> list[dict]:
     rows: list[dict] = []
-    # 12 repetitive eval.status polls + 3 model_turns that should be folded
     for i in range(12):
         rows.append({
             "kind": "gate", "name": "eval.status", "status": "ok",
@@ -32,7 +34,6 @@ def _sample_rows() -> list[dict]:
             "started_at": f"2026-12-15T01:01:{i:02d}Z",
             "where": {"round": 1},
         })
-    # Substantive edit + test + note + submit
     rows.extend([
         {
             "kind": "tool", "name": "Edit", "target": "/workspace/train_vla.py", "status": "ok",
@@ -111,10 +112,8 @@ def test_resolve_driver_config_reads_parent_run_and_site_credential_file(tmp_pat
     assert cfg.api_protocol == "messages"
     assert api_key == "super-secret-driver-key-123"
     assert task_name == "spatialrt_robocasa_vla"
-    # API key is never part of SummaryDriverConfig
     assert "super-secret-driver-key-123" not in repr(cfg)
 
-    # Disabled flag turns off LLM cleanly
     cfg_off, key_off, _ = resolve_driver_config(
         child_dir, site=site, environ={"MULTIVAC_UI_SUMMARY_DISABLED": "1"}
     )
@@ -172,7 +171,60 @@ def test_call_driver_summarize_redacts_secrets_and_supports_protocols(monkeypatc
     assert seen_protocols == ["messages", "chat_completions"]
 
 
-def test_semantic_service_caches_outside_run_dir_and_serves_api(tmp_path, monkeypatch):
+def test_write_time_indexer_writes_sidecar_when_log_appended(tmp_path):
+    run_dir = tmp_path / "live-run"
+    (run_dir / "control").mkdir(parents=True)
+    (run_dir / "control" / "run_config.json").write_text(
+        json.dumps({
+            "task": {"name": "demo_task"},
+            "agent": {
+                "driver": {
+                    "kind": "openai_compatible",
+                    "base_url": "https://driver.example.test/v1",
+                    "model": "demo-driver",
+                    "api_protocol": "chat_completions",
+                }
+            },
+        }),
+        encoding="utf-8",
+    )
+    (run_dir / "gate_audit.jsonl").write_text(
+        json.dumps({
+            "ts": "2026-12-15T01:01:00Z", "op": "eval.submit_attempt",
+            "requester": "agent", "ok": True, "outcome": "ok", "id": "attempt-1",
+        }) + "\n",
+        encoding="utf-8",
+    )
+    calls = {"n": 0}
+
+    def fake_summarizer(config, api_key, episode, *, task_name="", prev_title=""):
+        calls["n"] += 1
+        return {
+            "title": "Submitted attempt #1 during live run",
+            "summary": "Write-time indexer summarized the episode when logged.",
+            "highlights": ["Persisted beside monitor_trajectory.jsonl"],
+            "phase": "experiment",
+            "model": config.model,
+            "updated_at": time.time(),
+        }
+
+    indexer = SemanticLogIndexer(run_dir, summarizer=fake_summarizer, min_interval_s=0.0)
+    journal = TrajectoryJournal(run_dir / "monitor_trajectory.jsonl", render_md=False, semantic_indexer=indexer)
+    journal.append("eval.submit_attempt", ok=True, attempt_id="attempt-1")
+
+    sidecar = run_dir / SIDECAR_FILENAME
+    for _ in range(40):
+        if sidecar.is_file() and sidecar.stat().st_size > 0:
+            break
+        time.sleep(0.05)
+    assert sidecar.is_file()
+    records = [json.loads(line) for line in sidecar.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(records) == 1
+    assert records[0]["title"] == "Submitted attempt #1 during live run"
+    assert calls["n"] == 1
+
+
+def test_semantic_service_persists_sidecar_and_serves_cached_api(tmp_path):
     run = a_run(tmp_path / "runs")
     (run / "control").mkdir(parents=True, exist_ok=True)
     (run / "control" / "run_config.json").write_text(
@@ -189,7 +241,6 @@ def test_semantic_service_caches_outside_run_dir_and_serves_api(tmp_path, monkey
         }),
         encoding="utf-8",
     )
-    # Write a minimal gate_audit.jsonl so activity feed produces substantive episodes
     (run / "gate_audit.jsonl").write_text(
         "\n".join([
             json.dumps({"ts": "2026-12-15T01:00:00Z", "op": "eval.status", "requester": "runner", "ok": True, "outcome": "ok"}),
@@ -198,7 +249,6 @@ def test_semantic_service_caches_outside_run_dir_and_serves_api(tmp_path, monkey
         ]) + "\n",
         encoding="utf-8",
     )
-    before_files = sorted(str(p.relative_to(run)) for p in run.rglob("*"))
 
     calls = {"n": 0}
 
@@ -216,10 +266,10 @@ def test_semantic_service_caches_outside_run_dir_and_serves_api(tmp_path, monkey
     cache_dir = tmp_path / "ext_cache"
     (tmp_path / "store").mkdir()
     running = serve(tmp_path / "runs", tmp_path / "store")
-    # Inject isolated SemanticService with fake summarizer & temp cache
-    running.catalog._semantic = SemanticService(cache_dir=cache_dir, summarizer=fake_summarizer, max_workers=1)
+    running.catalog._semantic = SemanticService(
+        cache_dir=cache_dir, summarizer=fake_summarizer, max_workers=1, write_sidecar=True
+    )
     try:
-        # Poll until feed finishes initial background read & summarizer finishes
         body = None
         for _ in range(40):
             status, body = fetch(running.url + "api/semantic/web-demo")
@@ -235,21 +285,17 @@ def test_semantic_service_caches_outside_run_dir_and_serves_api(tmp_path, monkey
         assert ep["title"] == "Submitted candidate attempt #1 for evaluation"
         assert calls["n"] == 1
 
-        # Second request hits cache -> zero additional Driver API calls
+        # Second request hits in-memory gen cache + co-located sidecar -> zero duplicate Driver API calls
         status2, body2 = fetch(running.url + "api/semantic/web-demo")
         assert status2 == 200
         assert body2["episodes"][0]["summarized_by"] == "driver_llm"
         assert calls["n"] == 1
 
-        # Unknown run returns 404
         st404, _ = fetch(running.url + "api/semantic/no-such-run")
         assert st404 == 404
     finally:
         running.stop()
 
-    # Cache wrote outside run_dir; run_dir was never mutated
-    assert list(cache_dir.glob("*.json"))
-    after_files = sorted(str(p.relative_to(run)) for p in run.rglob("*"))
-    assert after_files == before_files
-    # Page wires the semantic endpoint and default Semantic Story toggle
-    assert "api/semantic/" in PAGE and "Semantic Story" in PAGE
+    # Co-located sidecar written beside monitor_trajectory.jsonl
+    assert (run / SIDECAR_FILENAME).is_file()
+    assert "api/semantic/" in PAGE and "Summary" in PAGE and "tl-item" in PAGE

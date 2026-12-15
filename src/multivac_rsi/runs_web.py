@@ -616,6 +616,10 @@ class Service:
         catalog.can_release = self.allow_release
         # Requests answer from the last pass; this thread reads the runs root (Catalog.ensure).
         catalog.start_refresher()
+        # Proactively index live runs' semantic episodes into monitor_semantic.jsonl in the background
+        # so opening the UI hits pre-cached summaries instead of computing on request.
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            catalog.semantic().start_watcher(catalog)
         self.server = Quiet((host, port), _handler(self))
         self.host, self.port = self.server.server_address[:2]
         self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": STOP_POLL_S},
@@ -938,11 +942,16 @@ def _handler(service: Service):
                         return
                 summarize = (query.get("summarize") or ["1"])[0] not in ("0", "false", "no")
                 refresh = (query.get("refresh") or ["0"])[0] in ("1", "true", "yes")
+                try:
+                    raw_limit = int((query.get("limit") or ["50"])[0])
+                except ValueError:
+                    raw_limit = 50
+                limit = None if raw_limit <= 0 else raw_limit
                 with self.catalog.lock:
                     is_live = facts.path in self.catalog.running
                 feed = self.catalog.activity().feed(where)
                 answer = self.catalog.semantic().build_view(
-                    where, feed, summarize=summarize, refresh=refresh, is_live=is_live
+                    where, feed, summarize=summarize, refresh=refresh, is_live=is_live, limit=limit
                 )
                 self._json(200, {"child": child_id, **answer})
                 return
@@ -1833,80 +1842,85 @@ ol.laps li:last-child { border-bottom: none; }
   padding: 4px 12px; border-radius: 999px;
 }
 .mode-switch button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
-.sem-status-bar {
-  display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: space-between;
-  background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
-  padding: 9px 14px; margin: 6px 0 14px; font-size: 12px; color: var(--soft);
+/* Quiet editorial lab-notebook trajectory list (hairline-ruled, zero colored stripe cards). */
+.sem-meta-bar {
+  display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; justify-content: space-between;
+  padding: 4px 2px 10px; border-bottom: 1px solid var(--line); margin-bottom: 2px;
+  font-family: var(--mono); font-size: 11.5px; color: var(--faint);
 }
-.sem-status-bar .ai-tag {
-  display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 11px;
-  font-weight: 600; color: var(--accent-ink); background: var(--accent-bg);
-  border: 1px solid var(--accent-warm); border-radius: 999px; padding: 2px 9px;
+.sem-meta-actions { display: inline-flex; gap: 12px; align-items: center; }
+.sem-meta-actions button.subtle {
+  background: none; border: none; padding: 0; border-radius: 0; font-family: var(--mono);
+  font-size: 11.5px; color: var(--soft); font-weight: 500;
 }
-.sem-status-bar .ai-tag.auto {
-  color: var(--soft); background: var(--sub); border-color: var(--line-strong);
-}
-/* Semantic Trajectory Story Cards. */
+.sem-meta-actions button.subtle:hover { color: var(--ink); text-decoration: underline; background: none; }
 .sem-stream {
-  max-height: calc(100vh - var(--head) - 185px); overflow: auto; padding-right: 6px;
-  display: flex; flex-direction: column; gap: 12px;
+  max-height: calc(100vh - var(--head) - 175px); overflow: auto; padding-right: 6px;
 }
-.sem-card {
-  background: var(--bg); border: 1px solid var(--line); border-left: 3.5px solid var(--accent);
-  border-radius: 10px; padding: 14px 16px; box-shadow: 0 2px 10px rgb(15 23 42 / 0.03);
-  transition: border-color .15s, box-shadow .15s;
+.tl-item {
+  display: grid; grid-template-columns: 128px minmax(0, 1fr); gap: 8px 20px;
+  padding: 15px 2px; border-bottom: 1px solid var(--line); align-items: start;
 }
-.sem-card:hover { box-shadow: 0 4px 16px rgb(15 23 42 / 0.06); }
-.sem-card.phase-observe { border-left-color: var(--observe); }
-.sem-card.phase-change { border-left-color: var(--change); }
-.sem-card.phase-experiment { border-left-color: var(--experiment); }
-.sem-card.phase-layer { border-left-color: var(--layer); }
-.sem-head {
-  display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; margin-bottom: 7px;
-  font-family: var(--mono); font-size: 11px; color: var(--faint);
+.tl-item:last-child { border-bottom: none; }
+@media (max-width: 720px) { .tl-item { grid-template-columns: minmax(0, 1fr); gap: 4px; } }
+.tl-rail {
+  font-family: var(--mono); font-size: 11px; line-height: 1.55; color: var(--faint);
+  font-variant-numeric: tabular-nums; padding-top: 2px;
 }
-.sem-phase {
-  display: inline-block; padding: 1px 8px; border-radius: 999px; font-weight: 700;
-  font-size: 10px; letter-spacing: .06em; text-transform: uppercase;
+.tl-when { color: var(--soft); display: block; }
+.tl-phase {
+  display: inline-flex; align-items: center; gap: 6px; margin-top: 3px;
+  color: var(--soft); font-size: 11px; letter-spacing: .01em;
 }
-.sem-phase.observe { color: var(--observe); background: var(--observe-bg); border: 1px solid var(--observe); }
-.sem-phase.change { color: var(--change); background: var(--change-bg); border: 1px solid var(--change); }
-.sem-phase.experiment { color: var(--accent-ink); background: var(--accent-bg); border: 1px solid var(--accent-warm); }
-.sem-phase.layer { color: var(--layer); background: var(--layer-bg); border: 1px solid var(--layer); }
-.sem-badges { margin-left: auto; display: inline-flex; flex-wrap: wrap; gap: 5px; align-items: center; }
-.sem-chip {
-  display: inline-block; padding: 1px 8px; border-radius: 999px; font-family: var(--mono);
-  font-size: 10.5px; font-weight: 600; border: 1px solid var(--line); background: var(--surface); color: var(--soft);
+.tl-dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; flex: 0 0 auto; background: var(--faint); }
+.tl-dot.observe { background: var(--observe); }
+.tl-dot.change { background: var(--change); }
+.tl-dot.experiment { background: var(--experiment); }
+.tl-dot.layer { background: var(--layer); }
+.tl-sub { display: block; margin-top: 2px; color: var(--faint); font-size: 10.5px; }
+.tl-body { min-width: 0; }
+.tl-head {
+  display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; justify-content: space-between;
+  margin-bottom: 4px;
 }
-.sem-chip.driver { color: var(--accent-ink); background: var(--accent-bg); border-color: var(--accent-warm); }
-.sem-chip.up { color: var(--up); background: var(--up-bg); border-color: var(--up); }
-.sem-chip.running { color: var(--live); background: var(--live-bg); border-color: var(--live); }
-.sem-chip.bad { color: var(--bad); background: var(--bad-bg); border-color: var(--bad); }
-.sem-title {
-  margin: 0 0 6px; font-size: 15px; font-weight: 700; line-height: 1.35;
+.tl-title {
+  margin: 0; font-size: 14.5px; font-weight: 600; line-height: 1.4;
   color: var(--ink); letter-spacing: -0.01em;
 }
-.sem-summary {
-  margin: 0 0 8px; font-size: 13.5px; line-height: 1.6; color: var(--ink-soft);
+.tl-metrics {
+  font-family: var(--mono); font-size: 11.5px; color: var(--soft);
+  display: inline-flex; gap: 10px; align-items: baseline; white-space: nowrap;
 }
-.sem-highlights {
-  margin: 0 0 8px; padding-left: 18px; color: var(--soft); font-size: 12.5px; line-height: 1.5;
+.tl-score { font-weight: 600; color: var(--ink); }
+.tl-score.up { color: var(--up); }
+.tl-live { color: var(--live); font-weight: 600; }
+.tl-err { color: var(--bad); font-weight: 600; }
+.tl-summary {
+  margin: 0; font-size: 13.5px; line-height: 1.62; color: var(--ink-soft);
 }
-.sem-highlights li { margin: 2px 0; }
-.sem-artifacts { display: flex; flex-wrap: wrap; gap: 5px; margin: 6px 0 8px; }
-.sem-artifacts code {
-  font-family: var(--mono); font-size: 11px; color: var(--ink-soft); background: var(--sub);
-  border: 1px solid var(--line); border-radius: 5px; padding: 1px 7px;
+.tl-points {
+  list-style: none; margin: 7px 0 0; padding: 0; font-size: 12.5px; line-height: 1.55; color: var(--soft);
 }
-.sem-steps {
-  border-top: 1px solid var(--line); padding-top: 7px; margin-top: 6px; font-size: 12px;
+.tl-points li { position: relative; padding-left: 14px; margin: 2px 0; }
+.tl-points li::before { content: "—"; position: absolute; left: 0; color: var(--line-strong); }
+.tl-files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+.tl-files code {
+  font-family: var(--mono); font-size: 11px; color: var(--soft); background: var(--sub);
+  border-radius: 4px; padding: 1px 6px;
 }
-.sem-steps summary { font-family: var(--mono); font-size: 11px; color: var(--faint); }
-.sem-steps summary:hover { color: var(--accent); }
+.tl-steps { margin: 8px 0 0; }
+.tl-steps summary {
+  font-family: var(--mono); font-size: 11px; color: var(--faint); font-weight: 400;
+  list-style: none; display: inline-flex; align-items: center; gap: 5px;
+}
+.tl-steps summary::-webkit-details-marker { display: none; }
+.tl-steps summary::before { content: "+"; font-weight: 600; color: var(--faint); }
+.tl-steps[open] summary::before { content: "−"; }
+.tl-steps summary:hover { color: var(--ink); }
 .sem-raw-list {
-  list-style: none; margin: 8px 0 0; padding: 0; font-family: var(--mono); font-size: 11px;
-  max-height: 280px; overflow: auto; background: var(--surface); border: 1px solid var(--line);
-  border-radius: 8px; padding: 6px 10px;
+  list-style: none; margin: 8px 0 0; font-family: var(--mono); font-size: 11px;
+  max-height: 260px; overflow: auto; background: var(--surface); border: 1px solid var(--line);
+  border-radius: 6px; padding: 6px 10px;
 }
 .sem-raw-list li {
   padding: 4px 0; border-bottom: 1px solid var(--line); color: var(--ink-soft);
@@ -1914,8 +1928,15 @@ ol.laps li:last-child { border-bottom: none; }
 }
 .sem-raw-list li:last-child { border-bottom: none; }
 .sem-raw-list .r-time { color: var(--faint); margin-right: 6px; }
-.sem-raw-list .r-op { color: var(--accent); font-weight: 600; margin-right: 6px; }
+.sem-raw-list .r-op { color: var(--ink); font-weight: 600; margin-right: 6px; }
 .sem-raw-list .r-bad { color: var(--bad); font-weight: 700; }
+.tl-more {
+  padding: 14px 2px 4px; text-align: center;
+}
+.tl-more button {
+  font-family: var(--mono); font-size: 11.5px; color: var(--soft); background: var(--surface);
+  border: 1px solid var(--line); padding: 5px 14px;
+}
 /* Raw activity stream (preserved when toggled to Raw Events or Replay). */
 .stream {
   max-height: calc(100vh - var(--head) - 185px); overflow: auto; padding: 8px 12px;
@@ -3278,7 +3299,7 @@ async function loadOverview() {
 // drawn dashed and called inferred.
 const conv = { name: "", child: null, gen: 0, ui: null, detail: null, filter: null, busy: false,
                note: "", picked: null, asked: 0, mode: "semantic", newestFirst: true,
-               semantic: null, semanticBusy: false, semanticLastPoll: 0 };
+               semantic: null, semanticBusy: false, semanticLastPoll: 0, semanticLimit: 50 };
 
 function convPlace() {
   const loop = conv.detail && conv.detail.cycle;
@@ -3363,9 +3384,9 @@ function drawSemanticStream() {
   const bar = document.getElementById("conv-sem-bar");
   if (!box || !bar) return;
   const data = conv.semantic;
-  if (!data) {
-    bar.innerHTML = `<span>Analyzing run activity and requesting Driver semantic summaries…</span>`;
-    box.innerHTML = `<div class="card"><p class="note">Building semantic episodes from activity logs…</p></div>`;
+  if (!data || data.pending) {
+    bar.innerHTML = `<span>Reading log archive…</span>`;
+    box.innerHTML = `<p class="note" style="padding:12px 2px">Loading cached trajectory entries…</p>`;
     return;
   }
   if (data.error) {
@@ -3373,87 +3394,89 @@ function drawSemanticStream() {
     box.innerHTML = "";
     return;
   }
-  if (data.pending) {
-    bar.innerHTML = `<span>Reading run trace archives…</span>`;
-    box.innerHTML = `<div class="card"><p class="note">Reading run files in background…</p></div>`;
-    return;
-  }
   const llm = data.llm || {};
   const allEps = data.episodes || [];
+  const totalEps = data.total_episodes != null ? data.total_episodes : allEps.length;
   const shown = allEps.filter(ep => !conv.filter || ep.phase === conv.filter);
   const ordered = conv.newestFirst ? shown.slice().reverse() : shown.slice();
 
-  const tagClass = llm.enabled ? "ai-tag" : "ai-tag auto";
-  const tagText = llm.enabled
-    ? `Driver AI · ${llm.model || "driver"}${llm.pending ? ` · summarizing ${llm.pending}…` : ` · ${llm.cached || 0}/${llm.total || 0} summarized`}`
-    : `Heuristic summary${llm.reason ? " · " + llm.reason : ""}`;
-  const foldedText = `${big(data.total_raw_rows || 0)} raw events → ${allEps.length} semantic episodes`
-    + (data.folded_polls ? ` (${big(data.folded_polls)} polls folded)` : "");
-  bar.innerHTML = `<div class="row" style="margin:0"><span class="${tagClass}">${esc(tagText)}</span>`
-    + `<span>${esc(foldedText)}</span></div>`
-    + `<div class="row" style="margin:0">`
-    + (llm.last_error ? `<span class="error" title="${esc(llm.last_error)}">summary warning</span>` : "")
-    + `<button id="sem-order" title="Toggle episode order">${conv.newestFirst ? "Newest first" : "Oldest first"}</button>`
-    + (llm.enabled ? `<button id="sem-refresh" title="Refresh Driver AI summaries">Refresh AI</button>` : "")
-    + `</div>`;
+  const metaBits = [
+    `${totalEps} episode${totalEps === 1 ? "" : "s"}`,
+    data.folded_polls ? `${big(data.folded_polls)} polls folded` : "",
+    llm.enabled && llm.cached ? `${llm.cached}/${llm.total || totalEps} indexed` : "",
+    llm.pending ? `indexing ${llm.pending}…` : "",
+  ].filter(Boolean).join(" · ");
+
+  bar.innerHTML = `<span>${esc(metaBits)}</span>`
+    + `<span class="sem-meta-actions">`
+    + (llm.last_error ? `<span class="error" title="${esc(llm.last_error)}">index error</span>` : "")
+    + `<button class="subtle" id="sem-order">${conv.newestFirst ? "newest first ↓" : "oldest first ↑"}</button>`
+    + (llm.enabled ? `<button class="subtle" id="sem-refresh" title="Re-index uncached entries">re-index</button>` : "")
+    + `</span>`;
   const orderBtn = document.getElementById("sem-order");
   if (orderBtn) orderBtn.addEventListener("click", () => { conv.newestFirst = !conv.newestFirst; drawSemanticStream(); });
   const refBtn = document.getElementById("sem-refresh");
   if (refBtn) refBtn.addEventListener("click", () => pollSemantic(true));
 
   if (!ordered.length) {
-    box.innerHTML = `<div class="card"><p class="note">No semantic episodes match the current filter.</p></div>`;
+    box.innerHTML = `<p class="note" style="padding:12px 2px">No episodes match the selected phase.</p>`;
     return;
   }
 
-  const openIds = new Set([...box.querySelectorAll("details.sem-steps[open]")].map(d => d.dataset.ep));
+  const openIds = new Set([...box.querySelectorAll("details.tl-steps[open]")].map(d => d.dataset.ep));
 
-  box.innerHTML = ordered.map(ep => {
+  const itemsHtml = ordered.map(ep => {
     const phase = ep.phase || "observe";
-    const kicker = [
-      `#${ep.index}`,
-      ep.lap != null ? `LAP ${ep.lap}` : "",
-      ep.started_at ? isoWhen(ep.started_at) : "",
+    const subBits = [
+      ep.lap != null ? `lap ${ep.lap}` : `#${ep.index}`,
       ep.duration_s ? fmtDur(ep.duration_s) : "",
-      `${ep.event_count || 0} steps`,
     ].filter(Boolean).join(" · ");
-    const badges = [];
+
+    const metrics = [];
     if (ep.score) {
       const sc = ep.score;
-      badges.push(`<span class="sem-chip ${sc.improved ? "up" : ""}">Attempt #${esc(sc.index)} · ${esc(fmt(sc.score))}${sc.improved ? " ↑" : ""}</span>`);
+      metrics.push(`<span class="tl-score ${sc.improved ? "up" : ""}">#${esc(sc.index)} · ${esc(fmt(sc.score))}${sc.improved ? " ↑" : ""}</span>`);
     }
-    if (ep.status === "running") badges.push(`<span class="sem-chip running">ACTIVE</span>`);
-    if (ep.failed_count > 0) badges.push(`<span class="sem-chip bad">${esc(ep.failed_count)} err</span>`);
-    if (ep.summarized_by === "driver_llm") {
-      badges.push(`<span class="sem-chip driver" title="Summarized by run driver ${esc(ep.summary_model || llm.model || "")}">Driver AI</span>`);
-    } else {
-      badges.push(`<span class="sem-chip" title="Instant heuristic summary">Auto</span>`);
-    }
+    if (ep.status === "running") metrics.push(`<span class="tl-live">live</span>`);
+    if (ep.failed_count > 0) metrics.push(`<span class="tl-err">${esc(ep.failed_count)} failed</span>`);
+
     const hlHtml = (ep.highlights && ep.highlights.length)
-      ? `<ul class="sem-highlights">${ep.highlights.map(h => `<li>${esc(h)}</li>`).join("")}</ul>` : "";
+      ? `<ul class="tl-points">${ep.highlights.map(h => `<li>${esc(h)}</li>`).join("")}</ul>` : "";
     const artHtml = (ep.artifacts && ep.artifacts.length)
-      ? `<div class="sem-artifacts">${ep.artifacts.map(a => `<code>${esc(a)}</code>`).join("")}</div>` : "";
+      ? `<div class="tl-files">${ep.artifacts.map(a => `<code>${esc(a)}</code>`).join("")}</div>` : "";
     const steps = ep.raw_steps || [];
-    const drawerLabel = `Inspect ${steps.length} underlying step${steps.length === 1 ? "" : "s"}`
-      + (ep.folded_polls ? ` · ${ep.folded_polls} status polls folded` : "");
-    const stepsHtml = steps.length ? `<details class="sem-steps" data-ep="${esc(ep.episode_id)}"${openIds.has(ep.episode_id) ? " open" : ""}>`
+    const drawerLabel = `${steps.length} step${steps.length === 1 ? "" : "s"}`
+      + (ep.folded_polls ? ` · ${ep.folded_polls} polls folded` : "");
+    const stepsHtml = steps.length ? `<details class="tl-steps" data-ep="${esc(ep.episode_id)}"${openIds.has(ep.episode_id) ? " open" : ""}>`
       + `<summary>${esc(drawerLabel)}</summary><ul class="sem-raw-list">`
       + steps.map(s => `<li><span class="r-time">${esc(s.ts ? String(s.ts).slice(11, 19) : "")}</span>`
         + `<span class="r-op">${esc((s.name || s.kind || "step"))}</span>`
         + (s.status === "failed" ? `<span class="r-bad">[failed] </span>` : "")
         + `${esc(s.target || s.snippet || "")}</li>`).join("")
       + `</ul></details>` : "";
-    return `<article class="sem-card phase-${esc(phase)}">
-      <div class="sem-head">
-        <span class="sem-phase ${esc(phase)}">${esc(phase)}</span>
-        <span>${esc(kicker)}</span>
-        <span class="sem-badges">${badges.join("")}</span>
+
+    return `<article class="tl-item">
+      <div class="tl-rail">
+        <span class="tl-when">${esc(ep.started_at ? isoWhen(ep.started_at) : "—")}</span>
+        <span class="tl-phase"><i class="tl-dot ${esc(phase)}"></i>${esc(phase)}</span>
+        <span class="tl-sub">${esc(subBits)}</span>
       </div>
-      <h4 class="sem-title">${esc(ep.title || "Episode")}</h4>
-      <p class="sem-summary">${esc(ep.summary || "")}</p>
-      ${hlHtml}${artHtml}${stepsHtml}
+      <div class="tl-body">
+        <div class="tl-head">
+          <h4 class="tl-title">${esc(ep.title || "Episode")}</h4>
+          ${metrics.length ? `<span class="tl-metrics">${metrics.join("")}</span>` : ""}
+        </div>
+        <p class="tl-summary">${esc(ep.summary || "")}</p>
+        ${hlHtml}${artHtml}${stepsHtml}
+      </div>
     </article>`;
   }).join("");
+
+  const moreHtml = data.truncated
+    ? `<div class="tl-more"><button id="sem-more">Show all ${esc(totalEps)} episodes</button></div>` : "";
+  box.innerHTML = itemsHtml + moreHtml;
+  const moreBtn = document.getElementById("sem-more");
+  if (moreBtn) moreBtn.addEventListener("click", () => { conv.semanticLimit = 0; pollSemantic(false); });
 }
 
 async function pollSemantic(forceRefresh) {
@@ -3463,12 +3486,17 @@ async function pollSemantic(forceRefresh) {
   try {
     const qs = [];
     if (conv.child) qs.push("child=" + encodeURIComponent(conv.child));
+    if (conv.semanticLimit != null) qs.push("limit=" + encodeURIComponent(conv.semanticLimit));
     if (forceRefresh) qs.push("refresh=1");
     const data = await api(`api/semantic/${encodeURIComponent(conv.name)}` + (qs.length ? "?" + qs.join("&") : ""));
     if (asked !== conv.asked) return;
     conv.semantic = data;
     conv.semanticLastPoll = Date.now();
     drawSemanticStream();
+    // Fast retry during cold initial archive read so first paint lands immediately
+    if (data && data.pending) {
+      setTimeout(() => { if (asked === conv.asked) pollSemantic(false); }, 700);
+    }
   } catch (error) {
     if (asked === conv.asked) {
       conv.semantic = { error: error.message };
@@ -3495,6 +3523,7 @@ function startReading(child) {
   conv.semantic = null;
   conv.semanticBusy = false;
   conv.semanticLastPoll = 0;
+  conv.semanticLimit = 50;
   conv.asked += 1;
   const stream = document.getElementById("conv-stream");
   stream.innerHTML = "";
@@ -3597,12 +3626,12 @@ function openConversation(name) {
             <button data-block="layer" aria-pressed="false">layer</button>
           </div>
           <div class="mode-switch" id="conv-mode" role="group" aria-label="trajectory view mode">
-            <button data-mode="semantic" aria-pressed="true">Semantic Story</button>
-            <button data-mode="raw" aria-pressed="false">Raw Events</button>
+            <button data-mode="semantic" aria-pressed="true">Summary</button>
+            <button data-mode="raw" aria-pressed="false">Raw log</button>
           </div>
         </div>
         <div id="conv-semantic-wrap">
-          <div class="sem-status-bar" id="conv-sem-bar">Analyzing trajectory…</div>
+          <div class="sem-meta-bar" id="conv-sem-bar">Loading cached trajectory…</div>
           <div class="sem-stream" id="conv-semantic"></div>
         </div>
         <div id="conv-raw-wrap" hidden>

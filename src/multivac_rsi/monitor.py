@@ -673,9 +673,10 @@ def _payload_label(workroot: Path, payload: Path | None) -> str | None:
 class TrajectoryJournal:
     """Append-only replay of one RSI session. No gold, no secrets, no weight bytes."""
 
-    def __init__(self, path: Path, *, render_md: bool = True) -> None:
+    def __init__(self, path: Path, *, render_md: bool = True, semantic_indexer: Any = None) -> None:
         self.path = Path(path)
         self.render_md = render_md
+        self._semantic_indexer = semantic_indexer
         self._lock = threading.Lock()
         self._texts_lock = threading.Lock()
         self._kept: set[str] | None = None
@@ -827,6 +828,11 @@ class TrajectoryJournal:
                 fh.write(line)
             if self.render_md:
                 self.path.with_suffix(".md").write_text(self.render(), encoding="utf-8")
+        if self._semantic_indexer is not None:
+            try:
+                self._semantic_indexer.notify_event(str(event))
+            except Exception:  # noqa: BLE001 - write-time semantic indexing never disturbs run logging
+                pass
         return row
 
     def load(self) -> list[dict[str, Any]]:

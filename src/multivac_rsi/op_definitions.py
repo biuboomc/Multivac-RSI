@@ -112,7 +112,7 @@ _PROTECTED_SEGMENTS = ("checker", "checkers", "heval", "held_out", "heldout", "h
                        "split", "splits", "gold", "evaluator", "evaluator_host", "final_evaluation",
                        "probe_set", "references", "answers")
 _PROTECTED_FILES = ("gate_audit.jsonl", "ledger.jsonl", "monitor_trajectory.jsonl",
-                    "monitor_result.json", "run_config.json", "authority.json")
+                    "monitor_semantic.jsonl", "monitor_result.json", "run_config.json", "authority.json")
 _SEGMENT = re.compile(r"(?:(?<=/)(?P<a>[A-Za-z_-]+)(?=[/'\"\s)]|$))|(?:(?P<b>[A-Za-z_-]+)(?=/))", re.M)
 
 #: What a template may substitute, beside ``{{input:NAME}}`` for a declared input.

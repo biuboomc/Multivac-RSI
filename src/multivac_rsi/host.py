@@ -400,7 +400,7 @@ class Host:
             path_sandbox_roots=sandbox_roots,
             protected_host_paths=[run_dir / name for name in (
                 "control", "task_spec.json", "ledger.jsonl", "archive.jsonl", "monitor_trajectory.jsonl",
-                "compute_device.jsonl",
+                "monitor_semantic.jsonl", "compute_device.jsonl",
             )],
             accounting_group=accounting_root.gateway.accounting_group if accounting_root else None,
             retention_journal=cls._compute_retention_journal(run_dir,budget.ledger,authority,task),
@@ -736,7 +736,16 @@ class Host:
         from multivac_rsi.monitor import TrajectoryJournal
 
         if self._trajectory is None:
-            self._trajectory = TrajectoryJournal(self.run_dir / "monitor_trajectory.jsonl")
+            indexer = None
+            try:
+                from multivac_rsi.activity.semantic import SemanticLogIndexer
+                indexer = SemanticLogIndexer(self.run_dir)
+            except Exception:  # noqa: BLE001
+                indexer = None
+            self._trajectory = TrajectoryJournal(
+                self.run_dir / "monitor_trajectory.jsonl",
+                semantic_indexer=indexer,
+            )
         return self._trajectory
 
     def bind_task_actions(self, actions):

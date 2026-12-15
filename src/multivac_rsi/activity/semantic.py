@@ -1,18 +1,20 @@
-"""Semantic episode segmentation and Driver-backed summarization for run activity.
+"""Semantic episode segmentation and write-time / background Driver summarization.
 
-Turns thousands of low-level tool calls and repetitive status polls into concise,
-scannable semantic episodes ("what the agent investigated, changed, or tested")
-while preserving collapsible access to the underlying redacted steps.
+Turns low-level tool calls and repetitive status polls into concise, scannable
+semantic episodes persisted beside a run's logs in ``<run_dir>/monitor_semantic.jsonl``
+so opening the monitor UI reads pre-computed summaries immediately rather than
+recomputing or queuing on UI request.
 
 Key guarantees:
-- Read-only with respect to ``<run_dir>``: never writes inside a run directory
-  and never bills summarization requests against a run's token budget/ledger.
-- Persistent disk cache lives under ``${XDG_CACHE_HOME:-~/.cache}/multivac-rsi/semantic_summaries/``.
-- Uses the run's own configured Driver API (``agent.driver`` in ``control/run_config.json``)
-  via :class:`multivac_rsi.agent_driver.OpenAICompatibleDriver` (supporting
-  ``chat_completions``, ``messages``, and ``responses``), with instant deterministic
-  heuristic cards while background LLM summarization catches up.
-- Never leaks credentials or secrets into responses or cache files.
+- Summaries are persisted beside the run's logs (``<run_dir>/monitor_semantic.jsonl``),
+  with automatic fallback to ``${XDG_CACHE_HOME:-~/.cache}/multivac-rsi/semantic_summaries/``
+  if a run directory is read-only.
+- Write-time hook (:class:`SemanticLogIndexer`) attaches to ``TrajectoryJournal`` so new
+  runs summarize episodes incrementally as logs are produced.
+- Proactive background watcher (:meth:`SemanticService.start_watcher`) indexes active runs
+  and their child runs continuously before any browser opens.
+- Never bills summarization requests against a run's token budget/ledger (``budget=None``)
+  and never leaks credentials or secrets into responses or persisted files.
 """
 from __future__ import annotations
 
@@ -22,19 +24,20 @@ import os
 import re
 import threading
 import time
-from collections import Counter
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-from multivac_rsi.activity import instant
+from multivac_rsi.activity import instant, read_run
 from multivac_rsi.activity.feed import Feed
 from multivac_rsi.failure_text import redact as redact_text
 from multivac_rsi.failure_text import secret_values
 
 SCHEMA = "multivac_rsi.activity.semantic.v1"
+SIDECAR_FILENAME = "monitor_semantic.jsonl"
 PROMPT_VERSION = "v2"
 
 #: Gate operations that are pure polling / waiting bookkeeping and should be folded.
@@ -62,13 +65,14 @@ MILESTONE_GATE_NAMES = frozenset({
     "layer.handover",
 })
 
-#: Segment tuning knobs.
+#: Segment & background indexing tuning knobs.
 MAX_EVENTS_PER_EPISODE = 28
 GAP_SPLIT_SECONDS = 2400.0
 MIN_PHASE_EVENTS_BEFORE_SPLIT = 4
 MERGE_MAX_STEPS = 4
 LIVE_TAIL_RESUMMARIZE_COOLDOWN_S = 90.0
-DEFAULT_LLM_BATCH_LIMIT = 18
+MAX_INFLIGHT_PER_RUN = 6
+DEFAULT_WATCHER_INTERVAL_S = 20.0
 LLM_TIMEOUT_S = 45.0
 LLM_MAX_TOKENS = 420
 
@@ -76,17 +80,17 @@ _FILE_RE = re.compile(r"([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.(?:py|sh|json|yam
 _WHITESPACE_RE = re.compile(r"\s+")
 
 _SYSTEM_PROMPT = (
-    "You summarize an AI research agent's execution episode in a Recursive Self-Improvement (RSI) "
-    "monitor UI. Transform low-level tool calls and agent notes into a crisp, high-level semantic "
-    "summary of WHAT the agent was trying to accomplish, WHAT it changed or discovered, and the OUTCOME.\n"
+    "You summarize an AI research agent's execution episode for a clean technical lab notebook. "
+    "Transform low-level tool calls and agent notes into a factual, understated summary of WHAT "
+    "the agent was trying to accomplish, WHAT it changed or discovered, and the OUTCOME.\n"
     "Rules:\n"
     "- Return ONLY valid JSON with keys: \"title\", \"summary\", \"highlights\", \"phase\".\n"
-    "- \"title\": concise 6-14 word editorial headline (no raw bash commands or long paths).\n"
-    "- \"summary\": 1-2 clear sentences describing intent, key finding or modification, and result.\n"
-    "- \"highlights\": array of 2-4 short bullet phrases (each <= 18 words) naming specific hypotheses, "
-    "scripts/components, metrics, or errors.\n"
+    "- \"title\": concise 6-14 word factual headline (no raw bash commands or long paths).\n"
+    "- \"summary\": 1-2 clear, plain sentences describing intent, key change or finding, and result.\n"
+    "- \"highlights\": array of 2-3 short factual bullet phrases (each <= 16 words) naming specific "
+    "hypotheses, scripts/components, metrics, or errors.\n"
     "- \"phase\": one of \"observe\", \"change\", \"experiment\", \"layer\".\n"
-    "- Never invent metrics or outcomes not supported by the events. Keep it scannable and factual."
+    "- Never invent metrics or outcomes not supported by the events. Keep prose crisp and direct."
 )
 
 
@@ -186,7 +190,6 @@ def _is_poll_row(row: Mapping[str, Any]) -> bool:
         return True
     if name == "driver_unsigned_thinking_block":
         return True
-    # Empty ledger-only session_cmd pings without a command target add noise to semantic cards.
     if kind == "platform_cmd" and name == "session_cmd" and not row.get("target") and not _row_text(row):
         return True
     return False
@@ -352,12 +355,10 @@ def _heuristic_summarize(
         highlights.append(f"{len(edits)} code/config modification" + ("s" if len(edits) != 1 else ""))
     if failed_count:
         highlights.append(f"{failed_count} failed command" + ("s" if failed_count != 1 else ""))
-    if folded_polls:
-        highlights.append(f"{folded_polls} status polls folded")
     if not highlights and execs:
         highlights.append(f"{len(execs)} execution step" + ("s" if len(execs) != 1 else ""))
 
-    return _clip(title, 110), _clip(summary, 320), highlights[:4]
+    return _clip(title, 110), _clip(summary, 320), highlights[:3]
 
 
 def _chart_points_for_run(run_dir: Path) -> list[dict[str, Any]]:
@@ -379,8 +380,14 @@ def _chart_points_for_run(run_dir: Path) -> list[dict[str, Any]]:
     return []
 
 
-def _rebuild_bucket(raw_steps: list[dict[str, Any]], raw_rows: list[Mapping[str, Any]], *,
-                    folded_polls: int, lap: int | None, run_key: str) -> dict[str, Any]:
+def _rebuild_bucket(
+    raw_steps: list[dict[str, Any]],
+    raw_rows: list[Mapping[str, Any]],
+    *,
+    folded_polls: int,
+    lap: int | None,
+    run_key: str,
+) -> dict[str, Any]:
     phase_counts = Counter(s.get("phase") or "observe" for s in raw_steps)
     how_counts = Counter(s.get("how_known") or "unknown" for s in raw_steps)
     dominant_phase = phase_counts.most_common(1)[0][0] if phase_counts else "observe"
@@ -525,7 +532,6 @@ def segment_episodes(
 
     flush()
 
-    # Merge tiny adjacent same-phase fragments (e.g. 1-step lease execs separated by long GPU jobs)
     merged: list[dict[str, Any]] = []
     for ep in buckets:
         if (
@@ -662,7 +668,6 @@ def _load_site_credentials(site: Mapping[str, Any] | None = None) -> dict[str, s
                 try:
                     site = load_site(paths[0])
                 except Exception:
-                    # Fallback to raw JSON read if optional deployment hooks are not registered.
                     site = json.loads(Path(paths[0]).read_text(encoding="utf-8"))
         except Exception:
             site = None
@@ -681,8 +686,13 @@ def _load_site_credentials(site: Mapping[str, Any] | None = None) -> dict[str, s
 def _read_run_driver_dict(run_dir: Path) -> tuple[dict[str, Any] | None, str]:
     """Read agent.driver and task name from run_dir (or its parent run) control/run_config.json."""
     candidates = [run_dir]
-    if run_dir.name == "run" and run_dir.parent.parent.name == "children":
-        candidates.append(run_dir.parent.parent.parent)
+    cur = run_dir
+    for _ in range(3):
+        if cur.name == "run" and cur.parent.parent.name == "children":
+            cur = cur.parent.parent.parent
+            candidates.append(cur)
+        else:
+            break
     task_name = ""
     for candidate in candidates:
         spec_path = candidate / "task_spec.json"
@@ -720,10 +730,7 @@ def resolve_driver_config(
     site: Mapping[str, Any] | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> tuple[SummaryDriverConfig, str, str]:
-    """Return ``(SummaryDriverConfig, api_key, task_name)``.
-
-    ``api_key`` is returned separately so callers never serialize it into API payloads.
-    """
+    """Return ``(SummaryDriverConfig, api_key, task_name)``."""
     env = os.environ if environ is None else environ
     if str(env.get("MULTIVAC_UI_SUMMARY_DISABLED", "")).strip().lower() in ("1", "true", "yes"):
         return SummaryDriverConfig(enabled=False, reason="disabled by MULTIVAC_UI_SUMMARY_DISABLED"), "", ""
@@ -768,7 +775,7 @@ def resolve_driver_config(
                 output_limit_parameter=output_limit_parameter,
                 api_key_env=api_key_env,
                 reasoning_allowance=reasoning_allowance,
-                reason=f"credential {api_key_env} not available in environment or site profile",
+                reason=f"credential {api_key_env} not available",
             ),
             "",
             task_name,
@@ -846,7 +853,7 @@ def _parse_summary_json(raw: str) -> dict[str, Any] | None:
             clipped = _clip(item, 140)
             if clipped:
                 highlights.append(clipped)
-            if len(highlights) >= 4:
+            if len(highlights) >= 3:
                 break
     phase = str(parsed.get("phase") or "").strip().lower()
     if phase not in ("observe", "change", "experiment", "layer"):
@@ -884,7 +891,7 @@ def call_driver_summarize(
         retry_base_delay_s=0.5,
         retry_max_delay_s=2.0,
     )
-    driver = OpenAICompatibleDriver(spec, api_key=api_key, budget=None, purpose='ui_semantic_summary')
+    driver = OpenAICompatibleDriver(spec, api_key=api_key, budget=None, purpose="ui_semantic_summary")
     prompt = _build_episode_prompt(episode, task_name=task_name, prev_title=prev_title)
     reply = driver.complete(prompt, system=_SYSTEM_PROMPT, max_tokens=LLM_MAX_TOKENS)
     parsed = _parse_summary_json(reply)
@@ -901,7 +908,7 @@ def call_driver_summarize(
     return parsed
 
 
-# ------------------------------------------------------------------ Persistent cache & async service
+# ------------------------------------------------------------------ Co-located sidecar + fallback cache
 
 def default_cache_dir() -> Path:
     base = os.environ.get("XDG_CACHE_HOME")
@@ -909,58 +916,222 @@ def default_cache_dir() -> Path:
     return root / "multivac-rsi" / "semantic_summaries"
 
 
-class SummaryCache:
-    """Thread-safe persistent JSON cache strictly outside any ``<run_dir>``."""
+def sidecar_path(run_dir: Path) -> Path:
+    """Append-only semantic summary log co-located beside ``monitor_trajectory.jsonl``."""
+    return Path(run_dir) / SIDECAR_FILENAME
 
-    def __init__(self, cache_dir: Path | None = None) -> None:
+
+class SummaryCache:
+    """Thread-safe persistent store backed by ``<run_dir>/monitor_semantic.jsonl``.
+
+    Reads both the co-located ``<run_dir>/monitor_semantic.jsonl`` sidecar AND any
+    legacy external cache entries under ``cache_dir``. Writes append directly to
+    ``<run_dir>/monitor_semantic.jsonl`` when ``write_sidecar=True`` and ``run_dir``
+    is writable, falling back cleanly to ``cache_dir`` if read-only.
+    """
+
+    def __init__(self, cache_dir: Path | None = None, *, write_sidecar: bool = True) -> None:
         self.cache_dir = Path(cache_dir) if cache_dir is not None else default_cache_dir()
+        self.write_sidecar = write_sidecar
         self._lock = threading.Lock()
         self._mem: dict[str, dict[str, dict[str, Any]]] = {}
+        self._sidecar_sig: dict[str, tuple[int, int]] = {}
 
     def _run_bucket_key(self, run_dir: Path) -> str:
         return hashlib.sha256(str(run_dir.resolve()).encode("utf-8")).hexdigest()[:16]
 
-    def _file_for(self, bucket_key: str) -> Path:
+    def _ext_file(self, bucket_key: str) -> Path:
         return self.cache_dir / f"{bucket_key}.json"
 
-    def _load_locked(self, bucket_key: str) -> dict[str, dict[str, Any]]:
-        if bucket_key in self._mem:
+    def _stat_sidecar(self, run_dir: Path) -> tuple[int, int]:
+        p = sidecar_path(run_dir)
+        try:
+            st = p.stat()
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return (0, 0)
+
+    def _load_locked(self, run_dir: Path, bucket_key: str) -> dict[str, dict[str, Any]]:
+        sig = self._stat_sidecar(run_dir)
+        if bucket_key in self._mem and self._sidecar_sig.get(bucket_key) == sig:
             return self._mem[bucket_key]
-        path = self._file_for(bucket_key)
+
         data: dict[str, dict[str, Any]] = {}
-        if path.is_file():
+        # 1. Load external cache entries first (lowest priority)
+        ext = self._ext_file(bucket_key)
+        if ext.is_file():
             try:
-                loaded = json.loads(path.read_text(encoding="utf-8"))
+                loaded = json.loads(ext.read_text(encoding="utf-8"))
                 if isinstance(loaded, dict):
-                    data = {k: v for k, v in loaded.items() if isinstance(k, str) and isinstance(v, dict)}
+                    for k, v in loaded.items():
+                        if isinstance(k, str) and isinstance(v, dict):
+                            data[k] = v
             except (OSError, ValueError):
-                data = {}
+                pass
+
+        # 2. Overlay co-located <run_dir>/monitor_semantic.jsonl (source of truth)
+        sc = sidecar_path(run_dir)
+        if sc.is_file():
+            try:
+                for line in sc.read_text(encoding="utf-8", errors="replace").splitlines():
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(rec, dict) and isinstance(rec.get("entry_key"), str):
+                        data[rec["entry_key"]] = rec
+            except OSError:
+                pass
+
         self._mem[bucket_key] = data
+        self._sidecar_sig[bucket_key] = sig
         return data
 
     def get(self, run_dir: Path, entry_key: str) -> dict[str, Any] | None:
         bucket_key = self._run_bucket_key(run_dir)
         with self._lock:
-            hit = self._load_locked(bucket_key).get(entry_key)
+            hit = self._load_locked(run_dir, bucket_key).get(entry_key)
             return dict(hit) if hit is not None else None
+
+    def sidecar_signature(self, run_dir: Path) -> tuple[int, int]:
+        return self._stat_sidecar(run_dir)
 
     def put(self, run_dir: Path, entry_key: str, value: dict[str, Any]) -> None:
         bucket_key = self._run_bucket_key(run_dir)
+        record = {
+            "schema": SCHEMA,
+            "entry_key": entry_key,
+            **dict(value),
+        }
         with self._lock:
-            store = self._load_locked(bucket_key)
-            store[entry_key] = dict(value)
-            try:
-                self.cache_dir.mkdir(parents=True, exist_ok=True)
-                target = self._file_for(bucket_key)
-                tmp = target.with_suffix(".json.tmp")
-                tmp.write_text(json.dumps(store, ensure_ascii=False, indent=2), encoding="utf-8")
-                tmp.replace(target)
-            except OSError:
-                pass
+            store = self._load_locked(run_dir, bucket_key)
+            store[entry_key] = record
+            wrote_sidecar = False
+            if self.write_sidecar and run_dir.is_dir():
+                try:
+                    sc = sidecar_path(run_dir)
+                    with sc.open("a", encoding="utf-8") as fh:
+                        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+                    self._sidecar_sig[bucket_key] = self._stat_sidecar(run_dir)
+                    wrote_sidecar = True
+                except OSError:
+                    wrote_sidecar = False
+            if not wrote_sidecar:
+                try:
+                    self.cache_dir.mkdir(parents=True, exist_ok=True)
+                    target = self._ext_file(bucket_key)
+                    tmp = target.with_suffix(".json.tmp")
+                    tmp.write_text(json.dumps(store, ensure_ascii=False, indent=2), encoding="utf-8")
+                    tmp.replace(target)
+                except OSError:
+                    pass
 
+
+# ------------------------------------------------------------------ Write-time Log Indexer (attached to TrajectoryJournal)
+
+class SemanticLogIndexer:
+    """Write-time non-blocking semantic indexer attached to a run's ``TrajectoryJournal``.
+
+    As substantive events are appended to ``monitor_trajectory.jsonl``, triggers
+    an asynchronous background pass that segments newly closed episodes and
+    appends their Driver summaries directly to ``<run_dir>/monitor_semantic.jsonl``.
+    Never blocks ``TrajectoryJournal.append`` and never bills to the run budget.
+    """
+
+    def __init__(
+        self,
+        run_dir: Path,
+        *,
+        summarizer: Callable[..., dict[str, Any]] = call_driver_summarize,
+        min_interval_s: float = 30.0,
+    ) -> None:
+        self.run_dir = Path(run_dir)
+        self._summarizer = summarizer
+        self._min_interval_s = float(min_interval_s)
+        self._cache = SummaryCache(write_sidecar=True)
+        self._lock = threading.Lock()
+        self._dirty = False
+        self._running = False
+        self._last_run = 0.0
+        self._pending_events = 0
+
+    def notify_event(self, event: str) -> None:
+        """Called from ``TrajectoryJournal.append`` when a log line is written."""
+        ev = str(event or "")
+        if ev in POLL_GATE_NAMES or ev == "driver_unsigned_thinking_block":
+            return
+        milestone = ev in MILESTONE_GATE_NAMES or ev in (
+            "submit", "evidence", "training_finished", "round_end", "attempt_scored",
+        )
+        now = time.monotonic()
+        with self._lock:
+            self._pending_events += 1
+            if not milestone and self._pending_events < 6 and (now - self._last_run) < self._min_interval_s:
+                return
+            self._dirty = True
+            if self._running:
+                return
+            self._running = True
+            self._pending_events = 0
+
+        thread = threading.Thread(
+            target=self._drain, name=f"semantic-log-{self.run_dir.name[:16]}", daemon=True
+        )
+        thread.start()
+
+    def _drain(self) -> None:
+        try:
+            while True:
+                with self._lock:
+                    if not self._dirty:
+                        self._running = False
+                        return
+                    self._dirty = False
+                    self._last_run = time.monotonic()
+                self._index_once()
+        except Exception:  # noqa: BLE001 - write-time indexer must never disturb run execution
+            with self._lock:
+                self._running = False
+
+    def _index_once(self) -> None:
+        config, api_key, task_name = resolve_driver_config(self.run_dir)
+        if not config.enabled:
+            return
+        try:
+            data = read_run(self.run_dir)
+        except Exception:
+            return
+        rows = data.get("rows") or []
+        if not rows:
+            return
+        episodes, _stats = segment_episodes(
+            rows,
+            run_key=str(self.run_dir.resolve()),
+            chart_points=_chart_points_for_run(self.run_dir),
+            is_live=True,
+        )
+        # Summarize newly closed episodes (all except the still-open live tail, unless only 1 exists)
+        targets = episodes[:-1] if len(episodes) > 1 else episodes
+        for idx, ep in enumerate(reversed(targets)):
+            ekey = f"{ep['episode_id']}:{config.model}:{PROMPT_VERSION}"
+            if self._cache.get(self.run_dir, ekey) is not None:
+                continue
+            orig_idx = len(targets) - 1 - idx
+            prev_title = targets[orig_idx - 1]["title"] if orig_idx > 0 else ""
+            try:
+                res = self._summarizer(config, api_key, ep, task_name=task_name, prev_title=prev_title)
+                self._cache.put(self.run_dir, ekey, res)
+            except Exception:
+                break
+
+
+# ------------------------------------------------------------------ Console SemanticService (instant read + proactive watcher)
 
 class SemanticService:
-    """Async Driver-backed semantic trajectory service shared by the web console."""
+    """Fast cached semantic reader + proactive background indexer for the web console."""
 
     def __init__(
         self,
@@ -969,21 +1140,40 @@ class SemanticService:
         site_loader: Callable[[], Mapping[str, Any] | None] | None = None,
         summarizer: Callable[..., dict[str, Any]] = call_driver_summarize,
         max_workers: int = 3,
+        write_sidecar: bool = True,
     ) -> None:
-        self.cache = SummaryCache(cache_dir=cache_dir)
+        self.cache = SummaryCache(cache_dir=cache_dir, write_sidecar=write_sidecar)
         self._site_loader = site_loader
         self._summarizer = summarizer
-        self._pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="semantic-ui")
         self._lock = threading.Lock()
+        self._closed = False
         self._in_flight: set[str] = set()
+        self._in_flight_per_run: Counter[str] = Counter()
         self._failed: dict[str, tuple[float, str]] = {}
         self._tail_last_run: dict[str, float] = {}
-        self._closed = False
+        # Priority LIFO queue so whichever run the operator opens or newly writes gets summarized first
+        self._queue: deque[tuple[Path, str, str, SummaryDriverConfig, str, dict[str, Any], str, str]] = deque()
+        self._queue_keys: set[str] = set()
+        self._cond = threading.Condition(self._lock)
+        # In-memory segmented episode cache keyed by run_dir -> (feed_gen, episodes, stats)
+        self._seg_cache: dict[str, tuple[int, list[dict[str, Any]], dict[str, int]]] = {}
+        # Driver config cache keyed by run_dir -> (monotonic_ts, config, api_key, task_name)
+        self._drv_cache: dict[str, tuple[float, SummaryDriverConfig, str, str]] = {}
+        self._workers: list[threading.Thread] = []
+        for i in range(max(1, max_workers)):
+            t = threading.Thread(target=self._worker_loop, name=f"semantic-ui-{i}", daemon=True)
+            t.start()
+            self._workers.append(t)
+        self._watcher: threading.Thread | None = None
+        self._watcher_stop = threading.Event()
 
     def close(self) -> None:
-        with self._lock:
+        self._watcher_stop.set()
+        with self._cond:
             self._closed = True
-        self._pool.shutdown(wait=False, cancel_futures=True)
+            self._queue.clear()
+            self._queue_keys.clear()
+            self._cond.notify_all()
 
     def _entry_key(self, episode_id: str, model: str) -> str:
         return f"{episode_id}:{model}:{PROMPT_VERSION}"
@@ -996,7 +1186,19 @@ class SemanticService:
         except Exception:
             return None
 
-    def _schedule_one(
+    def _resolve_driver_cached(self, run_dir: Path) -> tuple[SummaryDriverConfig, str, str]:
+        key = str(run_dir.resolve())
+        now = time.monotonic()
+        with self._lock:
+            hit = self._drv_cache.get(key)
+            if hit is not None and (now - hit[0]) < 60.0:
+                return hit[1], hit[2], hit[3]
+        cfg, api_key, task_name = resolve_driver_config(run_dir, site=self._load_site())
+        with self._lock:
+            self._drv_cache[key] = (now, cfg, api_key, task_name)
+        return cfg, api_key, task_name
+
+    def _enqueue(
         self,
         run_dir: Path,
         entry_key: str,
@@ -1005,28 +1207,46 @@ class SemanticService:
         episode: dict[str, Any],
         task_name: str,
         prev_title: str,
+        *,
+        front: bool = True,
     ) -> bool:
-        with self._lock:
-            if self._closed or entry_key in self._in_flight:
+        run_key = str(run_dir.resolve())
+        with self._cond:
+            if self._closed or entry_key in self._in_flight or entry_key in self._queue_keys:
+                return False
+            if self._in_flight_per_run[run_key] >= MAX_INFLIGHT_PER_RUN:
                 return False
             prev_fail = self._failed.get(entry_key)
             if prev_fail is not None and (time.monotonic() - prev_fail[0]) < 120.0:
                 return False
-            self._in_flight.add(entry_key)
+            item = (run_dir, run_key, entry_key, config, api_key, episode, task_name, prev_title)
+            if front:
+                self._queue.appendleft(item)
+            else:
+                self._queue.append(item)
+            self._queue_keys.add(entry_key)
+            self._in_flight_per_run[run_key] += 1
+            self._cond.notify()
+            return True
 
-        def run_job() -> None:
+    def _worker_loop(self) -> None:
+        while True:
+            with self._cond:
+                while not self._closed and not self._queue:
+                    self._cond.wait()
+                if self._closed:
+                    return
+                run_dir, run_key, entry_key, config, api_key, episode, task_name, prev_title = self._queue.popleft()
+                self._queue_keys.discard(entry_key)
+                self._in_flight.add(entry_key)
             try:
                 result = self._summarizer(
-                    config,
-                    api_key,
-                    episode,
-                    task_name=task_name,
-                    prev_title=prev_title,
+                    config, api_key, episode, task_name=task_name, prev_title=prev_title,
                 )
                 self.cache.put(run_dir, entry_key, result)
                 with self._lock:
                     self._failed.pop(entry_key, None)
-            except Exception as exc:  # noqa: BLE001 - UI fallback keeps heuristic cards alive
+            except Exception as exc:  # noqa: BLE001
                 all_secrets = secret_values()
                 if api_key:
                     all_secrets = set(all_secrets) | {api_key}
@@ -1036,47 +1256,76 @@ class SemanticService:
             finally:
                 with self._lock:
                     self._in_flight.discard(entry_key)
+                    if self._in_flight_per_run[run_key] > 0:
+                        self._in_flight_per_run[run_key] -= 1
 
-        try:
-            self._pool.submit(run_job)
-            return True
-        except RuntimeError:
-            with self._lock:
-                self._in_flight.discard(entry_key)
-            return False
+    def start_watcher(self, catalog: Any, *, interval_s: float = DEFAULT_WATCHER_INTERVAL_S) -> None:
+        """Proactively index active runs in the background so UI reads hit pre-cached summaries."""
+        with self._lock:
+            if self._watcher is not None and self._watcher.is_alive():
+                return
+            self._watcher_stop.clear()
 
-    def build_view(
-        self,
-        run_dir: Path,
-        feed: Feed,
-        *,
-        summarize: bool = True,
-        refresh: bool = False,
-        is_live: bool = False,
-        max_schedule: int = DEFAULT_LLM_BATCH_LIMIT,
-    ) -> dict[str, Any]:
-        """Build the semantic episode view for ``run_dir`` using its activity ``Feed``."""
+            def loop() -> None:
+                # Brief grace delay after server boot so initial listing completes first
+                if self._watcher_stop.wait(2.0):
+                    return
+                while not self._watcher_stop.is_set():
+                    try:
+                        self._watch_pass(catalog)
+                    except Exception:
+                        pass
+                    if self._watcher_stop.wait(interval_s):
+                        return
+
+            self._watcher = threading.Thread(target=loop, name="semantic-watcher", daemon=True)
+            self._watcher.start()
+
+    def _watch_pass(self, catalog: Any) -> None:
+        with catalog.lock:
+            running_paths = list(catalog.running)
+        if not running_paths:
+            return
+        from multivac_rsi.child_runs import discover_child_runs
+        feeds = catalog.activity()
+        for run_path in running_paths:
+            targets = [run_path]
+            try:
+                children = discover_child_runs(run_path)
+                if children:
+                    deepest = max(children, key=lambda c: getattr(c, "depth", 0))
+                    cpath = getattr(deepest, "path", None)
+                    if cpath is not None:
+                        targets.insert(0, Path(cpath))
+            except Exception:
+                pass
+            for target in targets[:2]:
+                feed = feeds.feed(target)
+                # Warm feed and schedule newest uncached episodes into monitor_semantic.jsonl
+                self.build_view(target, feed, summarize=True, refresh=False, is_live=True, max_schedule=4, front=False)
+
+    def _get_segmented(self, run_dir: Path, feed: Feed, *, is_live: bool) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, int]]:
+        run_key = str(run_dir.resolve())
+        with self._lock:
+            cached = self._seg_cache.get(run_key)
+        # Fast-path: check feed generation without copying all rows when unchanged!
+        if cached is not None:
+            cached_gen = cached[0]
+            delta = feed.answer(cached_gen)
+            if (
+                not delta.get("pending")
+                and not delta.get("error")
+                and delta.get("gen") == cached_gen
+                and not delta.get("rows_upsert")
+                and not delta.get("removed")
+            ):
+                # Deep-copy only lightweight episode dicts so cache overlay never mutates cached template
+                eps_copy = [dict(ep) for ep in cached[1]]
+                return delta, eps_copy, dict(cached[2])
+
         answer = feed.answer(0)
-        if answer.get("pending"):
-            return {
-                "schema": SCHEMA,
-                "pending": True,
-                "episodes": [],
-                "total_raw_rows": 0,
-                "folded_polls": 0,
-                "read_at": answer.get("read_at"),
-                "llm": {"enabled": False, "pending": 0, "cached": 0, "failed": 0},
-            }
-        if answer.get("error"):
-            return {
-                "schema": SCHEMA,
-                "error": answer["error"],
-                "episodes": [],
-                "total_raw_rows": 0,
-                "folded_polls": 0,
-                "read_at": answer.get("read_at"),
-                "llm": {"enabled": False, "pending": 0, "cached": 0, "failed": 0},
-            }
+        if answer.get("pending") or answer.get("error"):
+            return answer, [], {"total_raw_rows": 0, "folded_polls": 0, "episode_count": 0}
 
         upserts = answer.get("rows_upsert") or []
         raw_rows = [item["row"] for item in upserts if isinstance(item, Mapping) and "row" in item]
@@ -1088,13 +1337,53 @@ class SemanticService:
             raw_rows,
             inferred,
             row_ids=row_ids,
-            run_key=str(run_dir.resolve()),
+            run_key=run_key,
             chart_points=chart_points,
             is_live=is_live,
         )
+        gen = int(answer.get("gen") or 0)
+        with self._lock:
+            self._seg_cache[run_key] = (gen, [dict(ep) for ep in episodes], dict(stats))
+        return answer, episodes, stats
 
-        site = self._load_site()
-        config, api_key, task_name = resolve_driver_config(run_dir, site=site)
+    def build_view(
+        self,
+        run_dir: Path,
+        feed: Feed,
+        *,
+        summarize: bool = True,
+        refresh: bool = False,
+        is_live: bool = False,
+        max_schedule: int = MAX_INFLIGHT_PER_RUN,
+        limit: int | None = None,
+        front: bool = True,
+    ) -> dict[str, Any]:
+        """Build the semantic episode view for ``run_dir`` with instant gen-cached reads."""
+        answer, episodes, stats = self._get_segmented(run_dir, feed, is_live=is_live)
+        if answer.get("pending"):
+            return {
+                "schema": SCHEMA,
+                "pending": True,
+                "episodes": [],
+                "total_episodes": 0,
+                "total_raw_rows": 0,
+                "folded_polls": 0,
+                "read_at": answer.get("read_at"),
+                "llm": {"enabled": False, "pending": 0, "cached": 0, "failed": 0},
+            }
+        if answer.get("error"):
+            return {
+                "schema": SCHEMA,
+                "error": answer["error"],
+                "episodes": [],
+                "total_episodes": 0,
+                "total_raw_rows": 0,
+                "folded_polls": 0,
+                "read_at": answer.get("read_at"),
+                "llm": {"enabled": False, "pending": 0, "cached": 0, "failed": 0},
+            }
+
+        config, api_key, task_name = self._resolve_driver_cached(run_dir)
 
         cached_count = 0
         pending_count = 0
@@ -1135,7 +1424,9 @@ class SemanticService:
                 ekey = self._entry_key(ep["episode_id"], config.model)
                 orig_idx = len(episodes) - 1 - rev_idx
                 prev_title = episodes[orig_idx - 1]["title"] if orig_idx > 0 else ""
-                if self._schedule_one(run_dir, ekey, config, api_key, dict(ep), task_name, prev_title):
+                if self._enqueue(
+                    run_dir, ekey, config, api_key, dict(ep), task_name, prev_title, front=front
+                ):
                     scheduled += 1
                     if is_live_tail:
                         with self._lock:
@@ -1146,11 +1437,14 @@ class SemanticService:
                 if not config.model or ep["summarized_by"] == "driver_llm":
                     continue
                 ekey = self._entry_key(ep["episode_id"], config.model)
-                if ekey in self._in_flight:
+                if ekey in self._in_flight or ekey in self._queue_keys:
                     pending_count += 1
                 elif ekey in self._failed:
                     failed_count += 1
                     last_error = self._failed[ekey][1]
+
+        total_eps = len(episodes)
+        returned = episodes[-limit:] if (limit is not None and limit > 0 and len(episodes) > limit) else episodes
 
         return {
             "schema": SCHEMA,
@@ -1158,7 +1452,9 @@ class SemanticService:
             "read_at": answer.get("read_at"),
             "total_raw_rows": stats["total_raw_rows"],
             "folded_polls": stats["folded_polls"],
-            "episodes": episodes,
+            "total_episodes": total_eps,
+            "truncated": len(returned) < total_eps,
+            "episodes": returned,
             "llm": {
                 "enabled": config.enabled,
                 "model": config.model,
@@ -1167,7 +1463,7 @@ class SemanticService:
                 "cached": cached_count,
                 "pending": pending_count,
                 "failed": failed_count,
-                "total": len(episodes),
+                "total": total_eps,
                 "last_error": last_error,
             },
         }

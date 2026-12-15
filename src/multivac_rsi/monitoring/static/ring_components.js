@@ -108,11 +108,11 @@
     }
     const laps = state.laps || [];
     laps.forEach((lap, index) => {
-      const r = R - 18 - index * 9;
-      if (r < 54) return;
+      const r = R - 15 - index * 5.5;
+      if (r < 76) return;
       node("path", { d: arc(C, C, -38, 290, r), fill: "none",
                      stroke: lap.scored ? COLOURS.amber : COLOURS.strong,
-                     "stroke-width": lap.current ? 2.4 : 1.5, opacity: lap.scored ? 0.85 : 0.6 }, svg);
+                     "stroke-width": lap.current ? 2.2 : 1.4, opacity: lap.scored ? 0.85 : 0.55 }, svg);
     });
     for (const block of Object.keys(ARCS)) {
       const [a, b] = ARCS[block];
@@ -138,8 +138,8 @@
                        stroke: inferred ? COLOURS.ink : COLOURS.canvas, "stroke-width": 2,
                        "stroke-dasharray": inferred ? "3 3" : null }, svg);
     }
-    node("text", { x: C, y: C + 52, "text-anchor": "middle", fill: COLOURS.soft,
-                   style: "font:11px ui-monospace,monospace" }, svg,
+    node("text", { x: C, y: C + 48, "text-anchor": "middle", fill: COLOURS.soft,
+                   style: "font:10.5px ui-monospace,monospace" }, svg,
          !place ? "no place known" : place.how_known === "inferred" ? "inferred from the tool call"
            : place.how_known === "defined" ? "platform operation · by definition" : "recorded by the platform");
     return svg;
