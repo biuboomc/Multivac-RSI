@@ -3343,7 +3343,17 @@ function convPlace() {
     const at = (loop.positions || []).find(item => item.position === loop.at);
     return at && at.block ? { block: at.block, how_known: "recorded", position: loop.at } : null;
   }
-  return conv.ui ? conv.ui.lastPlace() : null;
+  const fromUi = conv.ui ? conv.ui.lastPlace() : null;
+  if (fromUi) return fromUi;
+  const eps = (conv.semantic && conv.semantic.episodes) || [];
+  for (let i = eps.length - 1; i >= 0; i -= 1) {
+    const ep = eps[i];
+    if (ep && (ep.phase === "observe" || ep.phase === "change" || ep.phase === "experiment")) {
+      const how = ep.how_known === "inferred" || ep.how_known === "defined" ? ep.how_known : "recorded";
+      return { block: ep.phase, how_known: how };
+    }
+  }
+  return null;
 }
 
 function drawConversationSide() {
@@ -3644,6 +3654,7 @@ async function pollSemantic(forceRefresh) {
     conv.semantic = data;
     conv.semanticLastPoll = Date.now();
     drawSemanticStream();
+    drawConversationSide();
     if (data && data.pending) {
       setTimeout(() => { if (asked === conv.asked) pollSemantic(false); }, 700);
     }
