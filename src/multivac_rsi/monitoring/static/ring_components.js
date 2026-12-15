@@ -100,45 +100,67 @@
    *           laps: [{n, scored, current}], filter: block or null, onBlock(block)}. */
   function ring(svg, state) {
     clear(svg);
-    svg.setAttribute("viewBox", "0 0 360 376");
-    const C = 180, R = 116, place = state.ring;
+    svg.setAttribute("viewBox", "0 0 380 380");
+    const C = 190, R = 106, place = state.ring;
     for (const [a, b] of HANDOFFS) {
-      node("path", { d: arc(C, C, a + 4, b - 4, R), fill: "none", stroke: COLOURS.strong,
-                     "stroke-width": 2.4, "stroke-dasharray": "3 4" }, svg);
+      node("path", { d: arc(C, C, a + 5, b - 5, R), fill: "none", stroke: COLOURS.strong,
+                     "stroke-width": 2, "stroke-dasharray": "2 5" }, svg);
     }
+    /* Minimalist single inner guide track with delicate radial lap ticks (zero nested C-arcs). */
+    const innerR = R - 18;
+    node("path", { d: `M ${C} ${C - innerR} A ${innerR} ${innerR} 0 1 1 ${C} ${C + innerR} A ${innerR} ${innerR} 0 1 1 ${C} ${C - innerR}`,
+                   fill: "none", stroke: COLOURS.line, "stroke-width": 1 }, svg);
     const laps = state.laps || [];
-    laps.forEach((lap, index) => {
-      const r = R - 15 - index * 5.5;
-      if (r < 76) return;
-      node("path", { d: arc(C, C, -38, 290, r), fill: "none",
-                     stroke: lap.scored ? COLOURS.amber : COLOURS.strong,
-                     "stroke-width": lap.current ? 2.2 : 1.4, opacity: lap.scored ? 0.85 : 0.55 }, svg);
-    });
+    if (laps.length) {
+      const shown = laps.slice(-24);
+      const step = 360 / Math.max(shown.length, 12);
+      shown.forEach((lap, index) => {
+        const deg = index * step;
+        const [x0, y0] = point(C, C, deg, innerR - 3.5);
+        const [x1, y1] = point(C, C, deg, innerR + 3.5);
+        node("line", {
+          x1: x0.toFixed(2), y1: y0.toFixed(2), x2: x1.toFixed(2), y2: y1.toFixed(2),
+          stroke: lap.scored ? COLOURS.amber : COLOURS.strong,
+          "stroke-width": lap.current ? 2.2 : (lap.scored ? 1.7 : 1.3),
+          "stroke-linecap": "round",
+          opacity: lap.scored ? 0.9 : 0.65,
+        }, svg);
+      });
+    }
     for (const block of Object.keys(ARCS)) {
       const [a, b] = ARCS[block];
       const here = place && place.block === block;
       const picked = state.filter === block;
-      const path = node("path", { d: arc(C, C, a + 4, b - 4, R), fill: "none", stroke: BLOCKS[block],
-        "stroke-width": here || picked ? 14 : 9, "stroke-linecap": "round", "data-block": block,
-        opacity: state.filter && !picked ? 0.25 : here ? 1 : 0.6, style: "cursor:pointer" }, svg);
-      const [lx, ly] = point(C, C, (a + b) / 2, R + 30);
-      const label = node("text", { x: lx, y: ly + 4, "text-anchor": "middle",
+      const path = node("path", { d: arc(C, C, a + 5, b - 5, R), fill: "none", stroke: BLOCKS[block],
+        "stroke-width": here || picked ? 11 : 7, "stroke-linecap": "round", "data-block": block,
+        opacity: state.filter && !picked ? 0.25 : here ? 1 : 0.55, style: "cursor:pointer" }, svg);
+      const mid = (a + b) / 2;
+      const labelR = block === "observe" ? R + 26 : R + 22;
+      const [lx, ly] = point(C, C, mid, labelR);
+      const anchor = block === "change" ? "start" : block === "experiment" ? "end" : "middle";
+      const label = node("text", { x: lx.toFixed(1), y: (ly + 4).toFixed(1), "text-anchor": anchor,
         fill: here || picked ? COLOURS.ink : COLOURS.faint, "data-block": block,
-        style: "font:600 11px ui-monospace,monospace;letter-spacing:.12em;cursor:pointer" }, svg, block.toUpperCase());
+        style: "font:600 10.5px ui-monospace,monospace;letter-spacing:.11em;cursor:pointer" }, svg, block.toUpperCase());
       if (state.onBlock) [path, label].forEach(e => e.addEventListener("click", () => state.onBlock(block)));
     }
-    node("text", { x: C, y: C - 6, "text-anchor": "middle", fill: COLOURS.faint,
+    node("text", { x: C, y: C - 10, "text-anchor": "middle", fill: COLOURS.faint,
                    style: "font:600 10px ui-monospace,monospace;letter-spacing:.18em" }, svg, "LAP");
-    node("text", { x: C, y: C + 28, "text-anchor": "middle", fill: COLOURS.ink,
-                   style: "font:700 30px system-ui,sans-serif" }, svg, state.lap == null ? "-" : String(state.lap));
+    node("text", { x: C, y: C + 24, "text-anchor": "middle", fill: COLOURS.ink,
+                   style: "font:700 32px system-ui,sans-serif" }, svg, state.lap == null ? "-" : String(state.lap));
+    const scoredCount = laps.filter(l => l && l.scored).length;
+    if (laps.length) {
+      node("text", { x: C, y: C + 44, "text-anchor": "middle", fill: COLOURS.faint,
+                     style: "font:10px ui-monospace,monospace" }, svg,
+           scoredCount + " scored");
+    }
     if (place && ARCS[place.block]) {
       const [a, b] = ARCS[place.block], [x, y] = point(C, C, (a + b) / 2, R);
       const inferred = place.how_known === "inferred";
-      node("circle", { cx: x, cy: y, r: 7, fill: inferred ? COLOURS.canvas : COLOURS.ink,
+      node("circle", { cx: x, cy: y, r: 6.5, fill: inferred ? COLOURS.canvas : COLOURS.ink,
                        stroke: inferred ? COLOURS.ink : COLOURS.canvas, "stroke-width": 2,
                        "stroke-dasharray": inferred ? "3 3" : null }, svg);
     }
-    node("text", { x: C, y: 362, "text-anchor": "middle", fill: COLOURS.faint,
+    node("text", { x: C, y: 360, "text-anchor": "middle", fill: COLOURS.faint,
                    style: "font:10.5px ui-monospace,monospace" }, svg,
          !place ? "no place known" : place.how_known === "inferred" ? "inferred from the tool call"
            : place.how_known === "defined" ? "platform operation · by definition" : "recorded by the platform");
