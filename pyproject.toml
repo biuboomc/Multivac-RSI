@@ -9,7 +9,7 @@ build-backend = "setuptools.build_meta"
 # multivac_rsi.RELEASE_NAME in src/multivac_rsi/__init__.py, and is not a PEP 440 version.
 name = "multivac-rsi"
 version = "0.1.0"
-description = "Multivac-RSI: inner-loop agent-visible layer for an open-ended recursive self-improvement (RSI) research platform, with a pluggable compute compatibility layer."
+description = "Multivac-RSI: enabling general recursive self-improvement with a programmable Unified Loop and mediated Agent Gate across heterogeneous compute, multimodal environments, and evaluators."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }

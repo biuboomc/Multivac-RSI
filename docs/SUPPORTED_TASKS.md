@@ -1,7 +1,7 @@
 # Supported tasks
 
 Every task the platform carries, what the Agent delivers for it, which evaluation plugin scores it, and whether
-it has been run. The [README](../README.md#-same-loop-different-tasks) shows the acceptance matrix; the numbers
+it has been run. The [README](../README.md#empirical-highlights) summarizes the empirical study pillars; the AC002 baseline numbers
 behind it are here and in the [release notes](RELEASE_NOTES.md).
 
 ## The acceptance matrix, with its numbers

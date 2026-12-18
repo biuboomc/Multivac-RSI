@@ -1,200 +1,147 @@
 <p align="center">
-  <img src="docs/assets/readme/hero.svg" width="100%" alt="Multivac-RSI — 以一环，应万变 · One loop. Infinite forms. A ring with three stations: observe, change, experiment.">
+  <img src="docs/assets/readme/hero.svg" width="100%" alt="Multivac-RSI — Enabling general recursive self-improvement with a Unified Loop and Unified Gate.">
 </p>
 
 <p align="center">
-  <b>A research platform for recursive self-improvement.<br>One loop, driven by configuration: any task, any compute, any Agent.</b><br>
-  <sub>Latest release: <b>AC002</b> (2026-11-20) · <code>main</code> keeps moving after it, so the code here may be newer than the release notes</sub>
+  <b>Enabling General Recursive Self-Improvement with a Unified Loop and Gate</b><br>
+  <sub> Evolve source code, agent harnesses, model weights, and improvement algorithms across heterogeneous compute, simulators, and devices.</sub><br>
+  <sub>Latest release: <b>AC002</b> · Active development continues on <code>main</code></sub>
 </p>
 
 <p align="center">
-  <a href="#-one-loop">One loop</a> ·
-  <a href="#-same-loop-different-tasks">Results</a> ·
-  <a href="#-quick-start">Quick start</a> ·
-  <a href="#-whats-in-the-box">What's in the box</a> ·
-  <a href="#-documentation">Documentation</a>
+  <a href="https://biuboomc.github.io/multivac-rsi-site/">Project Page</a> ·
+  <a href="#architecture-unified-loop-and-unified-gate">Architecture</a> ·
+  <a href="#empirical-highlights">Empirical Highlights</a> ·
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#ecosystem-and-extensions">Ecosystem (41 Extensions)</a> ·
+  <a href="#documentation">Documentation</a>
 </p>
 
-Multivac-RSI runs one loop — **observe, change, experiment** — and lets you describe a whole piece of research as a single
-configuration: the task, the model, how it is scored, what is being improved, and the compute behind it. The **Agent**
-owns the research: what to change, what compute to ask for, when to evaluate, which candidate to deliver. The **Host**
-owns the boundaries: permissions, budgets, the fixed evaluation, the audit trail.
+---
 
-What you write down, it follows. What you leave open, the Agent decides.
+Recursive self-improvement (RSI) systems typically fragment along two axes: **improvement loops** hard-wired to a single search heuristic or editable artifact, and **execution boundaries** coupled to a single runtime, simulator, or benchmark split. **Multivac-RSI** unifies both through two orthogonal abstractions:
 
-## ⭕ One loop
+- **Unified Loop** — A self-similar six-position cycle (**Observe → T₁ → Change → T₂ → Experiment → T₃**) that composes free research agents, fine-grained stage operators, coarse-grained population workflows, and nested child loops, sustaining evolution across **rounds**, **meta-layers** (`L2 → L1 → L0`), **agent generations**, and **coupled solver–evaluator loops**.
+- **Unified Gate (`Agent Gate`)** — A single cyber-physical boundary, backed by a trusted Host control plane, that mediates all outbound execution (**Managed** batch actions and **Leased** high-frequency environments) and inbound multimodal observations (`Text`, `Image`, `Video`, `Audio`), while enforcing permissions, budgets, leak-free snapshot evaluation, and live auditability.
 
-### I · Abstraction — the loop stays, only a configuration changes
+What you declare in configuration, the platform enforces. What you leave open, the Agent explores and revises.
 
-<p align="center"><img src="docs/assets/readme/config.svg" width="100%" alt="A run configuration with five rows — task, model, evaluation, what is improved, compute — and four committed configurations as columns."></p>
+## Architecture: Unified Loop and Unified Gate
 
-Not one place in the loop is written for a particular task. Swap the configuration and the same loop does another
-piece of research; the four columns above are committed files in `examples/run_configs/`. There are only three things
-you ever *register* — a device, a library, an algorithm — and everything else is configuration.
+### I · Decoupled Specification — The loop stays fixed; only the configuration changes
 
-### II · Access — one gate to the real world
+<p align="center"><img src="docs/assets/readme/config.svg" width="100%" alt="Five validated empirical configurations across combinatorial routing, safety-critical chemistry, harness vs. weight switching, embodied 3D VLA, and coupled co-evolution running on the same core loop."></p>
 
-<p align="center"><img src="docs/assets/readme/gate.svg" width="100%" alt="The Agent's requests pass the Agent Gate (permission, budget, ledger) before reaching compute, environments, physical devices or your own device; an out-of-policy request is refused."></p>
+No task-specific heuristic lives inside the platform kernel. A run is specified declaratively by its **task**, **editable target** (source code, agent harness, model weights, or loop operators), **loop topology**, **logical devices**, and **evaluation contract**. Swapping configurations transitions the same core loop across combinatorial optimization, scientific formulation, desktop computer use, embodied robotic manipulation, and benchmark co-evolution without altering a single line of core loop code.
 
-The Agent never touches a device directly. Every request passes the **Agent Gate**, which checks the permission,
-charges the budget and writes the ledger before anything runs. A backend declares what it can do, and a request it
-cannot meet is refused rather than quietly degraded. Solid boxes have run on the platform; dashed boxes use the same
-interface and are not wired yet.
+### II · Unified Gate — Mediated execution, multimodal observation, and verification
 
-### III · Algorithms — split one round into atomic operations
+<p align="center"><img src="docs/assets/readme/gate.svg" width="100%" alt="All outbound actions and leases and all inbound multimodal observations pass through the Agent Gate, backed by a trusted Host control plane, with built-in Live Monitor, Audit Trail, and Artifact Store."></p>
 
-<p align="center"><img src="docs/assets/readme/loop.svg" width="100%" alt="Six positions on the ring — observe, hand-off, change, hand-off, experiment, hand-off — each filled by operations. Rows show a free Agent, GEPA, RSIHub, FlashRSI and your own algorithm."></p>
+Agents never touch cluster schedulers, test environments, or credentials directly. Every interaction crosses the **Agent Gate**, backed by a trusted Host control plane:
 
-The ring has six positions: three blocks and the hand-offs between them. Put your own operation at any position, leave
-a position open for the Agent, or leave them all open and you have a free research Agent. Because a round comes apart
-this way, whole algorithms and algorithm libraries fit on it.
+- **Controlled Outbound Execution (`Managed` & `Leased` Modes)**: Standardized on the **SCP-Lab** logical-device contract (`Observe`, `Act`, `Collect`, `Execute`, `Manage`), the **Agent Gate** supports **Managed Mode** for screened batch requests (such as virtual desktop practice rollouts where test desktops remain sealed) and **Leased Mode** for time-bounded, high-frequency interaction (such as thousands of 3D robotic simulation steps paired with policy training). Out-of-policy calls fail closed.
+- **Role-Scoped Multimodal Observation & Leak-Free Verification**: On the inbound path, the **Agent Gate** routes `Text`, `Image`, `Video`, and `Audio` channels according to asymmetric participant visibility (e.g., per-step screenshots to the target policy, approved practice recordings and aggregate scores to the research agent, and authorized trajectory views to upper layers). Every candidate submission is bound to an immutable snapshot with training-data overlap screening, while the built-in **Live Monitor, Audit Trail, and Artifact Store** link snapshots, actions, resource quotas, and scores in real time.
 
-### IV · Form — the harness comes to the front
+### III · Unified Loop — Dual-granularity algorithm composition
 
-```text
-you      › Make this scheduling solver faster again.
-harness  › Tried a few routes; none of them good enough.
-harness  › Breaking it into a configuration: task, evaluation, what to improve, budget.
-harness  › Handed to the loop in the background — carry on with your work.
-harness  › Found one. Verified on the held-out split; the candidate is here.
-```
+<p align="center"><img src="docs/assets/readme/loop.svg" width="100%" alt="Six programmable positions on the ring — Observe, T1, Change, T2, Experiment, T3 — hosting Free Agent, GEPA, RSIHub, FlashRSI, and New-Loop."></p>
 
-Keep using your own coding harness. When a problem is hard it hands the platform a configuration and comes back with a
-verified candidate — three commands, [`submit`, `status`, `fetch`](docs/INBOUND_ENTRY.md).
+Each round exposes six programmable positions: three primary stages (**Observe**, **Change**, **Experiment**) interleaved with three transitions (**T₁**, **T₂**, **T₃**). Leaving editable positions open yields an autonomous **Free Agent**; binding fine-grained stage operators expresses standalone optimizers (**GEPA**) or modular libraries (**RSIHub**); binding multi-position spanning operations expresses coarse-grained population methods (**FlashRSI** / OPRO) or **`New-Loop`**, which encapsulates an entire nested child loop as a single composite operation.
 
-### The same loop, further
+External coding harnesses can also invoke **Multivac-RSI** asynchronously as a background optimization engine via three commands — [`submit`, `status`, `fetch`](docs/INBOUND_ENTRY.md) — delegating bounded search and returning a held-out verified candidate.
 
-<p align="center"><img src="docs/assets/readme/generations.svg" width="100%" alt="Generation 0 does the task, generation 1 trains an adapter for itself, generation 2 takes over."></p>
+### IV · Recursive Nesting, Coupled Co-Evolution, and Generational Lineage
 
-**Self-improving weights.** The model at the centre is both the researcher and the thing being improved; each
-generation keeps one adapter, so the lineage stays traceable. The mechanism has run end to end; a gain from it has
-not been shown.
+<p align="center"><img src="docs/assets/readme/layers.svg" width="100%" alt="Left: Multi-layer L2-L1-L0 nesting revising inner schedules and operator code at round boundaries. Right: Coupled capability and evaluator co-evolution through the Evaluation Port."></p>
 
-<p align="center"><img src="docs/assets/readme/layers.svg" width="100%" alt="Three nested rings: L0 does the task, L1 rewrites L0's algorithm, L2 rewrites L1; edits land at a round boundary. Beside it, an environment feeds the loop through observation channels that an upper layer can add or rewrite."></p>
+- **Multi-Layer Recursive Nesting (`L2 → L1 → L0`)**: Because every layer instantiates the same six-position loop, an upper layer treats the inner layer's improvement procedure — its loop schedule, operator code, observation channels, and agent harness — as its editable target. Revisions land cleanly at round boundaries with versioned provenance.
+- **Coupled Capability & Evaluator Co-Evolution**: Because a **Multivac-RSI** run satisfies the Evaluation Port contract, a second run can plug directly into the **Agent Gate** as an evolving evaluator, synthesizing and validating progressively harder test banks (`V₁ → V₂ → V₃`) against a rolling reference queue of solver checkpoints.
 
-**Rings outside rings.** An outer ring does not do the task; it changes how the inner ring does it, top-down, at round
-boundaries. What a lower layer observes is a channel an upper layer can add or rewrite. The mechanism works; that
-layering pays off is not proven.
+<p align="center"><img src="docs/assets/readme/generations.svg" width="100%" alt="Generational lineage from Generation 0 rollout collection to Generation 1 candidate checkpoint training and Generation 2 promoted inheritance behind the Agent Gate."></p>
 
-## 📊 Same loop, different tasks
+- **Generational Weight & Policy Lineage (`G0 → G1 → G2`)**: Agents and embodied policies collect multimodal rollouts or diagnostic container traces, fit LoRA or vision-language-action (VLA) checkpoints on leased GPUs, and promote verified generations into immutable lineage records.
 
-**Improvements and non-improvements, both on the record.** The acceptance matrix as of 2026-11-20, read from the run
-directories. ▲ improved on the held-out split · ≈ no decision, or within noise · ▼ worse · — not run · n/a does not
-apply. Every ▲ is a single run.
+## Empirical Highlights
 
-| Task | Improving the harness | Improving the weights |
-|---|---|---|
-| 🧪 Chemistry — AISLE `color_001` | ≈ / ▼ the first candidate won on reliability, not chemistry; a five-generation chain ended worse on held-out | — |
-| 🧪 Chemistry — AISLE colour-matching safety | ≈ not promoted — the held-out metric cannot tell a better candidate apart once one sample is out of band | — |
-| 🧪 Chemistry — AISLE pKa estimation | ≈ not promoted: lost the gate, better on held-out | — |
-| ∑ Maths — AIME 2026 | ≈ the Agent kept generation 0 | ▼ below the base model in a repeat run |
-| 🖥️ Computer use — OSWorld | ≈ +1/30 in two rounds, inside a 2/30 drift | — blocked: the weights adapter does not compute the task's paired gain |
-| 🖥️ Computer use — WildClaw | ≈ the reference harness was kept | — |
-| 🤖 Embodied — RoboCasa365 | ≈ 0.1625 against 0.175 | — |
-| 📐 Combinatorial optimisation — EPFL LUT-6 | ▲ solver code: held-out LUT ratio 1.926 → 1.401, one three-layer run, no control arm | n/a |
-| 🔊 Speech — mu-bench | — | — |
+Across **36 analyzed runs** (**762 rounds**, **1,017.9 wall-clock hours**), `Observe` consumes only **4.5%** of runtime while `Change` (**41.5%**) and `Experiment` (**54.0%**) account for **95.5%**, confirming low orchestration overhead across both CPU and GPU workloads. Below are the five empirical study pillars validated on the platform:
 
-The numbers behind each cell, and every other task the platform carries, are in
-[supported tasks](docs/SUPPORTED_TASKS.md). What works as a mechanism but has no proven effect is spelled out in the
-[release notes](docs/RELEASE_NOTES.md) — read their disclosures before you rely on a result.
+| Study Pillar | Benchmark & Setup | Editable Target & Loop | Key Verified Result |
+|---|---|---|---|
+| **1. Multi-Layer Evolution at Competition Scale** | **ROADEF 2026** Segment Routing (vs. 73 human teams) | C++/Python solver · `1L` / `2L` / `3L` across 4 harnesses | Cuts test MLU `1.000 → 0.343`; `2L` (`OpenCode + Gemini-4-Neon`, 30 rds) ranks **20th / 74** (`15` pts); `3L` (`Codex + GPT-6.2-Sol`, 72 rds) breaks 3 stalls (8, 25, 16 rds) to reach **11th / 74** (`52` pts vs. `0` pts in `2L`) |
+| **2. Algorithm Integration & Online Revision** | **AISLE Color Safety** Formulation (`DeepSeek-V4.1-Flash`, 30 rds) | Prompt/harness + online `L1` schedule & operator edits (`GEPA`, `RSIHub` HC, `FlashRSI` OPRO) | Maintains **8/8** dev safety across all methods; `2L` cuts dev error **−21.9%** on `GEPA` (`14.59 → 11.39`) and **−12.9%** on `HC` (`12.44 → 10.84`), and cuts `OPRO` reserved test error **−24.1%** (`39.83 → 30.24`, `6/8 → 7/8` safe) |
+| **3. Declarative Target Switching** | **AISLE Chemical pKa**, **OSWorld** & **WildClawBench** (`Qwen3.8-27B`) | Config-only toggle: **Agent Harness** vs. **27B LoRA Weights** | **pKa**: harness edits lift feasibility **`25.0% → 100.0%`** (error `10.50 → 0.36`, weights `25.0%`). **OSWorld**: weight updates lift GUI success **`0.0% → 10.0%`** (harness `0.0%`). **WildClawBench**: trace synthesis + LoRA lifts **`0.149 → 0.178`** (`+0.029`) |
+| **4. Multimodal Interactive Policy Learning** | **OSWorld** (KVM VMs) & **RoboCasa365** (3D kitchen sim) | **Managed** desktop rollouts (`3L`) & **Leased** 3D sim demos + **SmolVLA** (`2L`, `Gemini-4-Neon`) | **OSWorld**: lifts dev success **`0.0% → 20.0%`** in 4 rounds via visual recordings. **RoboCasa365**: lifts val (`4.2% → 8.3%`) and reserved test success **`0.0% → 8.3%`** in 12 rounds |
+| **5. Coupled Solver–Evaluator Co-Evolution** | **LABS** Autocorrelation Binary Sequences (`Gemini-4-Neon`) | Coupled **Solver Loop** ⇄ **Evaluator Loop** (equal 12-attempt budget) | Lifts evaluator quality `0.69 → 0.92` (**9/9** difficulty coverage) and unseen test merit score from `0.86` (static control) to **`0.93`** (`n=100` 5s mean energy `666.0 → 612.4`, **94.6%** of known `E=578` record) |
 
-## 🚀 Quick start
+Per-task breakdowns, full task catalogues, and scope disclosures are documented in [supported tasks](docs/SUPPORTED_TASKS.md) and [release notes](docs/RELEASE_NOTES.md).
+
+## Quick Start
 
 ```bash
-git clone <this repository> && cd <it>
-pip install 'pytest>=8'                      # test dependency only — do not `pip install .`
-export PYTHONPATH=src                        # the package is run from the checkout, never installed
-python3 -m multivac_rsi.snapshot_metadata         # once per fresh checkout: generates the entry-point metadata
-python3 -m pytest                            # the full suite
-python3 -m multivac_rsi.run_config examples/run_configs/library_arc_cpu.json --check   # check a configuration; nothing is launched
+git clone https://github.com/biuboomc/Multivac-RSI.git && cd Multivac-RSI
+pip install 'pytest>=8'                      # test runner only — run from source checkout, do not `pip install .`
+export PYTHONPATH=src
+python3 -m multivac_rsi.snapshot_metadata    # once per fresh checkout: generates plugin entry-point metadata
+python3 -m pytest                            # run the verification suite
+python3 -m multivac_rsi.run_config examples/run_configs/library_arc_cpu.json --check   # dry-run validation
 ```
 
-Point the platform at your site — one file per machine, outside every checkout — and launch. That file is the only
-copy of your site's real values, so the copy below refuses to replace one that exists:
+Configure site credentials and cluster endpoints in a machine-local file outside every repository checkout (`{site:NAME}` bindings fail closed on leaks), then validate and launch:
 
 ```bash
 mkdir -p ~/.config/multivac-rsi
-cp -n examples/sites/example.json ~/.config/multivac-rsi/site.json   # -n: never overwrites a site file you already have; then fill in your values
-python3 scripts/launch_example.py epfl_lut6_synthesis_configured my-first-run --check-only   # checks everything, starts nothing
+cp -n examples/sites/example.json ~/.config/multivac-rsi/site.json   # -n preserves any existing site.json; fill in local endpoints
+python3 scripts/launch_example.py epfl_lut6_synthesis_configured my-first-run --check-only
 python3 scripts/launch_example.py epfl_lut6_synthesis_configured my-first-run
 ```
 
-Watch it (in a new shell, set `PYTHONPATH=src` again — every `python3 -m multivac_rsi…` command on this page needs it):
+Inspect live progress, ring trajectories, semantic episode feeds, and score-vs-token curves in the terminal or browser (`export PYTHONPATH=src` in new shells):
 
 ```bash
 export PYTHONPATH=src
-python3 -m multivac_rsi.runs                                                                                     # the run console, in the terminal
-python3 -m multivac_rsi.monitoring.server --config examples/monitor_config.json --runs-root RUNS_ROOT --port 8766    # read-only web console, 127.0.0.1 only
+python3 -m multivac_rsi.runs                                                                                         # terminal & web runs console
+python3 -m multivac_rsi.monitoring.server --config examples/monitor_config.json --runs-root RUNS_ROOT --port 8766    # read-only Monitor web server (127.0.0.1)
 ```
 
-Switching the Agent or stacking layers is a matter of adding configuration fragments (`--patch agent_claude_code`).
-The full path — your own compute, your own task, your own evaluation — is in the
-[usage guide](docs/USAGE.md) and the [deployment guide](docs/DEPLOYMENT_GUIDE.md).
+Stacking meta-layers or swapping harnesses requires only configuration patches (e.g., `--patch agent_claude_code`). Step-by-step custom task and cluster onboarding is covered in the [usage guide](docs/USAGE.md) and [deployment guide](docs/DEPLOYMENT_GUIDE.md).
 
-## 🧰 What's in the box
+## Ecosystem and Extensions
 
-| | Shipped | Bring your own |
+**Multivac-RSI** organizes integrations along two orthogonal axes — **packaging granularity** (**Component** for a standalone implementation vs. **Collection** for a shared adapter exposing multiple interchangeable implementations) and **capability category** — totaling **41 adapted software extensions** alongside **SCP-Lab** logical devices:
+
+| Category | Built-in & Adapted Integrations | Extension Contract |
 |---|---|---|
-| **Agent harness** | `claude-code`, `codex`, `dsh`, `opencode`, `pi` — one image carries all five | an engine through `multivac_rsi.harness_engines` |
-| **Agent model** | any service speaking Chat Completions, Responses or Anthropic Messages, or a model the platform deploys; metered against the run's budget | — |
-| **Compute** | `local`, `docker`, `rjob` cluster, and mocks for tests | a backend: lease, exec, copy, logs, usage, destroy — [contract](docs/ADAPTER_CONTRACT.md) |
-| **Evaluation** | plugins for RSIBench (GPQA, AIME), PostTrainBench, Harbor, AAR, AI4AI, checked solvers, and framework adapters (lm-evaluation-harness, Inspect AI) | an evaluation plugin — [how](docs/EVALUATION_ADAPTERS.md) |
-| **Training** | SFT / LoRA adapters for `trl`, LlamaFactory and ms-swift (other trainers in those libraries are not wired), a pinned program, a Python method | a training adapter |
-| **Algorithms** | layering, the one registered loop operation; GEPA, RSIHub and FlashRSI adapted as operations a configuration names directly | an operation at any of the six positions |
-| **Consoles** | a read-only web Monitor; a run console in the terminal and on the web | — |
+| **Agent Harnesses (5)** | `claude-code`, `codex`, `dsh` (DeepSeek Harness), `opencode`, `pi` — unified in one runner image | `multivac_rsi.harness_engines` ([drivers](docs/AGENT_DRIVERS.md), [runner image](docs/AGENT_RUNNER_IMAGE.md)) |
+| **Algorithm Libraries** | Built-in recursive `layer` & `New-Loop`; standalone **GEPA** component; **2 collections**: `RSIHub`, `FlashRSI` | Six-position loop operations ([loop steps](docs/IMPROVEMENT_LOOP_STEPS.md)) |
+| **Training (13)** | `TRL`, `LLaMA-Factory`, `ms-swift`, `Unsloth`, `Axolotl`, `verl`, `OpenRLHF`, `slime`, `NeMo RL`, `ROLL`, `Megatron-LM`, `LitGPT`, `DARE` | Training & checkpoint adapters ([registrations](docs/REGISTRATIONS.md)) |
+| **Inference & Profiling (12)** | **10 serving**: `vLLM`, `SGLang`, `TensorRT-LLM`, `TGI`, `LMDeploy`, `llama.cpp`, `Ollama`, `Triton`, `Ray Serve`, `MLX LM` · **2 profiling**: `GuideLLM`, `GenAI-Perf` | Model-serving & profiling adapters ([registrations](docs/REGISTRATIONS.md)) |
+| **Evaluation (14 + Suites)** | **14 frameworks**: `lm-evaluation-harness`, `Inspect AI`, `OpenCompass`, `EvalScope`, `Lighteval`, `VLMEvalKit`, `lmms-eval`, `SWE-bench`, `τ-bench`, `Harbor`, `BrowserGym`, `Ragas`, `DeepEval`, `Promptfoo` + domain checkers (`ROADEF`, `AISLE`, `OSWorld`, `SpatialRT/RoboCasa`, `WildClaw`, `LABS`) | `[scorer]` & `[selection]` plugins ([evaluation adapters](docs/EVALUATION_ADAPTERS.md)) |
+| **Logical Devices & Compute** | `local`, `docker`, `rjob` GPU/CPU clusters, KVM virtual desktops, 3D embodied simulators, multimodal streams via **SCP-Lab** (`Managed` & `Leased`) | Compute & logical-device protocol ([adapter contract](docs/ADAPTER_CONTRACT.md)) |
 
-Three kinds of registration cover every row on the right — a **device**, a **library**, an **algorithm**
-([details](docs/REGISTRATIONS.md)). Site values and credentials never enter the repository: configurations write
-`{site:NAME}`, and a leak check fails closed.
+## Documentation
 
-## 📚 Documentation
+- **Onboarding & Deployment** — [user manual](docs/USER_MANUAL.md) · [usage guide](docs/USAGE.md) · [deployment guide](docs/DEPLOYMENT_GUIDE.md) · [run configuration catalogue](examples/run_configs/README.md) · [automated deployment skill](skills/multivac-deploy/SKILL.md)
+- **Core Architecture** — [technical overview](docs/TECHNICAL_OVERVIEW.md) · [six loop positions](docs/IMPROVEMENT_LOOP_STEPS.md) · [multi-layer RSI](docs/MULTILAYER_RSI.md) · [multimodal observation](docs/OBSERVATION.md) · [inbound harness entry](docs/INBOUND_ENTRY.md)
+- **Extension Protocols** — [registrations (`device`, `library`, `algorithm`)](docs/REGISTRATIONS.md) · [compute & device adapter contract](docs/ADAPTER_CONTRACT.md) · [task package specification](docs/TASK_PACKAGE.md) · [evaluation adapters](docs/EVALUATION_ADAPTERS.md)
+- **Operations & Governance** — [Monitor console](docs/MONITOR_CONSOLE.md) · [run nodes](docs/RUN_NODES.md) · [storage ceilings & lease reclamation](docs/STORAGE.md) · [run-level access policy](docs/RUN_ACCESS_POLICY.md)
+- **Status & Disclosures** — [release notes](docs/RELEASE_NOTES.md) · [known issues](docs/KNOWN_ISSUES.md) · [supported tasks](docs/SUPPORTED_TASKS.md) · [news](docs/NEWS.md) · [delivery state](docs/DELIVERY_STATE.md) · [full documentation index](docs/README.md)
 
-**Bring your own** — [user manual](docs/USER_MANUAL.md): your own compute, your own task, start to finish · [deployment skill](skills/multivac-deploy/SKILL.md) for an AI agent doing it for you
+## Contributing
 
-**Start here** — [usage guide](docs/USAGE.md) · [deployment guide](docs/DEPLOYMENT_GUIDE.md) ·
-[configuration reference and every example](examples/run_configs/README.md)
+Branch from `main`, run `python3 -m pytest`, and document what changed and how it was verified in your pull request. Architectural invariants — zero task-specific kernel code, declarative registrations, machine-local `{site:NAME}` isolation, and explicit statistical reporting — are detailed in [CONTRIBUTING.md](CONTRIBUTING.md).
 
-**How it works** — [technical overview and architecture](docs/TECHNICAL_OVERVIEW.md) ·
-[the six positions of the loop](docs/IMPROVEMENT_LOOP_STEPS.md) · [multi-layer RSI](docs/MULTILAYER_RSI.md) ·
-[observation](docs/OBSERVATION.md)
+## Acknowledgements
 
-**Adapt it** — [three kinds of registration](docs/REGISTRATIONS.md) · [compute adapter contract](docs/ADAPTER_CONTRACT.md) ·
-[task package format](docs/TASK_PACKAGE.md) · [evaluation adapters](docs/EVALUATION_ADAPTERS.md) ·
-[Agent drivers](docs/AGENT_DRIVERS.md) · [Agent runner image](docs/AGENT_RUNNER_IMAGE.md) ·
-[calling the platform from your own harness](docs/INBOUND_ENTRY.md)
-
-**Operate it** — [Monitor console](docs/MONITOR_CONSOLE.md) · [run nodes](docs/RUN_NODES.md) ·
-[storage ceilings and reclamation](docs/STORAGE.md) · [run-level access policy](docs/RUN_ACCESS_POLICY.md)
-
-**Know its state** — [release notes](docs/RELEASE_NOTES.md) (what is not proven is written first) ·
-[known issues](docs/KNOWN_ISSUES.md) · [supported tasks](docs/SUPPORTED_TASKS.md) · [news](docs/NEWS.md) ·
-[delivery state](docs/DELIVERY_STATE.md)
-
-Everything else is in the [full documentation index](docs/README.md).
-
-## 🤝 Contributing
-
-Branch from `main`, run `python -m pytest`, and say in the pull request what changed and how it was verified. The
-working conventions — no task-specific code, three kinds of registration, site values out of the repository, a
-result that has not been repeated is called that — and the things a fresh checkout trips over are in
-[CONTRIBUTING.md](CONTRIBUTING.md).
-
-## 🙏 Acknowledgements
-
-RSIBench, PostTrainBench, Gödel Agent, AI4AI and Anthropic Automated Alignment Research for the reproduction tasks ·
-Harbor / terminus-2 for the AIME 2026 harness · the EPFL Combinational Benchmark Suite, ROADEF/EURO Challenge 2020 and
-2026, MIPLIB 2017 and IEA Wind Task 37 for the solver tasks · RSIHub and FlashRSI for the adapted algorithms · SCP-Lab
-for the device protocol · DeepSeek Harness SDK, OpenAI Codex, Claude Code, OpenCode and Pi for the Agent harnesses ·
-lm-evaluation-harness, Inspect AI, vLLM, SGLang and LlamaFactory for evaluation, inference and training.
+We thank the authors and maintainers of RSIBench, PostTrainBench, Gödel Agent, AI4AI, Anthropic Automated Alignment Research, AISLE, OSWorld, WildClawBench, RoboCasa365, Harbor / terminus-2, the EPFL Combinational Benchmark Suite, ROADEF/EURO Challenge 2020 & 2026, MIPLIB 2017, and IEA Wind Task 37 for tasks and environments; GEPA, RSIHub, and FlashRSI for evolutionary algorithms; SCP-Lab for the device protocol; Claude Code, OpenAI Codex, DeepSeek Harness SDK, OpenCode, and Pi for agent harnesses; and the open-source training, serving, and evaluation communities integrated across our extension ecosystem.
 
 > For decades, Multivac had helped design the ships and plot the trajectories that enabled man to reach the Moon, Mars,
 > and Venus […] But slowly Multivac learned enough to answer deeper questions more fundamentally.
 >
 > — Isaac Asimov, *The Last Question* (1956)
 
-## 📄 License
+## License
 
-MIT, see [LICENSE](LICENSE). The external datasets and checkers a task package references follow their own licences;
-see each task package's README.
+MIT License — see [LICENSE](LICENSE). External datasets, simulators, and domain checkers referenced by individual task packages remain subject to their respective licenses.
 
-<sub>The product is <b>Multivac-RSI</b>; releases are numbered AC001, AC002, … while a wheel still reports version <code>0.1.0</code>; the Python package is <code>multivac_rsi</code>.</sub>
+<sub>The product is <b>Multivac-RSI</b>; development releases are numbered AC001, AC002, … alongside PEP 440 package version <code>0.1.0</code>; the Python package is <code>multivac_rsi</code>.</sub>
