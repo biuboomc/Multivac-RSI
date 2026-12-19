@@ -3,21 +3,18 @@
 </p>
 
 <p align="center">
-  <b>Enabling General Recursive Self-Improvement with a Unified Loop and Gate</b><br>
-  <sub> Evolve source code, agent harnesses, model weights, and improvement algorithms across heterogeneous compute, simulators, and devices.</sub><br>
-  <sub>Latest release: <b>AC002</b> · Active development continues on <code>main</code></sub>
-</p>
-
-<p align="center">
   <a href="https://biuboomc.github.io/multivac-rsi-site/">Project Page</a> ·
   <a href="#architecture-unified-loop-and-unified-gate">Architecture</a> ·
   <a href="#empirical-highlights">Empirical Highlights</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#ecosystem-and-extensions">Ecosystem (41 Extensions)</a> ·
-  <a href="#documentation">Documentation</a>
+  <a href="#documentation">Documentation</a><br>
+  <sub>Latest release: <b>AC002</b> · Active development continues on <code>main</code></sub>
 </p>
 
----
+<p align="center">
+  <img src="docs/assets/readme/overview.png" width="100%" alt="In Multivac-RSI, the target can be source code, an agent harness, model weights, or the improvement algorithm itself. Three stages form a Unified Loop with three programmable transitions, while the Agent Gate provides controlled access to heterogeneous devices, multimodal observation channels, pluggable evaluators, and extensions.">
+</p>
 
 Recursive self-improvement (RSI) systems typically fragment along two axes: **improvement loops** hard-wired to a single search heuristic or editable artifact, and **execution boundaries** coupled to a single runtime, simulator, or benchmark split. **Multivac-RSI** unifies both through two orthogonal abstractions:
 
@@ -117,7 +114,7 @@ Stacking meta-layers or swapping harnesses requires only configuration patches (
 | **Training (13)** | `TRL`, `LLaMA-Factory`, `ms-swift`, `Unsloth`, `Axolotl`, `verl`, `OpenRLHF`, `slime`, `NeMo RL`, `ROLL`, `Megatron-LM`, `LitGPT`, `DARE` | Training & checkpoint adapters ([registrations](docs/REGISTRATIONS.md)) |
 | **Inference & Profiling (12)** | **10 serving**: `vLLM`, `SGLang`, `TensorRT-LLM`, `TGI`, `LMDeploy`, `llama.cpp`, `Ollama`, `Triton`, `Ray Serve`, `MLX LM` · **2 profiling**: `GuideLLM`, `GenAI-Perf` | Model-serving & profiling adapters ([registrations](docs/REGISTRATIONS.md)) |
 | **Evaluation (14 + Suites)** | **14 frameworks**: `lm-evaluation-harness`, `Inspect AI`, `OpenCompass`, `EvalScope`, `Lighteval`, `VLMEvalKit`, `lmms-eval`, `SWE-bench`, `τ-bench`, `Harbor`, `BrowserGym`, `Ragas`, `DeepEval`, `Promptfoo` + domain checkers (`ROADEF`, `AISLE`, `OSWorld`, `SpatialRT/RoboCasa`, `WildClaw`, `LABS`) | `[scorer]` & `[selection]` plugins ([evaluation adapters](docs/EVALUATION_ADAPTERS.md)) |
-| **Logical Devices & Compute** | `local`, `docker`, `rjob` GPU/CPU clusters, KVM virtual desktops, 3D embodied simulators, multimodal streams via **SCP-Lab** (`Managed` & `Leased`) | Compute & logical-device protocol ([adapter contract](docs/ADAPTER_CONTRACT.md)) |
+| **Logical Devices & Compute** | `local`, `docker`, remote GPU/CPU clusters, KVM virtual desktops, 3D embodied simulators, multimodal streams via **SCP-Lab** (`Managed` & `Leased`) | Compute & logical-device protocol ([adapter contract](docs/ADAPTER_CONTRACT.md)) |
 
 ## Documentation
 
