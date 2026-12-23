@@ -35,7 +35,7 @@
 <text x="198.0" y="408.0" fill="#1D4ED8" font-size="10.2" font-weight="700" font-family="'JetBrains Mono',SFMono-Regular,Menlo,Consolas,monospace" text-anchor="middle">CHANGE</text>
 <text x="66.0" y="408.0" fill="#B45309" font-size="10.2" font-weight="700" font-family="'JetBrains Mono',SFMono-Regular,Menlo,Consolas,monospace" text-anchor="middle">EXPERIMENT</text>
 <text x="132.0" y="315.0" fill="#0F172A" font-size="12.5" font-weight="800" font-family="-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Helvetica,Arial,sans-serif" text-anchor="middle">6 POSITIONS</text>
-<text x="132.0" y="333.0" fill="#64748B" font-size="9.5" font-weight="600" font-family="'JetBrains Mono',SFMono-Regular,Menlo,Consolas,monospace" text-anchor="middle">3 stages · 3 transitions</text>
+<text x="132.0" y="333.0" fill="#64748B" font-size="9.5" font-weight="600" font-family="'JetBrains Mono',SFMono-Regular,Menlo,Consolas,monospace" text-anchor="middle">3 + 3 slots</text>
 
 <!-- Six-Position Column Headers -->
 <path d="M 1181.0 110 L 1181.0 95 L 541.0 95 L 541.0 108" fill="none" stroke="#CBD5E1" stroke-width="1.5" marker-end="url(#loop_arr)"/>

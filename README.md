@@ -134,7 +134,8 @@ python3 scripts/launch_example.py epfl_lut6_synthesis_configured my-first-run --
 python3 scripts/launch_example.py epfl_lut6_synthesis_configured my-first-run
 
 # Or delegate asynchronously from your own coding agent (Claude Code / Codex / OpenCode)
-python3 -m multivac_rsi.inbound submit --config examples/run_configs/epfl_lut6_synthesis_configured.json --run-id my-first-run
+python3 -m multivac_rsi.inbound submit \
+  --config examples/run_configs/epfl_lut6_synthesis_configured.json --run-id my-first-run
 python3 -m multivac_rsi.inbound status my-first-run
 python3 -m multivac_rsi.inbound fetch my-first-run ./deliverables
 

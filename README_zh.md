@@ -134,7 +134,8 @@ python3 scripts/launch_example.py epfl_lut6_synthesis_configured my-first-run --
 python3 scripts/launch_example.py epfl_lut6_synthesis_configured my-first-run
 
 # 或由外部 Coding Agent（Claude Code / Codex / OpenCode）异步委派后台运行
-python3 -m multivac_rsi.inbound submit --config examples/run_configs/epfl_lut6_synthesis_configured.json --run-id my-first-run
+python3 -m multivac_rsi.inbound submit \
+  --config examples/run_configs/epfl_lut6_synthesis_configured.json --run-id my-first-run
 python3 -m multivac_rsi.inbound status my-first-run
 python3 -m multivac_rsi.inbound fetch my-first-run ./deliverables
 
@@ -150,7 +151,7 @@ python3 -m multivac_rsi.runs
 
 已注册 **41 项开源库与框架扩展**（`2 + 13 + 10 + 14 + 2`），配合独立算法组件（**GEPA**、内置 `layer` 与 `New-Loop`）、**5** 类内置智能体 Harness 以及 **SCP-Lab** 逻辑设备协议：
 
-| 接口类别 | 已注册扩展 | 数量 | 契约文档 |
+| 接口类别 | 已注册扩展 | 数&nbsp;量 | 契约文档 |
 |---|---|---:|---|
 | **算法库** *（Collections）* | `RSIHub` *（Hill Climb, ACE, …）*、`FlashRSI` *（OPRO, …）* | **2** | [循环六槽位](docs/zh/IMPROVEMENT_LOOP_STEPS.md) |
 | **训练框架** | `TRL`、`LLaMA-Factory`、`ms-swift`、`Unsloth`、`Axolotl`、`verl`、`OpenRLHF`、`slime`、`NeMo RL`、`ROLL`、`Megatron-LM`、`LitGPT`、`DARE` | **13** | [注册机制](docs/zh/REGISTRATIONS.md) |
