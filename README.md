@@ -57,7 +57,7 @@
   <img src="docs/assets/readme/config.svg" width="100%" alt="">
 </p>
 
-Zero domain-specific heuristics live in the kernel. Swapping declarative contracts moves the exact same unified loop across network routing, chemical formulation, desktop computer use, embodied manipulation, and benchmark co-evolution — *what you declare is enforced; what you leave open, the Agent explores*.
+Zero domain-specific heuristics live in the kernel. Swapping declarative contracts moves the exact same unified loop across **engineering**, **optimization**, **chemistry**, **computer use**, and **robotics** — *what you declare is enforced; what you leave open, the Agent explores*.
 
 ---
 
@@ -107,13 +107,13 @@ Across **generations** (`G0 → G1 → G2`), agents and embodied policies collec
 
 Across **36 formal runs (762 rounds, 1,017.9h)**, `Observe` takes only **4.5%** of wall time while `Change` (**41.5%**) and `Experiment` (**54.0%**) account for **95.5%**:
 
-| Domain & Task Objective | Benchmark | Editable Target & Loop | Verified Result |
+| Domain | Benchmarks & Task Goal | Editable Target & Loop | Verified Result |
 |---|---|---|---|
-| **Network Traffic Engineering** *(minimize peak link congestion)* | **ROADEF 2026** | C++/Python solver · `1L–3L` | Test MLU `1.000 → 0.343`; `3L` breaks 3 deep plateaus (8, 25, 16 rds) → **11th / 74** teams (`52` pts) |
-| **Safety-Critical Formulation** *(match target colors outside hazard zone)* | **AISLE Color Safety** | Prompt + `L1` edits (`GEPA` · `RSIHub` · `FlashRSI`) | **8/8** dev safety; `2L` cuts error **−21.9%** (`GEPA`), **−12.9%** (`RSIHub` HC), **−24.1%** test (`FlashRSI` OPRO) |
-| **Declarative Target Switching** *(molecular pKa & live desktop tasks)* | **pKa · OSWorld · WildClawBench** | Config toggle: **Harness** vs. **27B Weights** | **pKa** harness `25% → 100%`; **OSWorld** weights `0% → 10%`; **WildClawBench** weights `0.149 → 0.178` |
-| **Multimodal Interactive Policy** *(GUI control & 3D kitchen manipulation)* | **OSWorld · RoboCasa365** | KVM video (`3L`) & 3D **Policy Weights** (`2L`) | **OSWorld** dev `0% → 20%` (4 rds); **RoboCasa365** `12.5%` dev, **`8.3%`** sealed val & test (vs. `0.0%` base test) |
-| **Autocorrelation Sequence Search** *(minimize aperiodic sidelobe energy)* | **LABS** | Coupled **Solver Loop** ⇄ **Evaluator Loop** | Test bank `0.69 → 0.92` (**9/9** grid); unseen test merit `0.86 → 0.93` (**94.6%** of known `E=578` record) |
+| **Engineering** | **ROADEF 2026** *(multi-period backbone traffic routing under 5-min cap)* | C++/Python solver · `1L–3L` | Test MLU `1.000 → 0.343`; `3L` breaks 3 deep plateaus (8, 25, 16 rds) → **11th / 74** teams (`52` pts) |
+| **Optimization** | **LABS** *(low-autocorrelation ±1 binary sequence design)* | Coupled **Solver Loop** ⇄ **Evaluator Loop** | Test bank `0.69 → 0.92` (**9/9** grid); unseen test merit `0.86 → 0.93` (**94.6%** of known `E=578` record) |
+| **Chemistry** | **AISLE Color Safety** *(hazard-free formulation)* & **Chemical pKa** *(UV-Vis titration)* | Prompt + `L1` edits (`GEPA` · `RSIHub` · `FlashRSI`) & **Harness** vs. **27B Weights** | **Color**: **8/8** safe, `2L` error **−21.9%** (`GEPA`), **−12.9%** (`RSIHub` HC), **−24.1%** test (`FlashRSI` OPRO); **pKa**: harness `25% → 100%` (`10.50 → 0.36`, weights `25%`) |
+| **Computer Use** | **OSWorld** *(Linux KVM desktop GUI)* & **WildClawBench** *(container workflows)* | **27B Weights** vs. **Harness** (`2L`) & KVM visual rollouts (`3L`) | **OSWorld**: `27B` weights `0% → 10%` (harness `0%`), `3L` KVM rollouts `0% → 20%` dev; **WildClawBench**: weights `0.149 → 0.178` (`+0.029`) |
+| **Robotics** | **RoboCasa365** *(3D household kitchen manipulation)* | Leased 3D sim demos + **Policy Weights** (`2L`) | 406 demos (77.7k frames) lift dev `4.2% → 12.5%` and sealed val & test to **`8.3%`** (vs. `0.0%` base test) |
 
 Full task metrics and split disclosures: [supported tasks](docs/SUPPORTED_TASKS.md) · [release notes](docs/RELEASE_NOTES.md).
 
