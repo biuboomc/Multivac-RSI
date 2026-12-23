@@ -284,13 +284,20 @@ Canonical capability `name` should match `ExecutionMedium` /
 | `mock-rjob` | `MockRjobBackend` | yes | local staging; `protocol=local` |
 | `rjob` | `RjobRlaunchBackend` | yes | real PJLab rjob; charged group, image, SSH gateway/namespace/user and GPFS mapping are required options from the site profile (no defaults); red-line: **gpu≤1 per lease** (Gateway concurrent default 4; Host may hold multiple deploys for handover), one platform RSI dir mount (deploy remounts existing; other mounts refused); `max_gpu_per_lease=1`; release = `rjob stop` (delete opt-in, default off) |
 | `local` | `LocalProcessBackend` | yes | unit tests / offline |
-## 配置化资源模板补充
 
-可信插件可使用`LeaseSpec.from_config(configuration, timeout_s=..., label=..., rsi_id=...)`
-编译启动资源模板。配置声明role/image与GPU/CPU/内存/磁盘等资源；请求期限、标签
-与RSI身份由调用方绑定，不允许资源配置覆盖。数值必须符合类型、范围和有限性。
-network、privileged、host_path等策略字段拒绝；角色仍由Gateway从TaskSpec导出
-隔离和权限。该方法不判断任务、模型或算力后端名称。
+## Configured resource template addendum
 
-AI4AI的replay_leases用此合同分别编译TRAIN和HEVAL，资源进入评测指纹。其
-单GPU和固定角色要求属于任务插件；公共LeaseSpec仍支持其他角色和GPU数量。
+Trusted plugins can compile launch resource templates via
+`LeaseSpec.from_config(configuration, timeout_s=..., label=..., rsi_id=...)`.
+The configuration declares `role` / `image` along with resources such as GPU,
+CPU, memory, and disk; request deadline, label, and RSI identity are bound by
+the caller and cannot be overridden by resource configuration. Numeric values
+must satisfy type, range, and finiteness checks. Policy fields such as
+`network`, `privileged`, and `host_path` are rejected; isolation and
+permissions for a role are still derived by the Gateway from `TaskSpec`. This
+method does not inspect task, model, or compute backend names.
+
+AI4AI's `replay_leases` uses this contract to compile `TRAIN` and `HEVAL`
+separately, and the resource settings enter the evaluation fingerprint. Its
+single-GPU and fixed-role requirements belong to the task plugin; the public
+`LeaseSpec` continues to support other roles and GPU counts.

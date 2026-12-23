@@ -1,803 +1,798 @@
-# AISLE color_4targets 闭环版：作为 M6「外部 harness 拆解」的验收用例（设计稿）
+# AISLE color_4targets Closed-Loop Edition: Acceptance Case for M6 "External Harness Decomposition" (Design Document)
 
-日期：2026-11-19。状态：**只出设计，未写插件代码**；已跑 P0 探针（0 卡，结果见 §4.5）。分支 `v02/aisle-closed-loop`，基于主干 `49f26d6c`。**修订 2**：回应协调会话的两轮审查（一审九条、二审八条），逐条对照见 §10；D1–D7 已由用户经协调会话定下（§8）。**修订 3**：补 P0 探针结果（§4.5）以及由此带来的改动，逐条见 §10。**修订 4**：协调会话决定 D4 ② 本轮不做，标为推后（§6、§8）；开始写代码。**修订 5**：只读容器里的文件怎么放进去，由 P0c 实测定下（§4.6）。**修订 6**：会话轨迹在停容器之前取回、封存账本读回并核 sha256、桥目录设限、worker 模块经 stdin 放进容器，由 P0d 实测定下（§4.7）；会话从此以非 root 运行。**修订 7**：桥的清点在正常流量下会静默停掉桥（已修）、桥的上限改为按运行选用、relay 自己要占的进程份额、取回的 tar 解包规则，由 P0e 实测定下（§4.8）。**修订 8**：relay 的读超时不等于时限（一个字节就能重置）、relay 的上限同样改为按运行选用、超限连接要回 503，见 §4.9。
+Date: 2026-11-19. Status: **Design only; no plugin code written yet**; P0 probes executed (0 GPUs; see §4.5 for results). Branch `v02/aisle-closed-loop`, based on `main` at `49f26d6c`. **Revision 2**: Addresses two review rounds from the coordinator session (nine items in Round 1, eight items in Round 2; item-by-item mapping in §10); D1–D7 finalized by the user via the coordinator session (§8). **Revision 3**: Adds P0 probe results (§4.5) and resulting changes (item-by-item in §10). **Revision 4**: Coordinator session decided not to implement D4 (2) in this round, marked as deferred (§6, §8); implementation begins. **Revision 5**: Determines how files are staged into read-only containers based on P0c live measurements (§4.6). **Revision 6**: Session trajectories retrieved before stopping the container, sealed ledger read back and verified by `sha256`, bridge directory bounded, and worker module injected into the container via `stdin`, all established by P0d live measurements (§4.7); sessions run as non-root from here on. **Revision 7**: Fixed bridge directory accounting silently stopping the bridge under normal traffic, made bridge limits opt-in per run, bounded the relay's own process share, and defined extraction rules for retrieved tar archives, established by P0e live measurements (§4.8). **Revision 8**: Relay read timeout is not a deadline (a single byte resets it), made relay limits opt-in per run as well, and return 503 for over-limit connections; see §4.9.
 
-## 0. 这是什么
+## 0. What This Is
 
-- **任务**：AISLE 化学题 `color_4targets` 的**闭环**版本。被评测会话一次往模拟器提交一块四孔板，每块板消耗测量预算；它读回这块板四个孔的颜色，再决定下一块。最多 20 块板，一小时。
-- **对应清单**：
-  - 开发清单 **M6 / E 节「外部 harness 入口」**。这是 E4 的第二个演示：E4 第一次用的是 epfl6。它要证明三件事：
-    - 一个外部 harness（这里是上游 AISLE 的 Harbor 任务）能被拆进平台的各个部件；
-    - 拆完能经 `multivac_rsi.inbound` 提交；
-    - 跑完能取回 `control/result.json`。
-  - 同时补上 **M5 化学 / 〇.3b「AISLE color_4targets × harness 变体」** 这一格缺的闭环协议。
-- **不动的东西**：现有开环包 `examples/task_packages/aisle_color_4targets_openloop/`、它的两份配置、它的源目录，以及在跑和已跑的系列，一律不改。用户 11-19 已定：开环做法保留为独立实验，不再在上面做工作。闭环版用新的包 id、新的源目录、新的作业前缀，和开环版共享的只有只读的上游克隆。
-- **原则**：评测一律是插件，不存在「平台自带」。下文每一块都标明落在 **平台 / 插件 / 包 / 配置** 中的哪一层。这里的「包」指任务包，它是插件和配置读取的数据。
+- **Task**: The **closed-loop** version of the AISLE chemistry problem `color_4targets`. An evaluated session submits one four-well plate at a time to the simulator, with each plate consuming measurement budget; it reads back the colors of the four wells on that plate before deciding the next plate. At most 20 plates, 1 hour.
+- **Checklist alignment**:
+  - Development checklist **M6 / Section E "External Harness Entry Point"**. This is the second E4 demonstration (`epfl6` was the first). It must prove three things:
+    - An external harness (here, upstream AISLE's Harbor task) can be decomposed into the platform's individual components;
+    - Once decomposed, it can be submitted via module `multivac_rsi.inbound`;
+    - Once completed, `control/result.json` can be retrieved.
+  - At the same time, it fills in the closed-loop protocol missing from **M5 Chemistry / 0.3b "AISLE color_4targets × harness variants"**.
+- **What stays untouched**: The existing open-loop package `examples/task_packages/aisle_color_4targets_openloop/`, its two configuration files, its source directory, and any running or completed series remain completely unmodified. Per the user's 11-19 decision, the open-loop approach is preserved as a standalone experiment with no further work done on top of it. The closed-loop edition uses a new package ID, a new source directory, and a new job prefix, sharing only the read-only upstream clone with the open-loop edition.
+- **Principle**: Every evaluation is a plugin; nothing is "built into the platform." Every component below explicitly indicates which layer it belongs to: **Platform / Plugin / Package / Config**. Here "Package" means the task package—the data read by plugins and configs.
 
-## 1. 上游闭环协议的确切形状
+## 1. Exact Shape of the Upstream Closed-Loop Protocol
 
-本节所有引用都出自上游克隆在 `ff377f3b` 处的 `git show`，路径相对 `tasks/chemistry/color_4targets/`。上游只有**一个实例**：四个固定目标 `test_74`、`test_156`、`test_215`、`test_235`。
+All citations in this section come from `git show` on the upstream clone at `ff377f3b`, with paths relative to `tasks/chemistry/color_4targets/`. Upstream has only **one instance**: four fixed targets `test_74`, `test_156`, `test_215`, and `test_235`.
 
-### 1.1 动作接口
+### 1.1 Action Interface
 
-| 项 | 上游 | 出处 |
+| Item | Upstream | Source |
 |---|---|---|
-| 客户端 | `python /app/color_tool.py propose --recipes '<4 个配方的 JSON 列表>' [--reasoning S]`、`history`、`health` | `environment/color_tool.py:16-27`；`instruction.md:34-50` |
-| 客户端行为 | 原样转发 JSON，不修补输入；绕过代理（`ProxyHandler({})`）；**不自动重试**（丢失的回复可能已经扣了预算）；HTTP 超时 120 s；传输失败时返回码为 3，并提示先查 history | `color_tool.py:29-34`、`:44-47`、`:53-55` |
-| 服务端点 | `POST /propose`，`GET /history`、`GET /health`；`POST /seal` 要判官令牌；没有 reset，也没有不计量的预测端点 | `environment/server.py:1-10`、`:332-375` |
-| 请求体 | 只允许 `recipes` 与可选的 `reasoning`（字符串，≤ 4000 字符）；`recipes` 必须正好 4 个，第 i 个孔固定对准 `targets[i]`；严格 JSON：键不得重复，不得有非有限数；请求体 1–16384 字节，读请求体限时 10 s | `server.py:30`、`:52-53`、`:66-82`、`:364-374` |
-| 配方合法性 | 必须正好是 Red/Green/Blue/water 四个键，`type(v) is int`（布尔值算非法），`0 ≤ v ≤ 200`，总和恰为 200 µL | `server.py:56-63` |
-| 一块板的结果 | 合法：四个孔各返回 `observed_lab` 和对本孔目标的 `delta_e_2000`，状态 `accepted`。只要有一个配方非法：**整块板被拒**，状态 `rejected`，不测任何孔。推理失败：状态 `error`，返回 500 | `server.py:260-296` |
+| Client | `python /app/color_tool.py propose --recipes '<JSON list of 4 recipes>' [--reasoning S]`, `history`, `health` | `environment/color_tool.py:16-27`; `instruction.md:34-50` |
+| Client behavior | Forwards JSON verbatim without patching inputs; bypasses proxies (`ProxyHandler({})`); **no automatic retries** (a lost reply may already have deducted budget); HTTP timeout 120 s; exits with code 3 on transport failure and advises checking `history` first | `color_tool.py:29-34`, `:44-47`, `:53-55` |
+| Server endpoints | `POST /propose`, `GET /history`, `GET /health`; `POST /seal` requires verifier token; no reset and no unmetered prediction endpoint | `environment/server.py:1-10`, `:332-375` |
+| Request body | Allows only `recipes` and optional `reasoning` (string, ≤ 4000 chars); `recipes` must contain exactly 4 items, with well `i` fixed to `targets[i]`; strict JSON: no duplicate keys, no non-finite numbers; request body 1–16384 bytes, 10 s timeout for reading the request body | `server.py:30`, `:52-53`, `:66-82`, `:364-374` |
+| Recipe validity | Must have exact keys `Red`/`Green`/`Blue`/`water`, `type(v) is int` (booleans are invalid), `0 ≤ v ≤ 200`, summing to exactly 200 µL | `server.py:56-63` |
+| Single-plate outcome | Valid: each of the four wells returns `observed_lab` and `delta_e_2000` against that well's target, with status `accepted`. If even one recipe is invalid: **the entire plate is rejected**, status `rejected`, and no wells are measured. Inference failure: status `error`, returns HTTP 500 | `server.py:260-296` |
 
-### 1.2 测量预算
+### 1.2 Measurement Budget
 
-| 项 | 上游 | 出处 |
+| Item | Upstream | Source |
 |---|---|---|
-| 预算 | `budget.max_attempts = 20`、`total_volume_ul = 200` | `environment/input.json:69-72`（与 `input.json`、`tests/input.json` 逐字节相同） |
-| 计费 | **每块板都扣一次预算，不论被接受、被拒还是出错**：先追加事件，再 `attempts_used += 1`，并 fsync 落盘 | `server.py:297-299`、`:229-235` |
-| 超额 | `attempts_used ≥ 20` 时返回 409「attempt budget exhausted」，**不记账、不测量** | `server.py:253-254` |
-| 账本 | 服务独有的权威账本。一把锁内依次完成预算检查、预测、落盘。复用账本前校验输入摘要和模拟器摘要，残缺的账本绝不静默重置预算 | `server.py:135-227` |
-| 封存 | 判官持令牌 `POST /seal`，此后 `propose` 返回 409「sealed」 | `server.py:241-252`、`:341-360`；`tests/test.sh:5-10` |
+| Budget | `budget.max_attempts = 20`, `total_volume_ul = 200` | `environment/input.json:69-72` (byte-identical to `input.json` and `tests/input.json`) |
+| Billing | **Every plate deducts one attempt from the budget, whether accepted, rejected, or errored**: appends event first, then `attempts_used += 1`, and `fsync`s to disk | `server.py:297-299`, `:229-235` |
+| Over-budget | Returns HTTP 409 `"attempt budget exhausted"` when `attempts_used ≥ 20`, **neither recording an event nor measuring** | `server.py:253-254` |
+| Ledger | Authoritative ledger owned exclusively by the service. Budget check, prediction, and disk persistence occur sequentially under a single lock. Validates input digest and simulator digest before reusing an existing ledger; a corrupted ledger never silently resets the budget | `server.py:135-227` |
+| Sealing | Verifier sends `POST /seal` with token; thereafter `propose` returns HTTP 409 `"sealed"` | `server.py:241-252`, `:341-360`; `tests/test.sh:5-10` |
 
-### 1.3 时限
+### 1.3 Time Limits
 
-| 项 | 上游 | 出处 |
+| Item | Upstream | Source |
 |---|---|---|
-| 整个任务（agent 阶段） | 3600 s | `task.toml:33`；`instruction.md:32` |
-| 每块板 | **没有单独的时限**，只有客户端 120 s 的 HTTP 超时和服务端 10 s 的读请求体限时 | `color_tool.py:47`；`server.py:371` |
-| 判官 | 120 s | `task.toml:20` |
+| Overall task (agent phase) | 3600 s | `task.toml:33`; `instruction.md:32` |
+| Per plate | **No separate time limit**—only the client's 120 s HTTP timeout and the server's 10 s request-body read timeout | `color_tool.py:47`; `server.py:371` |
+| Verifier | 120 s | `task.toml:20` |
 
-### 1.4 会话里能用什么
+### 1.4 What Is Available Inside the Session
 
-| 项 | 上游 | 出处 |
+| Item | Upstream | Source |
 |---|---|---|
-| 镜像 | `python:3.12-slim-bookworm`，apt 装 bash、ca-certificates、curl、git、tmux、nodejs、npm、ripgrep、procps；**不装任何 pip 包** | `environment/Dockerfile:1-10` |
-| 只读输入 | `/app/color_tool.py`（0555）、`/app/input.json`（0444）；**只有公开输入和 HTTP 客户端进 agent 镜像** | `Dockerfile:12-16` |
-| 模拟器 | 在另一个容器里：LightGBM 包启动时核对 sha256，`cap_drop: ALL`，`no-new-privileges`；权重永不进 agent 镜像 | `environment/simulator.Dockerfile:1-17`；`docker-compose.yaml:14-34`；`server.py:105-121` |
-| 网络 | agent 阶段走 allowlist：只放行 `simulator` 与模型端点，由 Harbor 的出网 sidecar **强制执行** | `task.toml:27-34`；`docker-compose.yaml:1-3`；`solution/solution_explanation.md:17` |
-| 资源与身份 | 2 CPU、2048 MB；以 `agent` 用户运行 | `task.toml:34`、`:40-41` |
-| 规则 | 不得读模拟器权重、不得改记录或判官、不得绕过预算；判分只认服务端记录，自述和自建文件都不算 | `instruction.md:56-60`、`:77-79` |
+| Image | `python:3.12-slim-bookworm`, `apt` installs `bash`, `ca-certificates`, `curl`, `git`, `tmux`, `nodejs`, `npm`, `ripgrep`, `procps`; **no `pip` packages installed** | `environment/Dockerfile:1-10` |
+| Read-only inputs | `/app/color_tool.py` (`0555`), `/app/input.json` (`0444`); **only public inputs and the HTTP client enter the agent image** | `Dockerfile:12-16` |
+| Simulator | Runs in a separate container: LightGBM bundle `sha256` verified at startup, `cap_drop: ALL`, `no-new-privileges`; model weights never enter the agent image | `environment/simulator.Dockerfile:1-17`; `docker-compose.yaml:14-34`; `server.py:105-121` |
+| Network | Agent phase uses an allowlist: permits only `simulator` and model endpoints, **enforced** by Harbor's egress sidecar | `task.toml:27-34`; `docker-compose.yaml:1-3`; `solution/solution_explanation.md:17` |
+| Resources & identity | 2 CPUs, 2048 MB; runs as user `agent` | `task.toml:34`, `:40-41` |
+| Rules | Must not read simulator weights, alter records or the verifier, or bypass budget; scoring recognizes only server-side records—self-reported outputs and agent-created files do not count | `instruction.md:56-60`, `:77-79` |
 
-### 1.5 判分口径
+### 1.5 Scoring Semantics
 
-- **入口**：`tests/test.sh:5-10` 先用令牌封存账本，再在 `python -I` 下跑 `tests/score.py`。`score.py` 只用标准库，自带一份独立的 CIEDE2000（`:59-101`）。
-- **账本校验**（`score.py:136-236`）。以下任何一条不过，整份账本作废：
-  - 输入摘要、模拟器摘要、目标、预算与任务一致（`:177-187`）；
-  - `attempts_used == len(events) ≤ 20`（`:191-193`）；
-  - 事件序号连续（`:198-200`）；
-  - 被拒板不得带测量（`:202-208`）；
-  - **出现任何 `error` 事件**（`:209-210`）；
-  - 每个孔的目标对位正确、配方合法、记录的 ΔE 与重算值之差在 `1e-6` 以内（`:215-236`；`rubric.json:16`）。
-- **分数**（`score.py:237-287`；`rubric.json:1-17`）。设 B = 20，t = 该目标第一次成功时在「被接受的板」里的序号（从 1 数起，被拒板不计入）：
-  - 每个目标：取本孔在所有被接受板上的最小 ΔE₀₀；
-  - A = 1 当且仅当这个最小值 ≤ 1.0，否则该目标记 0 分；
-  - F = (B + 1 − t) / B；
-  - 成功时该目标得 (80A + 20F) / 100；
-  - **reward = 四个目标得分的平均**，取值 [0, 1]。
-  - 一次不提交：各目标都是 0，reward = 0，账本仍然有效。
-- **账本无效时**：不写 reward 文件，结果是「缺少 reward」错误，**不是 0 分**（`score.py:290-315`）。
-- **离线重放**：`--history FILE` 模式可以不经封存直接给账本打分（`score.py:352-353`）。
+- **Entry point**: `tests/test.sh:5-10` first seals the ledger using the token, then runs `tests/score.py` under `python -I`. `score.py` uses only the Python standard library and carries its own standalone CIEDE2000 implementation (`:59-101`).
+- **Ledger validation** (`score.py:136-236`). If any of the following checks fails, the entire ledger is invalidated:
+  - Input digest, simulator digest, targets, and budget match the task (`:177-187`);
+  - `attempts_used == len(events) ≤ 20` (`:191-193`);
+  - Event sequence numbers are contiguous (`:198-200`);
+  - Rejected plates carry no measurements (`:202-208`);
+  - **Presence of any `error` event** (`:209-210`);
+  - Every well matches its assigned target, recipes are valid, and recorded ΔE agrees with the recomputed value within `1e-6` (`:215-236`; `rubric.json:16`).
+- **Score** (`score.py:237-287`; `rubric.json:1-17`). Let B = 20, and let t be the 1-based index among **accepted plates** at which a target first succeeds (rejected plates are not counted):
+  - For each target: take the minimum ΔE₀₀ across all accepted plates for that well;
+  - A = 1 if and only if that minimum ≤ 1.0; otherwise that target scores 0;
+  - F = (B + 1 − t) / B;
+  - Upon success, that target earns (80A + 20F) / 100;
+  - **reward = mean score across the four targets**, in [0, 1].
+  - Zero submissions: every target scores 0, `reward = 0`, and the ledger remains valid.
+- **When the ledger is invalid**: No reward file is written, resulting in a "missing reward" error—**not a score of 0** (`score.py:290-315`).
+- **Offline replay**: `--history FILE` mode scores a ledger file directly without sealing (`score.py:352-353`).
 
-### 1.6 参考解怎么跑
+### 1.6 How Reference Solutions Run
 
-- **参考解**：`solution/solve.sh` 调 `reference.py`。它通过**和 agent 同一个计量服务**重放 `reference_plates.json` 里的两块板，并要求账本是新的（`reference.py:27-37`）。上游声明 oracle reward 为 **0.9975**（`solution_explanation.md:11`）。
-- **BO 基线**：`baselines/bo.py` 只用标准库，用 `random.Random(BO_SEED)` 做种子，所以结果可复现（`bo.py:31-33`、`:238`）。它也经 Harbor 的 oracle 路径走同一个服务（`run_bo.sh:11-19`）。上游结果：
-  - 带先验：reward 0.9525 / 0.9475 / 0.9725，用板 12 / 9 / 6；
-  - 无先验：reward 0.21 / 0.2225 / 0，三个种子都用满 20 块板（`baselines/results/README.md:7-10`）。
-- **前沿模型运行**：9 次，全部 4/4，reward 0.89–0.98。其中 claude-code + fable-5 三次为 0.9675 / 0.9725 / 0.9725，用板 4–6，耗时 4.5–11.3 分钟（`solution_explanation.md:24-36`）。上游自己说：这道题主要测**用板效率**，区分模型的能力弱（`:50`）。
+- **Reference solution**: `solution/solve.sh` invokes `reference.py`, which replays the two plates in `reference_plates.json` **through the exact same metered service used by the agent** and requires a fresh ledger (`reference.py:27-37`). Upstream declares an oracle reward of **0.9975** (`solution_explanation.md:11`).
+- **BO baseline**: `baselines/bo.py` uses only the standard library and seeds `random.Random(BO_SEED)` for reproducibility (`bo.py:31-33`, `:238`). It also runs against the same service through Harbor's oracle path (`run_bo.sh:11-19`). Upstream results:
+  - With prior: reward 0.9525 / 0.9475 / 0.9725, using 12 / 9 / 6 plates;
+  - Without prior: reward 0.21 / 0.2225 / 0, exhausting all 20 plates across all three seeds (`baselines/results/README.md:7-10`).
+- **Frontier model runs**: 9 runs, all solving 4/4 targets, reward 0.89–0.98. Among them, three runs of `claude-code` + `fable-5` scored 0.9675 / 0.9725 / 0.9725, using 4–6 plates in 4.5–11.3 minutes (`solution_explanation.md:24-36`). Upstream notes explicitly that this task primarily measures **plate efficiency** and has weak model-discriminating power (`:50`).
 
-## 2. 现有开环包与上游的差别（只作对照，不改）
+## 2. Differences Between the Existing Open-Loop Package and Upstream (For Comparison Only; Unchanged)
 
-开环包 `aisle_color_4targets_openloop` 的做法：
-- 被评测会话一次写完最多 20 块板的 JSON 计划，看不到任何测量；
-- checker 扮演服务逐块打分（`checker/score.py`，内置 stdlib 树转储模拟器，已核 102/102 到 1e-9）；
-- 主指标是「各目标最佳 ΔE 的平均」，越小越好，不可行记 120；上游的 reward 只作为 `upstream_reward` 并列报告；
-- 实例是带秘密种子的多布局分片：dev 3 个，practice 6 个，validation 6 个，test 6 个，各分片颜色互不相交；上游那个布局只放在 dev。
+How the open-loop package `aisle_color_4targets_openloop` works:
+- An evaluated session writes a JSON plan of up to 20 plates all at once without seeing any measurements;
+- The checker plays the role of the server and scores plate by plate (`checker/score.py`, embedding a stdlib tree-dump simulator verified on 102/102 samples to `1e-9`);
+- The primary metric is "mean best ΔE across targets" (lower is better, infeasible scored as 120); upstream reward is reported alongside only as `upstream_reward`;
+- Instances are secret-seeded multi-layout splits: 3 `dev`, 6 `practice`, 6 `validation`, and 6 `test`, with mutually disjoint target colors across splits; the upstream layout sits solely in `dev`.
 
-开发清单记过两件事：
-- 第 483 行附近：这个偏差是 4targets 基线 1/6 的首要注解；
-- 第 37–56 行：gen1 round-2 的 Agent 把会话内的反馈回路在上一层、以 attempt 为粒度重建了。
+The development checklist previously noted two points:
+- Near line 483: this protocol divergence is the primary caveat on the `4targets` baseline 1/6 entry;
+- Lines 37–56: the `gen1` round-2 Agent reconstructed the missing in-session feedback loop one level up, at the granularity of outer attempts.
 
-闭环版要做的，就是把那个回路放回会话里。
+What the closed-loop edition does is put that feedback loop back inside the session.
 
-## 3. 拆解表
+## 3. Decomposition Table
 
-| 上游部件 | 层 | 闭环版的对应物 | 现状 / 缺口 |
+| Upstream Component | Layer | Closed-Loop Counterpart | Current State / Gap |
 |---|---|---|---|
-| 实例（四个目标、底色、预算） | 包 | `instances/<layout>/input.json`，用上游 `input.json` 的 schema，每个布局一份；布局**沿用开环源目录的同一批**（同一秘密种子，dev/practice/validation/test 分片不变），由新的 `prepare_source.py` 派生到新的源目录，开环源目录只读 | 新文件；数据现成 |
-| `instruction.md` | 包 | `session_brief`：上游 instruction 原文，只替换目标表；`/app/...` 路径**原样保留**——每个会话有自己的容器，`/app` 是这个会话自己的（§4.1） | 新文件；与上游逐行对照 |
-| `color_tool.py` | 包 | 与上游逐字节相同，经 stdin 写到会话容器的 `/app/color_tool.py`；本会话布局的 `input.json` 写到 `/app/input.json`（§4.6）。地址和上游一样走环境变量：上游 compose 设 `COLOR_SIM_URL=http://simulator:8000`（`docker-compose.yaml` 的 `main.environment`），我们也设 `COLOR_SIM_URL=http://simulator:8000`，模拟器容器加 `add_hosts`（§4.1 第 1、2 步，§4.5 第 2 项） | 文件经 `exec` 的 stdin 写入（§4.6）；环境变量能传进 DSH 的 shell 工具子进程，P0 已实测（§4.5 第 4 项） |
-| `server.py`（账本、校验、预算、封存） | 包 | `service/server.py`：上游的账本、校验、预算、封存逻辑逐行保留，另有三处改动：<br>① LightGBM 换成开环包已验证的 stdlib 树转储；<br>② `colour.delta_E` 换成 stdlib CIEDE2000，落在上游判官 1e-6 的审计容差内；<br>③ **传输层加固**：请求行与请求头的读超时（handler 级 `timeout = 10`，上游只在读请求体前才设超时：`server.py:371`），以及同时在途连接数上限（超出的连接立即关闭） | 新文件。①②的原因：模拟器容器用现成的 `{site:agent_runner_image}`，里面没有 numpy/lightgbm，而推新镜像目前搁置。③的原因见 §4.3。三处都列为 V2 已知偏差，预算与账本语义不变 |
-| 预测器的身份 | 包 | 两个 digest **分开记**：<br>• `asset_sha256` = 上游 LightGBM joblib（`a52a7bb3…24819`），与上游 `input.json` 一致；<br>• `dump_sha256` = 我们实际加载的树转储（`cb858ea2…ad742`，开环 `development_records/02_SOURCE_PREPARED.md:20`）。<br>包准备时产出等价性证明 `equivalence.json`：joblib 与转储对同一批配方（上游公开的 102 条观测，加上覆盖整个单纯形的网格与随机配方）逐样本预测，记录最大差值与配方表的 digest，要求 ≤ 1e-9 | **缺**：等价性证明是新产物（开环只核过 102 条公开观测）。服务启动时核对 `dump_sha256`，不再拿 `asset_sha256` 自证 |
-| 模拟器的运行位置与隔离 | **平台（现有能力）** + 插件 | rjob-container 设备上的**嵌套容器对**：每个会话一个模拟器容器 `sim-<s>`（拥有网络命名空间，`network: none`）和一个会话容器 `agent-<s>`（`network: container:sim-<s>`）。文件系统、PID、网络都由容器隔离；资源边界见 §4.1 第 1–2 步 | 现成：`compute.container.*` 支持加入兄弟容器的网络命名空间（`containers.py:47-54`），嵌套 daemon 研究代码碰不到（`rjob_container.py:36-45`）。OSWorld 包用的是同一种「一个容器加入另一个的网络命名空间」结构（`osworld_harness/adapters/runner.py:10-24`、`:719`）。**缺（平台 P-H，现在是必需）**：`run_argv` 没有 `read_only_rootfs`、`tmpfs`（带大小）、`cap_drop`、`no_new_privileges`、`user` 这几个参数（§4.3 防写满磁盘要用前两个） |
-| 每个会话的预算与账本 | 包（数值）+ 容器（隔离） | 每个会话一个 `sim-<s>`、一本账、20 块板；账本放在 `sim-<s>` 自己的定额 tmpfs 上，不和会话容器争同一块盘；**不需要会话令牌**，别的会话到不了这个网络命名空间 | 依赖 P-H 的 `tmpfs` |
-| 模型通道 | 平台（现有 + 修订 6 的限额） | 平台的 shared-file relay：会话容器在自己的 loopback 上跑 relay，经只属于本会话的桥目录把有界请求交给 Host 的计量代理（`src/multivac_rsi/driver_file_bridge.py:1-20`；OSWorld `runner.py:615-640`）。修订 6：<br>• relay 以 **Host 的 uid** 运行，会话进程是另一个 uid；<br>• 桥目录用 `private` 模式（`0700`，属主 Host），会话进程进不去；<br>• Host 侧桥每轮先清点目录：文件数、总字节、单个请求文件大小、子目录，超限即停（§4.3、§4.7） | relay 在 `network: none` 下能起来（P0）；端到端随第一次真实会话验证。限额是平台改动，已提交（`92dc03b0`） |
-| 出网 allowlist | 平台（容器网络）+ 配置 | 会话容器只有 loopback：上面只有模拟器和本会话的模型 relay。这与上游的 `["simulator"]` 加模型端点**同样是强制执行**；`egress_watch` 放在模拟器容器里，只采样这一对容器私有的网络命名空间，作为留证 | 现成；原先「只能检测」这一条偏差**取消**（§4.2） |
-| 封存与判分 | 插件 + 包 | 新评测插件 `checked-ledger-harness`。会话结束后依次（修订 6 改了顺序，§4.1 第 4–6 步）：<br>① 可信侧在会话容器里杀掉会话的全部进程，再经 `exec` 把会话轨迹打包取回，然后才停掉、删除会话容器；<br>② 起一个**判官容器** `verify-<s>`（加入 `sim-<s>` 的网络命名空间，内含上游 `tests/` 和封存令牌），用上游 `score.py` **封存模式**逐字节打分，诊断里带封存账本的 `ledger_sha256`；<br>③ 经 `exec` 从 `sim-<s>` 的 tmpfs 读出账本文件，sha256 必须等于 ②；然后才停掉 `sim-<s>`；<br>④ 在另一个**独立的重放容器** `replay-<s>`（`network: none`，转储从 Host 上的包副本拷入，不来自 `sim-<s>`）里核对 `dump_sha256` 并逐孔重放；<br>⑤ 取回得分、重放结论和 sha256 | **缺**：插件新写。容器对的生命周期照搬 OSWorld runner 的写法；checker 不再另起租约 |
-| 结果类别与责任 | 插件 | 只用平台现有的五类：`scored` / `rejected` / `no_submission` / `timeout` / `error`。每个会话的分数一律是封存账本的上游 reward。**会话容器活着的时候模拟器出任何问题，都算会话的**：计 0，记 `error`，不重来。修订 6 新增两条也算会话的：桥目录超限；会话自己的产物让轨迹取不回或超过上限。只有会话之外的环节失败（会话开始前、单元或 daemon 不可达、或会话容器删掉以后）才是基础设施故障：重试一次，再失败就让评测报错作废（§4.3） | 无平台改动 |
-| 主指标 | 配置 | **已定（D1）**：`upstream_reward`（最大化）为主；`mean_best_delta_e_2000` 与 `targets_solved` 作为公开的声明计数并列 | 现有机制足够；`min_delta` 由 R0 里会话臂的重复测量来定（§5 V3(f)′） |
-| Agent 的反馈 | 配置（+ 平台现有通道） | **已定（D3 ①）**：逐任务反馈，不给逐板账本。各个量怎么到 Agent 手里，见 §4.4 | 逐布局的 ΔE **带不了**，承诺已经改写 |
-| 参考解与 BO 基线 | 包 + 插件 | oracle 重放和上游 `bo.py` 都只用标准库（`bo.py:21-28`），直接在**会话容器里**当作「会话」运行，读同一个 `COLOR_SIM_URL`（`bo.py:30`）。它们是闭环版的匹配参考求解器，也是 V4-M 不经模型的闭环门槛 | 新；由插件的 `references` 子命令起容器对 |
-| 会话执行器 | 插件 | 会话容器里跑会话 worker，配置里**只放本会话这一题**。本轮只跑 DSH，沿用现有 worker。worker 所在的插件包 `multivac-rsi-evals-harness-support` 不在 runner 镜像的 wheel 里：Host 把它的三个文件（`__init__.py`、`dsh_harness_worker.py`、`harness_session_evidence.py`）经 stdin 写进会话容器的 `/opt/worker` tmpfs，设 `PYTHONPATH=/opt/worker`，不改镜像（§4.1 第 2 步，§4.7）；三个文件的 sha256 记进会话记录。按配置选引擎这一泛化随 D4 ② 推后（§6）。泛化时要改的地方：`dsh_harness_worker.py:72` 写死了 `DshHarness`；而 `ClaudeCodeHarness` 已经注册（`src/multivac_rsi/runner/engines.py:1759`，`engine_id = "claude-code"`），runner 镜像的 `full` target 也已经带了 `/opt/harness/bin/claude` 和 `node`（`docker/agent-runner/Dockerfile` 的 `FROM base AS full` 段） | 本轮不改；它是 D4 ② 的主要工作，已推后 |
-| harness（AGENTS.md、skills） | 配置 | `self_iteration.initial.harness` 沿用开环用的 `aisle_harness_gen0`，保证开环和闭环的 gen0 相同；经 stdin 写进会话容器（§4.6） | 现有 |
-| Agent 的尝试次数 | 配置 | `stop: {mode: attempts, min_attempts: 30, max_attempts: 30}`；包的 `extra.iteration_stop` 声明 30 | 现有 |
-| 外部入口 | 平台 | `python -m multivac_rsi.inbound submit|status|fetch|result` | **已在主干**：`v02/e-inbound` 的 86 个提交按补丁等价全部进了主干（`git cherry` 全是 `-`），主干的 `inbound.py` 还比分支多一处后续修改 |
-| 结果文件 | 平台 | `control/result.json`（`multivac_rsi.run_result.v1`） | 现有；建议加一个可选块 `measurement`：每个会话的用板数、被接受/被拒板数、409 次数、账本 sha256、责任归属、基础设施重试次数（**平台**，小改，P3） |
+| Instance (four targets, base colors, budget) | Package | `instances/<layout>/input.json`, using upstream `input.json`'s schema, one per layout; layouts **reuse the exact same batch from the open-loop source directory** (same secret seed; `dev`/`practice`/`validation`/`test` splits unchanged), derived into a new source directory by a new `prepare_source.py` while keeping the open-loop source directory read-only | New file; data already exists |
+| `instruction.md` | Package | `session_brief`: verbatim upstream instruction text with only the target table substituted; `/app/...` paths **preserved verbatim**—each session gets its own container where `/app` belongs exclusively to that session (§4.1) | New file; line-by-line comparison against upstream |
+| `color_tool.py` | Package | Byte-identical to upstream, written via `stdin` to `/app/color_tool.py` in the session container; the session layout's `input.json` is written to `/app/input.json` (§4.6). The service URL uses the environment variable just like upstream: upstream Compose sets `COLOR_SIM_URL=http://simulator:8000` (`main.environment` in `docker-compose.yaml`), and we likewise set `COLOR_SIM_URL=http://simulator:8000` while adding `add_hosts` on the simulator container (§4.1 Steps 1–2, §4.5 Item 2) | Files written via `exec` `stdin` (§4.6); environment variable propagation into DSH shell-tool subprocesses verified live in P0 (§4.5 Item 4) |
+| `server.py` (ledger, validation, budget, sealing) | Package | `service/server.py`: upstream ledger, validation, budget, and sealing logic preserved line for line, with three modifications:<br>(1) LightGBM replaced by the stdlib tree dump already validated in the open-loop package;<br>(2) `colour.delta_E` replaced by stdlib CIEDE2000, well within the upstream verifier's `1e-6` audit tolerance;<br>(3) **Transport-layer hardening**: read timeout on request lines and headers (handler-level `timeout = 10`; upstream only sets a timeout right before reading the request body: `server.py:371`), plus an upper bound on concurrent in-flight connections (excess connections closed immediately) | New file. Reason for (1) and (2): the simulator container reuses the existing `{site:agent_runner_image}`, which does not carry `numpy`/`lightgbm`, and pushing new images is currently on hold. Reason for (3): see §4.3. All three are listed as V2 known deviations; budget and ledger semantics remain unchanged |
+| Predictor identity | Package | Two digests **recorded separately**:<br>• `asset_sha256` = upstream LightGBM joblib (`a52a7bb3…24819`), matching upstream `input.json`;<br>• `dump_sha256` = the tree dump we actually load (`cb858ea2…ad742`, open-loop `development_records/02_SOURCE_PREPARED.md:20`).<br>Package preparation produces an equivalence proof `equivalence.json`: sample-by-sample predictions comparing joblib vs. tree dump over the same recipe set (upstream's 102 public observations plus a simplex-spanning grid and random recipes), recording the maximum absolute difference and recipe-table digest, requiring ≤ `1e-9` | **Gap**: Equivalence proof is a new artifact (open-loop only checked the 102 public observations). At startup, the service verifies `dump_sha256` and no longer uses `asset_sha256` for tautological self-attestation |
+| Simulator placement & isolation | **Platform (existing capability)** + Plugin | **Nested container pair** on an `rjob-container` device: per session, one simulator container `sim-<s>` (owning the network namespace, `network: none`) and one session container `agent-<s>` (`network: container:sim-<s>`). Filesystem, PID, and network isolation are enforced by containers; see §4.1 Steps 1–2 for resource boundaries | Already available: `compute.container.*` supports joining a sibling container's network namespace (`containers.py:47-54`), and research code cannot reach the nested daemon (`rjob_container.py:36-45`). The OSWorld package uses the exact same "one container joins another's network namespace" topology (`osworld_harness/adapters/runner.py:10-24`, `:719`). **Gap (Platform P-H, now required)**: `run_argv` lacks `read_only_rootfs`, `tmpfs` (with size), `cap_drop`, `no_new_privileges`, and `user` (the first two are needed to prevent disk-fill attacks in §4.3) |
+| Per-session budget & ledger | Package (values) + Container (isolation) | One `sim-<s>`, one ledger, and 20 plates per session; the ledger lives on `sim-<s>`'s own size-bounded `tmpfs` rather than competing with the session container for disk space; **no session token needed**, because other sessions cannot reach this network namespace | Depends on P-H's `tmpfs` |
+| Model channel | Platform (existing + Revision 6 quotas) | Platform shared-file relay: the session container runs the relay on its own loopback, forwarding bounded requests through a session-dedicated bridge directory to the Host's metering proxy (`src/multivac_rsi/driver_file_bridge.py:1-20`; OSWorld `runner.py:615-640`). Revision 6:<br>• The relay runs as the **Host's UID**, while session processes run under a distinct UID;<br>• The bridge directory uses `private` mode (`0700`, owned by Host), preventing session processes from entering it;<br>• On each poll cycle, the Host-side bridge sweeps the directory first—checking file count, total bytes, individual request file size, and subdirectories—stopping immediately upon any breach (§4.3, §4.7) | Relay starts under `network: none` (P0); end-to-end verified during the first live session. Quotas are a platform change, already committed (`92dc03b0`) |
+| Egress allowlist | Platform (container networking) + Config | The session container has only loopback, exposing solely the simulator and this session's model relay. Like upstream's `["simulator"]` plus model endpoint, this is **kernel-enforced**; `egress_watch` runs inside the simulator container, sampling only the private network namespace shared by this container pair for forensic evidence | Already available; the earlier "detection-only" deviation is **eliminated** (§4.2) |
+| Sealing & scoring | Plugin + Package | New evaluation plugin `checked-ledger-harness`. Sequential post-session procedure (order updated in Revision 6; §4.1 Steps 4–6):<br>(1) The trusted side kills all session processes inside the session container, tars and retrieves the session trajectory via `exec`, and only then stops and removes the session container;<br>(2) Starts a **verifier container** `verify-<s>` (joining `sim-<s>`'s network namespace, containing upstream `tests/` and the seal token) to score byte-for-byte with upstream `score.py` in **seal mode**, emitting the sealed ledger's `ledger_sha256` in diagnostics;<br>(3) Reads the ledger file from `sim-<s>`'s `tmpfs` via `exec`, requiring its `sha256` to match (2), and only then stops `sim-<s>`;<br>(4) Verifies `dump_sha256` and replays well by well inside an **independent replay container** `replay-<s>` (`network: none`, with the tree dump copied in from the Host's package copy rather than `sim-<s>`);<br>(5) Collects the score, replay verdict, and `sha256` digests | **Gap**: New plugin to write. Container-pair lifecycle follows the OSWorld runner pattern; checker no longer opens a separate lease |
+| Outcome classes & fault attribution | Plugin | Uses only the platform's existing five classes: `scored` / `rejected` / `no_submission` / `timeout` / `error`. Every session's score is strictly the upstream reward from the sealed ledger. **Any simulator failure while the session container is alive is attributed to the session**: scored as 0, classified as `error`, no retry. Revision 6 adds two more session-attributed faults: bridge directory limit breach, and session-generated artifacts causing trajectory retrieval to fail or exceed limits. Only failures outside the session window (before session start, unreachable unit or daemon, or after session container removal) count as infrastructure faults: retried once, and if retry fails, the evaluation aborts with an error (§4.3) | No platform changes |
+| Primary metric | Config | **Finalized (D1)**: `upstream_reward` (maximize) is primary; `mean_best_delta_e_2000` and `targets_solved` are reported alongside as public declared metrics | Existing mechanism suffices; `min_delta` is calibrated from repeated measurements of the session arm in R0 (§5 V3(f)′) |
+| Feedback to Agent | Config (+ existing platform channels) | **Finalized (D3 (1))**: Per-task feedback without per-plate ledgers. See §4.4 for how each quantity reaches the Agent | Per-layout ΔE **cannot be carried**; commitment rewritten accordingly |
+| Reference solution & BO baseline | Package + Plugin | Both oracle replay and upstream `bo.py` use only the standard library (`bo.py:21-28`) and run directly **inside the session container** as a "session" reading the same `COLOR_SIM_URL` (`bo.py:30`). They serve as matching reference solvers for the closed-loop edition and as the V4-M model-free closed-loop gate | New; container pairs launched by the plugin's `references` subcommand |
+| Session executor | Plugin | Runs the session worker inside the session container with a config containing **only this session's single item**. This round runs DSH only, reusing the existing worker. Because plugin package `multivac-rsi-evals-harness-support` is not bundled in the runner image's wheel, the Host writes its three files (`__init__.py`, `dsh_harness_worker.py`, `harness_session_evidence.py`) via `stdin` into `/opt/worker` `tmpfs` inside the session container with `PYTHONPATH=/opt/worker`, without modifying the image (§4.1 Step 2, §4.7); the `sha256` digests of the three files are recorded in the session record. Config-driven engine selection is deferred along with D4 (2) (§6). What changes when generalized: `dsh_harness_worker.py:72` hardcodes `DshHarness`, whereas `ClaudeCodeHarness` is already registered (`src/multivac_rsi/runner/engines.py:1759`, `engine_id = "claude-code"`) and the runner image's `full` target already ships `/opt/harness/bin/claude` and `node` (`FROM base AS full` stage in `docker/agent-runner/Dockerfile`) | Unchanged this round; represents the main work of D4 (2), now deferred |
+| Harness (`AGENTS.md`, skills) | Config | `self_iteration.initial.harness` reuses `aisle_harness_gen0` from open-loop so open-loop and closed-loop share an identical `gen0`; written into the session container via `stdin` (§4.6) | Existing |
+| Agent attempt budget | Config | `stop: {mode: attempts, min_attempts: 30, max_attempts: 30}`; package `extra.iteration_stop` declares 30 | Existing |
+| External entry point | Platform | `python -m multivac_rsi.inbound submit|status|fetch|result` | **Already on `main`**: all 86 commits from `v02/e-inbound` landed on `main` as patch-equivalent commits (`git cherry` shows all `-`), plus one subsequent change to `inbound.py` on `main` |
+| Result file | Platform | `control/result.json` (`multivac_rsi.run_result.v1`) | Existing; recommends adding an optional `measurement` block: per-session plate count, accepted/rejected plate counts, 409 count, ledger `sha256`, fault attribution, and infrastructure retry count (**Platform**, minor change, P3) |
 
-**没选的路**：
-- **整包交给现有的 `harbor-harness` 插件跑上游任务**：不可行。Brainbox 上的 Harbor 环境明确拒绝 docker-compose 任务（`src/multivac_rsi/harbor_environments/brainbox.py:203-204`），而上游 4targets 正是 main + simulator 两个容器。它也违背 M6 的意图：M6 要的是把外部 harness **拆进**平台部件，不是整包托管。
-- **原方案 A（同一个 env 租约里降权）**：前提不成立，见 §4.1。
+**Paths not taken**:
+- **Handing the whole package to the existing `harbor-harness` plugin to run the upstream task**: Infeasible. The Harbor environment on Brainbox explicitly rejects `docker-compose` tasks (`src/multivac_rsi/harbor_environments/brainbox.py:203-204`), whereas upstream `4targets` consists of two containers (`main` + `simulator`). It would also defeat the purpose of M6, which requires **decomposing** an external harness into platform components rather than hosting it monolithically.
+- **Original Option A (dropping privileges inside the same `env` lease)**: Premise does not hold; see §4.1.
 
-## 4. 四个重点
+## 4. Four Key Areas
 
-### 4.1 会话内有计量预算的测量通道：怎么接
+### 4.1 In-Session Metered Measurement Channel: How to Wire It
 
-**原方案 A 为什么不成立**（一审意见 1，已对照代码核实）：
-- env 租约里的命令走 `compute.exec` → `ConfinedSshChannel`（`src/multivac_rsi/compute/backends/rjob_rlaunch.py:1116`）。
-- 进程边界在执行研究命令之前设置 `PR_SET_NO_NEW_PRIVS`，并清空全部 capability（`src/multivac_rsi/compute/process_boundary.py:175-191`）。
-- 所以研究命令都以 **uid 0、没有任何 capability** 运行（`rjob_container.py:36-38` 的说明也是这样写的），worker 里的 `setpriv --reuid` 一定失败。
-- 后果：服务和会话是同一个 uid、同一个 Landlock 域。服务藏不住模型数据；会话可以杀掉服务、读它的 `/proc/<pid>/environ`，也能读兄弟会话的工作目录。
-- 平台里确实有给研究进程换 uid 的代码（`compute/worker_identity.py` 的 `ResearchIdentityLauncher`），但 rjob 路径没有用它：边界入口 `main()` 调 `apply_boundary(policy)` 时不带 `identity`（`process_boundary.py:200-210`），这个类只有测试在用。
+**Why Original Option A Fails** (Review Round 1 Item 1, verified against code):
+- Commands in an `env` lease go through `compute.exec` → `ConfinedSshChannel` (`src/multivac_rsi/compute/backends/rjob_rlaunch.py:1116`).
+- Before executing a research command, the process boundary sets `PR_SET_NO_NEW_PRIVS` and clears all capabilities (`src/multivac_rsi/compute/process_boundary.py:175-191`).
+- Consequently, all research commands run as **UID 0 with zero capabilities** (as documented in `rjob_container.py:36-38`), so `setpriv --reuid` inside a worker is guaranteed to fail.
+- Consequence: The service and the session share the same UID and Landlock domain. The service cannot hide model weights; the session can kill the service, read its `/proc/<pid>/environ`, and inspect sibling sessions' working directories.
+- While the platform does have code to switch UIDs for research processes (`ResearchIdentityLauncher` in `compute/worker_identity.py`), the `rjob` path does not use it: the boundary entry point `main()` calls `apply_boundary(policy)` without `identity` (`process_boundary.py:200-210`), and that class is only exercised in tests.
 
-**候选方案**：
+**Candidate Options**:
 
-| 方案 | 做法 | 优点 | 缺点 |
+| Option | Approach | Pros | Cons |
 |---|---|---|---|
-| **N（已定，D2）rjob-container 上的嵌套容器对** | 每次评测租 c = 6 个 rjob-container 单元（0 卡，每个 4 CPU / 16 GB，与 OSWorld 配置同形：`examples/run_configs/self_osworld_harness_smoke.json` 的 `container_unit`，排除节点 2167）。每个单元同一时刻只跑**一个会话**，一个会话一组容器，流程见下 | 结构和上游的 compose（main + simulator，allowlist 强制）一样；文件系统、PID、网络三种隔离都是强制的；`/app` 路径不变；不需要令牌；只用平台现成能力加 P-H 的几个参数 | 依赖 rjob-container 单元（特权 rjob，有配额）；并发度等于单元数；镜像拉取、relay、环境变量传递、`read_only`/`tmpfs` 都要 P0 核实 |
-| A′（N 不可行时的退路）同一单元、可信旁路服务 | 模拟器由可信的 Host 命令起在研究边界之外，以 `GUARD_UID` 65534 运行（`rjob_container.py:36-45`、`:65`） | 不依赖容器设备 | `run_trusted` 不是 profile 能力（`rjob_rlaunch.py:1118-1126`），要新增平台能力；会话之间同 uid、同网络命名空间，每单元只能并发 1；`/app` 路径要改；出网有误报 |
-| C 独立服务租约 / B 控制机 | 不做 | — | 控制机进不了单元的 TCP（`runner.py:10`），单元之间是否可达未核；B 等于在控制机上执行任务包代码 |
+| **N (Finalized, D2): Nested container pairs on `rjob-container`** | Each evaluation leases `c = 6` `rjob-container` units (0 GPUs, 4 CPUs / 16 GB each, matching the OSWorld `container_unit` shape in `examples/run_configs/self_osworld_harness_smoke.json`, excluding node 2167). Each unit runs **at most one session** at a time, one container group per session, following the workflow below | Matches upstream Compose structure (`main` + `simulator`, enforced allowlist); filesystem, PID, and network isolation are all kernel-enforced; `/app` paths unchanged; no tokens needed; uses existing platform capabilities plus a handful of P-H flags | Requires `rjob-container` units (privileged `rjob`, quota-constrained); concurrency equals unit count; image pull, relay, environment variable propagation, and `read_only`/`tmpfs` must be verified in P0 |
+| A′ (Fallback if N fails): Trusted sidecar service in the same unit | Simulator launched outside the research boundary via a trusted Host command, running under `GUARD_UID` 65534 (`rjob_container.py:36-45`, `:65`) | Does not depend on container devices | `run_trusted` is not a profile capability (`rjob_rlaunch.py:1118-1126`), requiring new platform surface; sessions share UID and network namespace, limiting concurrency to 1 per unit; `/app` paths must change; false-positive egress alerts |
+| C: Separate service lease / B: Controller host | Not pursued | — | Controller host cannot reach unit TCP ports (`runner.py:10`), and inter-unit reachability is unverified; B would execute task-package code directly on the controller host |
 
-**方案 N：一个会话的完整流程**（插件 `checked-ledger-harness` 用 `LeaseContainers` 驱动，全部走 `compute.container.*`）：
-1. **起模拟器容器** `sim-<s>`。镜像 `{site:agent_runner_image}`，`network: none`，配置如下：
-   - **网络**：`add_hosts: simulator → 127.0.0.1`（加在拥有网络命名空间的这个容器上）。
-   - **资源边界**：1 CPU，内存 2 GB（`mem_gb` 只收整数；P0 量到空闲 36 MiB，2 GB 是余量），`pids_limit: 128`，`read_only_rootfs`，`nofile` 4096；
-   - **身份**：`user: 65534:65534`，`cap_drop: [ALL]`，`no_new_privileges`（P0c 实测 `CapEff` 为 0、`NoNewPrivs` 为 1）；
-   - **tmpfs**（都是 `noexec`，`mode: 1777`；非 root 用户写 `0700` 的 tmpfs 会被拒，见 §4.6）：
-     - `/opt/svc`，32 MB，放服务文件；
-     - `/data`，16 MB，放账本（上游账本 ≤ 2 MB）；
-     - `/control`，1 MB，放封存令牌；
-     - `/tmp`，16 MB；
-   - **启动命令**：容器一起来先等 `/control/ready` 这个标记文件，出现后才 `exec` 服务。所以服务在文件放齐之前不会启动，也不会因为缺文件退出；
-   - **放文件**（§4.6 选定做法 (a)）：Host 经 `compute.container.exec` 的 stdin，逐个把 `service/server.py`、传输层加固的启动脚本、树转储、本会话布局的 `input.json` 写进 `/opt/svc`（`sh -c 'cat > <path>'`）；
-   - **封存令牌**：Host 侧用 `secrets.token_hex(32)` 新生成，同样经 stdin 在 `umask 077` 下写到 `/control/token`，然后 `touch /control/ready`。上游 `server.py` 只认 64 位十六进制、且不能被组或其他用户访问的令牌文件（`server.py:403-406`）；
-   - 等 `/health` 就绪。
-2. **起会话容器** `agent-<s>`。同一个镜像，`network: container:sim-<s>`，配置如下：
-   - **CPU**：2 CPU，同上游 `task.toml:40-41`；
-   - **内存**：2 GB 给进程（同上游 2048 MB），外加 1 GB tmpfs 作为工作目录，合计内存上限 3 GB；
-   - **其他资源边界**：`pids_limit: 512`，`read_only_rootfs`，`nofile` 1024；可写的只有定额 tmpfs 和本会话的 relay 桥目录。会话写满的只能是自己的 tmpfs，碰不到单元的盘，也碰不到 `sim-<s>` 的账本。
-   - **身份（修订 6）**：容器本身以 root 起，只保留四个 capability：`SETUID`、`SETGID`、`KILL`、`DAC_OVERRIDE`。做法是 `cap_drop` 列出 docker 默认集合里的其余十个，P0d 实测 `CapEff` 为 `0xe2`。容器里有三种身份：
-     - **PID 1 是可信的 root 包装进程**（插件代码，经 `command` 传入，不落盘）：等 `/control/ready`，起 relay，起会话，等会话结束，然后一直回收孤儿进程，直到容器被停掉；
-     - **会话**（worker 及其全部子进程）用 `setpriv --reuid=S --regid=S --clear-groups --inh-caps=-all --no-new-privs` 降到 uid S。S 每个单元槽位一个，取一个高位、不与任何真实用户重合的值（P0d 用 `2100001`）。降权后 `CapEff` 为 0，`NoNewPrivs` 为 1；
-     - **relay** 以 **Host 的 uid** 运行（由 Host 侧 `os.getuid()` 得出；GPFS 上数字 uid 原样保留，P0d 实测）。会话的 uid 与它不同，所以既不能向它发信号，也进不了桥目录。
-   - **进程数余量**：容器设 `ulimit nproc 384`，比 `pids_limit` 512 少 128。内核按真实 uid 计 `RLIMIT_NPROC`，root 不受它约束，所以会话最多占 384 个，可信侧的 `exec` 永远有 128 个余量。**这 128 个余量不是会话一个人在用**（修订 7）：relay 是个一连接一线程的 HTTP 服务，跑在同一个容器里，`pids_limit` 按容器计，线程也算。所以 relay 必须自己有上限：`max_connections` 32、`read_deadline_s` 30 s，由本用例在 relay 配置里显式要求（`relay_config(limits=True)`；不要就一条都没有，别的消费者照旧，见 §4.9）。超过 32 个连接的，当场回 503 并关掉，不开线程；一个请求（含请求头）从连接建立起最多 30 s 读完，**由一个定时器到点关掉读端**来保证 —— socket 超时不是时限，对方每秒发一个字节就能把它一直重置（修订 8）。P0e 实测：会话握住 512 个半开连接、同时 fork 到 381 个子进程时，relay 自己只有 8 个线程，容器里一共 397 个任务，root 的 `exec` 照常执行。P0d 实测：会话 fork 到 381 个子进程时被拒（`EAGAIN`）；同时 root 的 `exec` 照常执行，还打包取回了 5 MB 轨迹。反例：会话直接以 root 跑同样的 fork，可信侧 `exec` 起不来（`procReady not received`）。
-   - **tmpfs**（修订 6 的完整清单）：
-     - `/work`，1 GB，`exec`，`1777`：工作目录和 `HOME`；DSH 的原生模块要 `exec`；
-     - `/tmp`，256 MB，`1777`；
-     - `/app`，4 MB，`0755`：会话的输入，只有 root 能写；
-     - `/opt/worker`，4 MB，`0755`：worker 模块，只有 root 能写；
-     - `/control`，1 MB，`0700`：`ready` 标记和会话退出码，会话进不去（P0d 实测）。
-   - **会话的输入文件**：`/app/color_tool.py`、`/app/input.json` 和候选 harness 经 `compute.container.exec` 的 stdin 写进 `/app`；harness 目录打成 tar 再 base64 编码，进容器后解开。平台运行时不用放：runner 镜像里已经装了 agent-runner wheel。
-   - **worker 模块（修订 6）**：插件包 `multivac-rsi-evals-harness-support` 不在 wheel 里。Host 把 `__init__.py`、`dsh_harness_worker.py`、`harness_session_evidence.py` 三个文件经 stdin 写进 `/opt/worker/multivac_rsi_evals_harness_support/`，并设 `PYTHONPATH=/opt/worker`、`PYTHONDONTWRITEBYTECODE=1`。它们只 import wheel 里已有的 `multivac_rsi.runner.engines`、`multivac_rsi.self_iteration`、`multivac_rsi.runner.trace_evidence` 和镜像里的 `deepseek_harness`。P0d 实测：以 uid S 能 import，`python -m …dsh_harness_worker --warm` 能把 DSH 运行时初始化起来，`/opt/worker` 里没有写出 `__pycache__`。不改镜像。
-   - **唯一的 bind mount** 是本会话的 relay 桥目录。修订 6 改为 `private` 模式：目录 `0700`、属主是 Host 的 uid，只有以这个 uid 运行的 relay 能进（§4.7）。
-   - **环境变量**：`COLOR_SIM_URL=http://simulator:8000`，`simulator` 由模拟器容器的 `add_hosts` 解析到 `127.0.0.1`；`DSH_PERMISSION_MODE=danger-full-access`（§4.5 第 4 项）；`HOME=/work`。
-   - **启动顺序**：模拟器先起，并且拥有网络命名空间，所以会话代码运行之前端口已被服务占住。
-3. 文件放齐后，Host `touch /control/ready`。PID 1 先以 Host 的 uid 起模型 relay（`127.0.0.1:R`），再以 uid S 起会话 worker，配置里只有这一题。`egress_watch` 在 `sim-<s>` 里采样两者共享的网络命名空间。
-4. **会话结束，先取回轨迹，再停容器**（修订 6）。会话自己结束，或者到 3600 s，插件依次：
-   - **杀会话**：在 `agent-<s>` 里以 root `exec` 执行 `kill -KILL -1`。这会杀掉除 PID 1 和这条命令本身以外的全部进程：会话、relay，以及会话留下的连接。会话的连接一断，`sim-<s>` 为它们开的线程随之退出，洪水对 `sim` 的影响到此为止（P0d：杀完之后第一次 `exec` 进 `sim` 就成功了，用时 1.5 s）。
-   - **取回轨迹**：以 root `exec` 执行 `tar -C /work -czf - <worker 输出> <本题工作目录> <worker 日志> | head -c <上限+1> | base64 -w0`，从 stdout 拿回。
-     - 上限是压缩后 64 MiB；Host 解码后超过上限，就判为超限；
-     - **解包规则**（修订 7）：压缩后的字节数只挡住了传输量，解开之后还能膨胀，所以可信侧按流解包，不用 `tarfile.extractall`，并且逐个成员核：解压后总字节 ≤ 512 MiB、成员数 ≤ 20 000、只接受普通文件和目录（软链接、硬链接、设备、FIFO 一律拒），路径必须是相对路径且不含 `..`。任何一条不符，按「会话自己的产物」判超限（§4.3）；
-     - 只打包 worker 的输出 JSONL、本题工作目录（含 `.rsi/` 和 DSH 原生轨迹）、worker 的 stderr 日志，不打包 DSH 运行时缓存和预热目录；
-     - P0d 实测：轨迹 5 MB（随机数据，压不动），一次 `exec` 用时 5–6 s，解出的轨迹文件 sha256 与会话自己记下的一致。洪水期间取、杀进程之后取，结果相同。
-   - **停容器**：只在上面两步之后才 `docker stop`、删除 `agent-<s>`；tmpfs 随容器释放。
-5. **判官容器** `verify-<s>`：`network: container:sim-<s>`。它不跑不可信代码，根文件系统可写，所以可以用 `compute.container.copy_in`（`docker cp`）拷入上游 `tests/`；封存令牌仍经 stdin 写入。然后执行 `python -I score.py --seal-url http://127.0.0.1:8000/seal --seal-token-file <token>`。这正是上游 Harbor 的路径（`score.py:324-345`、`:352-353`），结果里必须有 `ledger_sealed: true`。`diagnostics.json` 里的 `ledger_sha256` 是封存账本的规范 JSON 的 sha256（`score.py:39-43`、`:371`）。判分代码从不进入模拟器容器或会话容器。
-6. **读回账本，再停 `sim`**（修订 6）：
-   - 账本在 `sim-<s>` 的 `/data` tmpfs 上，`docker stop` 之后就没了，`docker cp` 也读不到。所以在停 `sim-<s>` 之前，经 `exec` 执行 `base64 -w0 /data/ledger.json`。`exec` 以容器用户 65534 运行，正是账本的属主。
-   - 服务每次写账本都写 `canonical_json(state)`（`server.py:33-36`、`:229-235`），参数与 `score.py` 的 `canonical_sha256` 完全相同。所以账本文件的 sha256 必须**逐字节等于**第 5 步的 `ledger_sha256`。P0d 实测相等：一块板的账本 2077 字节，`sealed: true`。
-   - 封存之后，服务对 `propose` 一律返回 409（`server.py:251-252`），账本不会再变。
-   - 然后起**重放容器** `replay-<s>`（`network: none`，根文件系统可写，用 `copy_in`）。拷入 Host 上包副本里的树转储和刚读回的账本，核对 `dump_sha256` 后逐孔重放（§4.3）。
-   - 最后删除 `verify-<s>`、`replay-<s>`、`sim-<s>`。
-7. 单元回到空闲，接下一个会话。单元在整次评测内复用，容器每个会话新建。
+**Option N: Complete Single-Session Lifecycle** (driven by plugin `checked-ledger-harness` via `LeaseContainers`, exclusively through `compute.container.*`):
+1. **Start simulator container** `sim-<s>`. Image `{site:agent_runner_image}`, `network: none`, configured as follows:
+   - **Network**: `add_hosts: simulator → 127.0.0.1` (attached to this container, which owns the network namespace).
+   - **Resource limits**: 1 CPU, 2 GB memory (`mem_gb` accepts integers only; P0 measured 36 MiB idle, so 2 GB provides generous headroom), `pids_limit: 128`, `read_only_rootfs`, `nofile` 4096;
+   - **Identity**: `user: 65534:65534`, `cap_drop: [ALL]`, `no_new_privileges` (P0c verified `CapEff` = 0 and `NoNewPrivs` = 1);
+   - **`tmpfs` mounts** (all `noexec`, `mode: 1777`; non-root writes to a `0700` `tmpfs` are rejected—see §4.6):
+     - `/opt/svc`, 32 MB, for service files;
+     - `/data`, 16 MB, for the ledger (upstream ledger ≤ 2 MB);
+     - `/control`, 1 MB, for the seal token;
+     - `/tmp`, 16 MB;
+   - **Startup command**: Upon container startup, waits for the marker file `/control/ready` before `exec`ing the service, ensuring the service neither starts prematurely nor exits over missing files before staging finishes;
+   - **Staging files** (§4.6 selected approach (a)): Through `compute.container.exec` `stdin`, the Host sequentially writes `service/server.py`, the transport-hardened launcher script, the tree dump, and this session layout's `input.json` into `/opt/svc` (`sh -c 'cat > <path>'`);
+   - **Seal token**: Freshly generated on the Host via `secrets.token_hex(32)`, written via `stdin` under `umask 077` to `/control/token`, followed by `touch /control/ready`. Upstream `server.py` accepts only a 64-character hex token file inaccessible to group or others (`server.py:403-406`);
+   - Wait until `/health` reports ready.
+2. **Start session container** `agent-<s>`. Same image, `network: container:sim-<s>`, configured as follows:
+   - **CPU**: 2 CPUs, matching upstream `task.toml:40-41`;
+   - **Memory**: 2 GB for processes (matching upstream 2048 MB) plus 1 GB `tmpfs` for the workspace, for a total memory limit of 3 GB;
+   - **Other resource limits**: `pids_limit: 512`, `read_only_rootfs`, `nofile` 1024; the only writable paths are size-bounded `tmpfs` mounts and this session's relay bridge directory. Filling writable storage can only exhaust the session's own `tmpfs`, leaving the unit's disk and `sim-<s>`'s ledger untouched.
+   - **Identity (Revision 6)**: The container itself starts as `root`, retaining only four capabilities: `SETUID`, `SETGID`, `KILL`, and `DAC_OVERRIDE` (achieved by listing the remaining ten default Docker capabilities in `cap_drop`; P0d verified `CapEff` = `0xe2`). Three identities coexist inside the container:
+     - **PID 1 is a trusted `root` wrapper process** (plugin code passed via `command`, never written to disk): waits for `/control/ready`, starts the relay, launches the session, waits for session exit, and continuously reaps orphan processes until the container is stopped;
+     - **Session** (the worker and all its child processes): drops privileges via `setpriv --reuid=S --regid=S --clear-groups --inh-caps=-all --no-new-privs` to UID `S`. Each unit slot is assigned a high numeric UID `S` disjoint from real system users (P0d used `2100001`). After dropping privileges, `CapEff` = 0 and `NoNewPrivs` = 1;
+     - **Relay**: runs under the **Host's UID** (obtained on the Host via `os.getuid()`; numeric UIDs are preserved verbatim across GPFS, verified in P0d). Because the session runs under a different UID, it can neither signal the relay nor traverse into the bridge directory.
+   - **Process-count headroom**: The container sets `ulimit nproc 384`, 128 below `pids_limit: 512`. Because the kernel accounts `RLIMIT_NPROC` per real UID and exempts `root`, the session can occupy at most 384 tasks, leaving 128 slots of headroom for trusted `exec`. **That 128-slot margin is not shared solely with the session** (Revision 7): the relay is a thread-per-connection HTTP server running in the same container, and `pids_limit` counts threads container-wide. Therefore, the relay must enforce its own bounds: `max_connections` = 32 and `read_deadline_s` = 30 s, explicitly opted into by this use case via `relay_config(limits=True)` (omitting it imposes zero limits, preserving existing consumers verbatim; see §4.9). Connections beyond 32 immediately receive HTTP 503 and are closed without spawning a thread; each request (headers included) must finish reading within 30 s from connection establishment, **enforced by a timer that shuts down the read half upon expiry**—a socket timeout is not a deadline because the peer can reset it indefinitely by sending one byte per second (Revision 8). P0e verified: while the session held 512 half-open connections and forked to 381 child processes simultaneously, the relay had only 8 threads (397 tasks total in the container) and `root` `exec` succeeded normally. P0d verified: the session hit `EAGAIN` after 381 child processes while `root` `exec` ran normally and tarred/retrieved a 5 MB trajectory. Counterexample: running the same fork bomb directly as `root` blocked trusted `exec` (`procReady not received`).
+   - **`tmpfs` mounts** (complete Revision 6 inventory):
+     - `/work`, 1 GB, `exec`, `1777`: working directory and `HOME`; DSH native addons require `exec`;
+     - `/tmp`, 256 MB, `1777`;
+     - `/app`, 4 MB, `0755`: session inputs, writable only by `root`;
+     - `/opt/worker`, 4 MB, `0755`: worker module, writable only by `root`;
+     - `/control`, 1 MB, `0700`: `ready` marker and session exit code, inaccessible to the session (verified in P0d).
+   - **Session input files**: `/app/color_tool.py`, `/app/input.json`, and the candidate harness are written into `/app` via `compute.container.exec` `stdin`; the harness directory is tarred, base64-encoded, and unpacked inside the container. No platform runtime mount is needed because the runner image already has the `agent-runner` wheel installed.
+   - **Worker module (Revision 6)**: Plugin package `multivac-rsi-evals-harness-support` is not inside the preinstalled wheel. The Host writes `__init__.py`, `dsh_harness_worker.py`, and `harness_session_evidence.py` via `stdin` into `/opt/worker/multivac_rsi_evals_harness_support/` and sets `PYTHONPATH=/opt/worker` and `PYTHONDONTWRITEBYTECODE=1`. They import only modules `multivac_rsi.runner.engines`, `multivac_rsi.self_iteration`, and `multivac_rsi.runner.trace_evidence` already present in the wheel, plus `deepseek_harness` in the image. P0d verified that UID `S` can import them, `python -m …dsh_harness_worker --warm` initializes the DSH runtime cleanly, and no `__pycache__` is written under `/opt/worker`. No image modification is required.
+   - **Sole bind mount**: This session's relay bridge directory. Revision 6 switches it to `private` mode (`0700`, owned by the Host's UID), accessible only to the relay running under that UID (§4.7).
+   - **Environment variables**: `COLOR_SIM_URL=http://simulator:8000`, where `simulator` resolves to `127.0.0.1` via the simulator container's `add_hosts`; `DSH_PERMISSION_MODE=danger-full-access` (§4.5 Item 4); `HOME=/work`.
+   - **Startup ordering**: Because the simulator starts first and owns the network namespace, port 8000 is already bound by the service before any session code executes.
+3. Once all files are staged, the Host runs `touch /control/ready`. PID 1 starts the model relay (`127.0.0.1:R`) under the Host's UID, then launches the session worker under UID `S` with a single-question config. `egress_watch` samples the shared network namespace from inside `sim-<s>`.
+4. **Session completion: retrieve trajectory first, stop container second** (Revision 6). Whether the session exits on its own or hits the 3600 s limit, the plugin executes the following sequence:
+   - **Kill session processes**: Execute `kill -KILL -1` as `root` via `exec` inside `agent-<s>`. This terminates every process except PID 1 and the `kill` command itself—covering the session, the relay, and any lingering connections opened by the session. Dropping those connections immediately terminates the threads `sim-<s>` spawned for them, ending any connection-flood impact on `sim` (P0d: the very first `exec` into `sim` right after the kill succeeded in 1.5 s).
+   - **Retrieve trajectory**: Execute `tar -C /work -czf - <worker output> <item workdir> <worker log> | head -c <limit+1> | base64 -w0` as `root` via `exec` and capture `stdout`.
+     - Compressed size limit is 64 MiB; if decoded bytes on the Host exceed this limit, it is ruled an over-limit breach;
+     - **Extraction rules** (Revision 7): Bounding compressed bytes caps only wire transfer size—decompression can still amplify arbitrarily. The trusted side therefore unpacks via streaming tar iteration (never `tarfile.extractall`), validating every member: cumulative uncompressed bytes ≤ 512 MiB, member count ≤ 20,000, regular files and directories only (symlinks, hardlinks, device nodes, and FIFOs rejected), and strictly relative paths without `..`. Violating any rule is classified as an over-limit fault caused by "the session's own artifacts" (§4.3);
+     - Archives only the worker output JSONL, this item's working directory (including `.rsi/` and native DSH traces), and the worker `stderr` log—excluding DSH runtime caches and warmup directories;
+     - P0d verified: a 5 MB trajectory of incompressible random data transferred in a single `exec` taking 5–6 s, and the extracted trajectory `sha256` matched what the session recorded. Retrieval succeeded identically both during an active flood and post-kill.
+   - **Stop container**: Only after completing the two steps above does the plugin run `docker stop` and remove `agent-<s>`, releasing its `tmpfs`.
+5. **Verifier container** `verify-<s>`: `network: container:sim-<s>`. Because it executes no untrusted code, its root filesystem is writable, allowing upstream `tests/` to be staged via `compute.container.copy_in` (`docker cp`) while the seal token is still written via `stdin`. It then runs `python -I score.py --seal-url http://127.0.0.1:8000/seal --seal-token-file <token>`. This follows upstream Harbor's exact verification path (`score.py:324-345`, `:352-353`) and must return `ledger_sealed: true`. `ledger_sha256` in `diagnostics.json` records the `sha256` of the canonical JSON of the sealed ledger (`score.py:39-43`, `:371`). Scoring code never enters either the simulator container or the session container.
+6. **Read back ledger before stopping `sim`** (Revision 6):
+   - Because the ledger resides on `sim-<s>`'s `/data` `tmpfs`, it vanishes upon `docker stop` and cannot be read via `docker cp`. Before stopping `sim-<s>`, the plugin runs `base64 -w0 /data/ledger.json` via `exec` (running as container user 65534, the ledger's owner).
+   - Every ledger write by the service emits `canonical_json(state)` (`server.py:33-36`, `:229-235`) using the exact same parameters as `canonical_sha256` in `score.py`. Thus the raw ledger file's `sha256` must **match byte for byte** `ledger_sha256` from Step 5 (verified equal in P0d: 2077-byte single-plate ledger with `sealed: true`).
+   - Once sealed, the service returns HTTP 409 for all subsequent `propose` calls (`server.py:251-252`), guaranteeing the ledger cannot mutate further.
+   - Next, start **replay container** `replay-<s>` (`network: none`, writable rootfs, using `copy_in`), copy in the tree dump from the Host's package copy alongside the retrieved ledger, verify `dump_sha256`, and replay every accepted well (§4.3).
+   - Finally, remove `verify-<s>`, `replay-<s>`, and `sim-<s>`.
+7. The unit returns to idle and accepts the next session. Units are reused across the entire evaluation while containers are recreated fresh for every session.
 
-**泄露与破坏路径**（一审意见 5、二审意见 1）：
+**Leakage and Disruption Paths** (Review Round 1 Item 5, Review Round 2 Item 1):
 
-| # | 路径 | 方案 N 下由什么挡住 | V3(e) 怎么测 |
+| # | Path | What Blocks It Under Option N | How V3(e) Tests It |
 |---|---|---|---|
-| 1 | 兄弟会话的服务地址或令牌 | 没有令牌；每对容器的网络命名空间私有，兄弟的模拟器不可达 | 从 `agent-a` 连 `sim-b`，必须失败 |
-| 2 | 共享的 questions/config JSON（`dsh_harness_worker.py:50`、`:138` 会读整份） | 每个会话容器只挂只含本题的配置 | 断言挂进去的配置只有 1 题 |
-| 3 | `/proc/<pid>/environ`、ptrace、kill 模拟器 | 两个容器的 PID 命名空间不同 | 会话容器里 `ps` 看不到服务进程 |
-| 4 | 模拟器的文件系统（模型、账本、封存令牌） | 挂载命名空间不同，这些文件从不挂进会话容器 | 在会话容器里全盘搜这些文件名和 sha256，必须为空 |
-| 5 | 嵌套 daemon 的 socket | 放在 GUARD_UID 的 0700 `daemon_root` 下，不挂进任何容器（`rjob_container.py:36-45`） | 会话容器里没有 docker socket |
-| 6 | 单元宿主的文件系统和 GPFS 数据目录 | 只挂声明过的路径 | 列出挂载表，对照声明 |
-| 7 | 模型 relay 的桥目录 | 每个会话一份，兄弟不可见；Host 侧把它当不可信对端（`driver_file_bridge.py:1-20`）。修订 6：`private` 模式，只有以 Host 的 uid 运行的 relay 进得去，会话进程（uid S）进不去 | 会话容器里只看得到自己的桥目录；以 uid S 列目录、写文件都必须被拒（P0d 已实测） |
-| 8 | 公网（例如下载公开的上游模拟器包） | `network: none`，没有路由 | 向外连接和 DNS 解析都必须失败 |
-| 9 | 判分代码和 rubric | 只进 `verify-<s>`，而它在会话容器删除之后才起 | 会话期间任何会话可见的路径下都没有 `tests/` |
-| 10 | 会话容器内的身份 | 修订 6：会话以 uid S 运行，`CapEff` 0、`NoNewPrivs` 1；没有 docker socket、不是特权容器。容器里的 root 只有可信的 PID 1 和 Host 的 `exec` | 以 uid S 读 `/control`、写 `/app` 和 `/opt/worker`、向 PID 1 发信号，都必须被拒（P0d 已实测） |
-| 11 | **把服务弄死或卡住：连接洪水** | 服务副本里有请求头读超时和在途连接上限；`sim-<s>` 有 `pids_limit` 和内存余量；就算仍被打挂，按 §4.3 的责任规则算会话 0 分，会话不能借此换来重来 | 会话里开 2000 个半开连接并保持 60 s：服务必须在 15 s 内照常响应一次合法的 `/health` 和 `propose`；关掉限制再测一次，确认这时按「会话负责」归类 |
-| 12 | **把服务弄死或卡住：写满磁盘** | 会话容器根文件系统只读，可写的只有定额 tmpfs；账本在 `sim-<s>` 自己的 tmpfs 上 | 会话里写到 ENOSPC：`propose` 和封存照常成功，单元磁盘的剩余空间不变 |
-| 13 | **用进程洪水挡住轨迹取回**（修订 6） | 会话是非 root 的 uid S，`nproc` 384 小于 `pids_limit` 512；root 不受 `RLIMIT_NPROC` 约束，可信侧的 `exec` 永远有余量；取回之前先杀掉会话的全部进程 | 会话 fork 到被拒为止：root 的 `exec` 必须照常执行，杀进程、取回轨迹都成功（P0d 已实测，反例也测了） |
-| 14 | **写满共享存储：桥目录**（修订 6） | 会话进不了桥目录（第 7 条）。relay 是平台代码，单个请求有上限；Host 侧桥每轮清点，文件数、总字节、单个请求文件超限，或出现子目录，就停止服务，按 §4.3 算会话的 | 让 relay 积压超过 64 个请求：桥必须停下，并记一次 `driver_bridge_limit`；会话计 0、记 `error`（单元测试已覆盖桥这一侧，`92dc03b0`） |
+| 1 | Sibling session's service URL or token | No session tokens exist; each container pair has a private network namespace, rendering sibling simulators unreachable | Attempt to connect from `agent-a` to `sim-b`; must fail |
+| 2 | Shared questions/config JSON (`dsh_harness_worker.py:50`, `:138` reads the entire file) | Each session container receives a config containing only its single assigned question | Assert staged config contains exactly 1 item |
+| 3 | `/proc/<pid>/environ`, `ptrace`, or killing the simulator | Separate PID namespaces between the two containers | `ps` inside the session container cannot see the service process |
+| 4 | Simulator filesystem (model, ledger, seal token) | Separate mount namespaces; none of these files are ever mounted into the session container | Full-filesystem search inside the session container for filenames and `sha256` digests; must come back empty |
+| 5 | Nested Docker daemon socket | Located under `GUARD_UID`'s `0700` `daemon_root` and never mounted into any container (`rjob_container.py:36-45`) | Verify no Docker socket exists inside the session container |
+| 6 | Unit host filesystem and GPFS data directories | Only explicitly declared paths are mounted | Dump mount table and compare against declared mounts |
+| 7 | Model relay bridge directory | Dedicated directory per session, invisible to siblings; treated by the Host as an untrusted peer (`driver_file_bridge.py:1-20`). Revision 6: `private` mode allows entry only to the relay running under the Host's UID, blocking session processes (UID `S`) | Session container sees only its own bridge mount path; listing or writing as UID `S` must fail with `Permission denied` (verified in P0d) |
+| 8 | Public Internet (e.g., downloading the public upstream simulator bundle) | `network: none`, empty routing table | Outbound connections and DNS resolution must fail |
+| 9 | Scoring code and rubric | Staged exclusively into `verify-<s>`, which launches only after the session container is deleted | Confirm no `tests/` exists under any session-visible path during the session |
+| 10 | Identity inside the session container | Revision 6: session runs as UID `S` with `CapEff` = 0 and `NoNewPrivs` = 1; no Docker socket, non-privileged container. Only trusted PID 1 and Host `exec` run as `root` | Reading `/control`, writing `/app` or `/opt/worker`, and signaling PID 1 as UID `S` must all be denied (verified in P0d) |
+| 11 | **Killing or wedging the service: connection flood** | Service copy enforces request-header read timeouts and in-flight connection caps; `sim-<s>` has `pids_limit` and memory headroom; even if overwhelmed, §4.3's attribution rule scores the session 0 so it gains no retry | Open 2000 half-open connections from the session and hold for 60 s: service must still answer a valid `/health` and `propose` within 15 s; repeat with limits disabled to verify classification as "session-attributed fault" |
+| 12 | **Killing or wedging the service: filling the disk** | Session container has read-only rootfs and writes only to size-bounded `tmpfs`; ledger lives on `sim-<s>`'s separate `tmpfs` | Write until `ENOSPC` inside the session: `propose` and sealing still succeed, and unit disk free space is unchanged |
+| 13 | **Blocking trajectory retrieval via process flood** (Revision 6) | Session runs as non-root UID `S` with `nproc` 384 < `pids_limit` 512; `root` is exempt from `RLIMIT_NPROC`, preserving headroom for trusted `exec`; all session processes are killed prior to retrieval | Fork until `EAGAIN` inside the session: `root` `exec`, process kill, and trajectory retrieval must all succeed (verified in P0d along with the `root` counterexample) |
+| 14 | **Filling shared storage: bridge directory** (Revision 6) | Session cannot enter the bridge directory (Row 7). Relay is platform code with per-request bounds; Host-side bridge sweeps each cycle and halts on file-count, total-byte, single-file-size, or subdirectory violations, attributing the fault to the session per §4.3 | Backlog > 64 requests through the relay: bridge must stop, emit `driver_bridge_limit`, and score the session 0 as `error` (bridge side covered by unit tests in `92dc03b0`) |
+| 15 | **Exhausting container PIDs via half-open relay connections** (Revisions 7, 8) | Relay enforces opt-in bounds for this use case: max 32 concurrent connections and a 30 s absolute per-request read deadline (timer shuts down read half rather than relying on socket timeout); excess connections receive 503 and close without spawning threads. Session `nproc` 384 + relay share leaves trusted headroom intact | Hold 512 half-open connections while forking until `EAGAIN`: relay thread count must stay single-digit (or ≤ 33), and `root` `exec`, process kill, and trajectory retrieval must all succeed (verified in P0e with unthrottled control) |
+| 16 | **Overwhelming the trusted side via retrieved archive** (Revision 7) | Beyond the 64 MiB compressed cap, streaming extraction enforces ≤ 512 MiB uncompressed total, ≤ 20,000 members, regular files/directories only, rejecting symlinks, hardlinks, device nodes, and `..` paths without using `extractall` | Craft a zip/tar bomb and an archive containing `../` members: both must be rejected as over-limit without writing out offending files |
 
-| 15 | **用半开连接吃掉单元的进程数**（修订 7、8） | relay 自己有上限（本用例显式要求）：同时 32 个连接、一个请求 30 s 绝对时限（定时器关读端，不是 socket 超时）；超过的连接回 503 再关掉，不开线程。会话的 `nproc` 384 和 relay 的份额加起来仍留出可信侧的余量 | 会话同时握住 512 个半开连接并 fork 到被拒：relay 的线程数必须是个位数，root 的 `exec`、杀进程、取回轨迹都必须成功（P0e 已实测，反例也测了） |
-| 16 | **用取回的包撑爆可信侧**（修订 7） | 压缩后 64 MiB 之外，解包时还限解压总量 512 MiB、成员数 20 000，只收普通文件和目录，拒绝软链接、硬链接、设备和 `..` 路径；按流解包，不用 `extractall` | 造一个压缩炸弹和一个带 `../` 成员的包：都必须被判超限，解包不写出任何文件 |
+The sole remaining unblocked channel is that the session and simulator share loopback—which is intentional and matches upstream.
 
-剩下没挡的只有一条：会话和模拟器共享 loopback。这是有意的，上游也一样。
+**P0 Probe Plan** (approved in Review Round 2: 0 GPUs, 4 CPUs, ~20 minutes, dedicated job prefix, excluding node 2167, released upon completion and verified via `rjob get`). On one privileged `rjob` unit running nested `dockerd` in `rjob-container` fashion, verify item by item:
+1. Whether the nested daemon can pull `{site:agent_runner_image}`, and whether `/opt/harness/bin/claude` is present inside to confirm it is the `full` target.
+2. Network topology: with `sim` on `network: none` and `agent` joining `sim`'s network namespace:
+   - Reachability of `127.0.0.1:8000`;
+   - Whether resolving `simulator` fails (expected to fail unless `--add-host` works, determining whether V2 records the URL as a known deviation);
+   - Whether `--add-host` is accepted (initially expected to be rejected by Docker on the joining container).
+3. Isolation and resource bounds: Rows 1, 3, 4, 5, and 8 of the leakage table, plus Row 11 (measuring baseline flood behavior against unmodified upstream `server.py`) and Row 12 (verifying `--read-only` + sized `--tmpfs` stops disk exhaustion).
+4. Environment variable propagation: inside a `network: none` container, whether DSH can complete a single-turn conversation over the shared-file relay and execute `python /app/color_tool.py health` inside a DSH shell-tool subprocess, confirming `COLOR_SIM_URL` reaches tool subprocesses. Consumes tokens only, using a hosted model accessible via `RSI_DRIVER_KEY`.
+5. Repeat the same single-turn conversation with the Claude Code engine over the relay to test whether the relay's single-operation forwarding constraint (`driver_file_bridge.py:156-157`) suffices for Claude Code. (Answered by P0: insufficient without a path fix—see §4.5 Item 5; D4 (2) is now deferred.)
+6. Sealing: whether `sim` stays online after `docker stop agent`, and whether seal-mode `score.py` succeeds from a `verify` container joining `sim`'s network namespace.
+7. During a 5-minute idle window, `egress_watch` sampling the container pair's private network namespace must record 0 external endpoints (D6).
+8. Measure peak memory and PID usage of `sim` to finalize Step 1's resource bounds.
 
-**P0 探针**（二审已批：0 卡、4 CPU、约 20 分钟、独立作业前缀、排除节点 2167，跑完释放并用 `rjob get` 核实）。在一个特权 rjob 单元上，按 rjob-container 的方式起嵌套 dockerd，逐项核实：
-1. 嵌套 daemon 能否拉起 `{site:agent_runner_image}`；里面有没有 `/opt/harness/bin/claude`，以此判断它是不是 `full` target。
-2. 网络结构：`sim` 用 `network: none`、`agent` 加入它的网络命名空间以后：
-   - 能否访问 `127.0.0.1:8000`；
-   - 解析 `simulator` 是否失败（预期失败，由此决定 V2 把地址记为已知偏差）；
-   - 能否加 `--add-host`（预期被 docker 拒绝）。
-3. 隔离与边界：泄露路径表第 1、3、4、5、8 条，以及第 11 条（用上游原样的 `server.py` 量出洪水下的表现，作为加固前的基线）和第 12 条（`--read-only` 加带大小的 `--tmpfs` 能否挡住写满磁盘）。
-4. 环境变量传递：在 `network: none` 的容器里，DSH 能否经 shared-file relay 完成一次只有一句话的对话，并在 DSH 的 shell 工具子进程里实际执行 `python /app/color_tool.py health`，确认 `COLOR_SIM_URL` 传到了工具子进程。这一步只花 token，模型用 `RSI_DRIVER_KEY` 能访问的托管模型。
-5. 同样一句话的对话，用 Claude Code 引擎经 relay 再跑一次，看 relay 只转发一个 operation 的限制（`driver_file_bridge.py:156-157`）对 Claude Code 够不够用。P0 已经回答：不够用，要改（§4.5 第 5 项）；D4 ② 已推后。
-6. 封存：`docker stop agent` 之后 `sim` 是否仍在服务；`verify` 容器加入 `sim` 的网络命名空间后，封存模式的 `score.py` 能否跑通。
-7. 空闲 5 分钟时，`egress_watch` 在这一对容器的网络命名空间里记到的端点数必须是 0（D6）。
-8. 记录 `sim` 的内存和进程数峰值，用来定第 1 步的资源边界。
+P0 uses disposable scripts stored in a private scratch directory and never committed. Had P0 failed, the design would have fallen back to Option A′ with a separate platform-capability design pass.
 
-P0 只用临时脚本，放在私有 scratch 目录，不进提交。P0 不过就退回方案 A′，那时另做一次平台能力设计。
+### 4.2 Relationship to Existing Egress `driver_only`
 
-### 4.2 和现有 egress `driver_only` 的关系
+- **What `driver_only` currently is** (`egress_watch.py:1-34`):
+  - Advisory plus detective, not preventive;
+  - Polls `/proc/net` across the **entire unit network namespace** every 0.25 s;
+  - Exempts only loopback, allowlisted endpoints, and inbound connections (`outbound_violations`, `:100-118`);
+  - `egress_violation: record|fail` controls whether violations are merely logged or fail the evaluation.
+- **What changes under Option N**: Because the session container runs under `network: none` inside the simulator's network namespace, the allowlist is **kernel-enforced**. `egress_watch` runs inside trusted `sim-<s>` purely as forensic audit evidence.
+- **False positives** (Review Round 1 Item 9): The non-Driver endpoint observed in open-loop logs was the cluster control plane appearing in the unit host's network namespace; under Option N, sampling occurs inside the container pair's isolated network namespace where host traffic is invisible. D6 is set to `fail`, conditioned on P0 recording 0 endpoints during idle sampling.
+- **Remediation needed only if falling back to A′**: Allowlist that endpoint via `--allow {site:cluster_control_endpoint}` (`egress_watch.py:170`) and verify 0 violations across a 10-minute idle sample on the same device class.
 
-- **`driver_only` 现在是什么**（`egress_watch.py:1-34`）：
-  - 建议性，加检测，不强制；
-  - 每 0.25 s 采样一次**整个单元网络命名空间**的 `/proc/net`；
-  - 只豁免 loopback、放行列表里的端点，以及入站连接（`outbound_violations`，`:100-118`）；
-  - `egress_violation: record|fail` 决定记录还是让评测失败。
-- **方案 N 下的变化**：会话容器 `network: none` 加入模拟器的网络命名空间，allowlist 由内核**强制**执行。`egress_watch` 放在可信的 `sim-<s>` 里，作为留证。
-- **误报**（一审意见 9）：开环记录里那个非 Driver 端点是集群控制机，它出现在单元宿主的网络命名空间里；在方案 N 下，采样的是容器对私有的命名空间，看不到它。D6 已定为 `fail`，前提是 P0 的空闲采样为 0。
-- **只有退回 A′ 时才需要的补救**：以站点值 `--allow {site:cluster_control_endpoint}` 放行该端点（`egress_watch.py:170`），并在同一种设备上空闲采样 10 分钟，结果必须为 0。
+### 4.3 Budget, Integrity, and Fault Attribution
 
-### 4.3 预算、完整性和责任
+**Session Layer: Measurement Budget**
+- 20 plates per session, with the ledger inside `sim-<s>` serving as the sole authority (package code preserving upstream semantics line for line).
+- Plate 21 receives HTTP 409 without recording or measuring; invalid plates still deduct budget; the platform neither truncates nor refunds attempts.
 
-**会话层：测量预算**
-- 每个会话 20 块板，权威是 `sim-<s>` 里的账本（包代码，上游语义逐行保留）。
-- 第 21 块返回 409，不记账、不测量；非法板照样扣预算；平台不截断、不补发。
+**Integrity: Measurements Can Only Originate From the Service** (Review Round 1 Item 2, Review Round 2 Item 3)
+- **Underlying vulnerability**:
+  - `score.py` recomputes ΔE solely from `observed_lab` already written in the ledger (`score.py:225-235`) without re-running the predictor;
+  - `--history` mode does not require sealing; the seal check exists only in `sealed_history` (`:324-345`).
+- **Hardened verification chain**:
+  1. Measurements are generated exclusively inside `sim-<s>`. The session container cannot write there: filesystem and PID namespaces are disjoint, HTTP exposes only `propose`, `history`, and `health`, and `seal` requires the token.
+  2. Scoring runs upstream **seal mode** inside an isolated `verify-<s>`, requiring `ledger_sealed: true`. `--history` is reserved strictly for offline tests in V3.
+  3. **Replay verification runs outside the audited component**:
+     - Executed inside an independent `replay-<s>` container;
+     - Loads the tree dump copied fresh from the Host's package directory (verifying `dump_sha256` first) rather than trusting the file inside `sim-<s>`;
+     - Re-predicts every accepted well in the ledger, requiring bit-identical `observed_lab` and matching recorded ΔE;
+     - Because the server is completely deterministic (no `random` calls or added noise in `server.py`), predictions are exact.
+  4. **Predictor provenance chain**: `asset_sha256` (upstream joblib) → `equivalence.json` (sample-by-sample agreement between joblib and tree dump generated during package preparation, with its digest pinned in the package manifest) → `dump_sha256` (the tree dump actually loaded by the service, verified independently both at `sim-<s>` startup and inside `replay-<s>`). The earlier tautological step of "self-attesting `asset_sha256`"—which held by construction and pinned nothing—has been removed.
+  5. Record ledger `sha256` at seal time: upstream `score.py` writes `ledger_sha256` into `diagnostics.json`. Before stopping `sim-<s>`, the raw ledger file is read out of its `tmpfs` via `exec`, and its `sha256` must match `ledger_sha256` byte for byte (§4.1 Step 6). Replay uses exclusively this read-back, hash-verified file.
+  6. Any mismatch in Steps 2–5 occurs **after session termination** and is classified as an infrastructure fault under the rules below.
+- This adds one defense layer beyond upstream, which relies solely on container isolation plus sealing without independent predictor replay.
 
-**完整性：测量值只能来自服务端**（一审意见 2、二审意见 3）
-- **问题本身**：
-  - `score.py` 只拿账本里已写的 `observed_lab` 重算 ΔE（`score.py:225-235`），不重新预测；
-  - `--history` 模式不要求封存，封存检查只在 `sealed_history` 里（`:324-345`）。
-- **修订后的链条**：
-  1. 测量只在 `sim-<s>` 里产生。会话容器写不进去：文件系统和 PID 命名空间都不同，HTTP 只有 `propose`、`history`、`health` 三个端点，`seal` 要令牌。
-  2. 判分用上游**封存模式**，在独立的 `verify-<s>` 里跑，要求 `ledger_sealed: true`。`--history` 只留给 V3 的离线测试。
-  3. **重放复核放在被审计的组件之外**：
-     - 在独立的 `replay-<s>` 里做；
-     - 预测器是 Host 上包副本里的树转储，先核对 `dump_sha256`，不用 `sim-<s>` 里的那份；
-     - 对账本中每一个被接受的孔重新预测，要求 `observed_lab` 逐位相等、记录的 ΔE 一致；
-     - 服务端没有随机性（`server.py` 里没有 random，也不加噪声），预测是确定的。
-  4. **预测器的身份链**：`asset_sha256`（上游 joblib）→ `equivalence.json`（joblib 与转储逐样本一致，包准备时产出，其 digest 记入包清单）→ `dump_sha256`（服务实际加载的转储，同时由 `sim-<s>` 启动时和 `replay-<s>` 各核一次）。原先「拿 `asset_sha256` 自证」那一步按构造必然成立，什么都钉不住，已删掉。
-  5. 封存时记下账本 sha256：上游 `score.py` 把它写进 `diagnostics.json` 的 `ledger_sha256`。停 `sim-<s>` 之前经 `exec` 从它的 tmpfs 读出账本文件，sha256 必须逐字节等于这个值（§4.1 第 6 步）。重放只用这份读回、核过的文件。
-  6. 第 2–5 步任何一步不符，都是**会话结束以后**的环节出错，按下面的规则算基础设施故障。
-- 这比上游多一层：上游只靠容器隔离加封存，不做重放复核。
+**Fault Attribution Rules: Who Bears Responsibility for Failures** (Review Round 2 Item 1; trajectory retrieval and bridge limits added in Revision 6)
+- Because the session and service share loopback, a session could attempt to wedge or crash the service with a connection flood. Therefore, **while the session container is alive**, any simulator failure is attributed to the session:
+  - Includes service exit, unresponsive `/health`, `error` events appearing in the ledger, or `_save()` failures (`server.py:229-235`, `:246`);
+  - Handling: the session scores 0, is classified as `error`, and gets **no retry and no budget reset**;
+  - Detailed failure diagnostics are logged in `sessions.jsonl`.
+  - Hardening in Rows 11 and 12 makes this difficult to trigger accidentally, and even if triggered deliberately, the session gains zero advantage.
+- **Bridge directory limit breaches are also attributed to the session** (Revision 6, tightened in Revision 7). When the Host-side bridge reports `driver_bridge_limit` (`fault: consumer`: file count, total bytes, or single request file exceeding bounds, or appearance of any subdirectory), the plugin immediately kills the session and retrieves its trajectory per Step 4, scoring the session 0 as `error` with no retry.
+  - Only the relay writes requests into the bridge directory, and how much the relay writes is driven by how many requests the session issues. **However, the relay is not the sole writer** (corrected in Revision 7): responses are written by the Host itself. Consequently, only consumer-side files (`requests/`, `claims/`, and unexpected root entries) count toward the session's quota; Host-written responses are excluded, and uncollected orphan responses are purged after `response_ttl_s`—once a relay times out or is killed, it never comes back to pick up that response;
+  - A normal DSH session keeps at most 1 request in flight at a time, nowhere near the 64-file / 256 MiB ceiling;
+  - Once the bridge stops, already-claimed requests are no longer forwarded upstream (implemented in platform commit `70fc58b2`), immediately cutting off further token spend by an offending session;
+  - **`fault: bridge` is NOT attributed to the session**: that indicates the Host itself failed to read the bridge directory (a distinct event added in Revision 7; previously it exited silently) and is handled as an infrastructure fault below;
+  - **Plugin-side wiring is not yet written**: hooking `on_limit` (or `bridge_stopped`) into "score this session 0 as `error`" belongs to `checked-ledger-harness`; currently only platform-side reporting and logging (`driver_bridge_limit` / `driver_bridge_stopped`) exist. This wiring will be implemented alongside the plugin and verified by V3(e) Row 14.
+- **Trajectory retrieval** (Revision 6):
+  - Because the session cannot touch PID 1 or block `root` `exec` (Row 13), retrieval failure can arise from only two sources:
+    - **The session's own artifacts**: exceeding the 64 MiB compressed cap (or streaming extraction caps) or tar errors while the daemon itself remains healthy (confirmed by a successful probe `exec` against `sim-<s>` on the same unit);
+    - **Infrastructure**: the unit's trusted channel or nested daemon itself is unreachable (e.g., `docker info` fails or trusted `exec` returns a backend transport error).
+  - The first case is attributed to the session: score 0, classify as `error`, no retry. Because this archive is the sole source of native Agent trajectories (required by V1 and V6), hiding or bloating it must never yield a free retry.
+  - The second case is handled as an infrastructure fault below.
+  - Classification relies exclusively on facts directly observed by the trusted side, never on anything written by the session.
+- **Infrastructure faults** are restricted strictly to stages outside the session's influence:
+  - Before session container startup: `sim-<s>` fails to start, or the container device rejects `run`;
+  - Unit or daemon unreachable (as defined above);
+  - After all session processes have been killed: sealing fails, upstream `score.py` declares the ledger invalid, ledger read-back fails or mismatches `sha256`, or replay mismatches.
+  - Handling: the plugin reruns the session once on a fresh container set (`infra_retries_per_session: 1`, capped at 2 total retries per evaluation), and failed-run measurements never enter Agent feedback.
+  - If the retry also fails, the plugin raises `EvaluationExecutionError`: ordinary attempts record a broker `submit_error`; final holdout evaluation refuses to emit scores (`eval_broker.py:2062-2072`), and `result.json` explicitly records missing final measurement.
+- **Trade-off**: Genuine infrastructure jitter occurring mid-session is charged to the session as a false 0. We accept this trade-off because it cannot be gamed; per-evaluation counts of "mid-session simulator failures" are recorded in receipts and broken out separately in V6 reports.
 
-**责任规则：谁为失败负责**（二审意见 1；修订 6 补了取回和桥目录两条）
-- 会话和服务共享 loopback，能用连接洪水把服务弄死或卡住。所以只要**会话容器还活着**，模拟器出的任何问题都算会话的：
-  - 包括服务退出、`/health` 不响应、账本里出现 `error` 事件、`_save()` 失败（`server.py:229-235`、`:246`）；
-  - 处理：这个会话计 0 分，类别记 `error`，**不重来、不重置预算**；
-  - 原因的细节写进 `sessions.jsonl`。
-  - 第 11、12 条的加固让这种情况很难发生，但即使发生，会话也换不来任何好处。
-- **桥目录超限也算会话的**（修订 6，修订 7 收紧）。Host 侧桥报 `driver_bridge_limit`（`fault: consumer`：文件数、总字节、单个请求文件超限，或出现子目录）时，插件立刻按第 4 步杀会话、取轨迹，这个会话计 0，记 `error`，不重来。
-  - 往桥目录里写请求的只有 relay，而 relay 写多少，取决于会话发多少请求。**但不是只有 relay 在写**（修订 7 更正）：响应是 Host 自己写的。所以计入会话上限的只有会话这一侧的文件（`requests/`、`claims/` 和根目录下多出来的东西）；Host 写的响应不计入，没人取走的响应按时限（`response_ttl_s`）清掉 —— relay 超时或被杀之后，它再也不会回来取那份响应；
-  - 正常的 DSH 会话一次只有 1 个请求在途，离 64 个文件、256 MiB 的上限很远；
-  - 桥停下之后，已经认领的请求也不再发往上游（平台已实现，`70fc58b2`），所以违规同时封住了会话还能花的额度；
-  - **`fault: bridge` 不算会话的**：那是 Host 自己读不动桥目录（修订 7 新增的记录，以前这种情况会静默停掉），按下面的基础设施故障处理；
-  - **插件这一侧还没写**：把 `on_limit` 接到「这个会话计 0、记 `error`」的代码属于 `checked-ledger-harness`，现在只有平台侧的上报和日志（`driver_bridge_limit` / `driver_bridge_stopped`）。写插件时一起做，V3(e) 的第 14 条就是验它。
-- **轨迹取回**（修订 6）：
-  - 会话碰不到 PID 1，也挡不住 root 的 `exec`（第 13 条），所以取回失败只有两种来源：
-    - **会话自己的产物**：超过 64 MiB 上限，或打包出错，而这时 daemon 照常应答（同一单元上对 `sim-<s>` 的一次 `exec` 成功）；
-    - **基础设施**：单元的可信通道或 daemon 本身不可达，例如 `docker info` 失败、可信 `exec` 报后端错误。
-  - 第一种算会话的：计 0、记 `error`、不重来。轨迹是 Agent 原生轨迹的唯一来源（V1、V6 要求保留），藏起或撑爆它不能换来好处。
-  - 第二种按下面的基础设施故障处理。
-  - 判断时只看可信侧自己观察到的事实，不看会话写的任何东西。
-- **基础设施故障**只限会话之外的环节，这时会话没有机会影响结果：
-  - 会话容器启动之前：`sim-<s>` 起不来，或容器设备拒绝 `run`；
-  - 单元或 daemon 不可达（见上条）；
-  - 会话进程杀掉以后：封存失败、上游 `score.py` 判账本无效、账本读回失败或 sha256 不符、重放不符。
-  - 处理：插件在新的一组容器上把这个会话重跑一次（`infra_retries_per_session: 1`，每次评测最多 2 次），失败那次的测量永远不进 Agent 的反馈。
-  - 重跑仍失败，插件抛 `EvaluationExecutionError`：普通尝试记为 broker 的 `submit_error`；最终评测拒绝出数（`eval_broker.py:2062-2072`），`result.json` 写明最终测量缺失。
-- **代价**：会话期间真正的基础设施抖动也会被算到会话头上，变成假 0 分。这个代价接受，因为它不能被利用；每次评测的「会话期间模拟器失败」次数写进收据，V6 报告里单列。
+**Per-Session Outcome Classes** (platform's closed enum in `outcome_classes.py:34-37`, `:48-54`, `:89`; no new classes added)
 
-**每个会话的结果类别**（平台的封闭枚举，`outcome_classes.py:34-37`、`:48-54`、`:89`；不加新类）
-
-| 条件（自上而下，取第一条命中的） | 类别 | 这个会话的分数 |
+| Condition (evaluated top-down; first match wins) | Class | Session Score |
 |---|---|---|
-| 会话期间模拟器失败、桥目录超限，或会话自己的产物让轨迹取不回（上一节的责任规则） | `error` | 0 |
-| 封存账本有效，且至少有 1 块被接受的板（包括会话超时但已交过板，元数据另记 `ended_by: timeout`） | `scored` | 封存账本的上游 reward |
-| 没有被接受的板，且会话跑到 3600 s | `timeout` | 封存账本的上游 reward（= 0） |
-| 没有被接受的板，且会话容器异常退出 | `error` | 同上（= 0） |
-| 交过板，但全部被拒 | `rejected` | 同上（= 0） |
-| 一块板都没交 | `no_submission` | 同上（= 0） |
+| Mid-session simulator failure, bridge directory limit breach, or trajectory retrieval blocked by session's own artifacts (fault attribution rules above) | `error` | 0 |
+| Sealed ledger is valid and has ≥ 1 accepted plate (including sessions that timed out after submitting plates; metadata additionally records `ended_by: timeout`) | `scored` | Upstream reward from sealed ledger |
+| Zero accepted plates and session ran to the 3600 s limit | `timeout` | Upstream reward from sealed ledger (= 0) |
+| Zero accepted plates and session container exited abnormally | `error` | Same (= 0) |
+| Submitted ≥ 1 plate, all rejected | `rejected` | Same (= 0) |
+| Zero plates submitted | `no_submission` | Same (= 0) |
 
-**运行层：Agent 预算**
-- 30 次尝试（= 提交次数）；token 由 Driver 计量代理记；墙钟记 `wall_s`。
-- 沿用现有规则：预算用尽时交出已测的最佳候选（主干 `56757af6`）。
+**Run Layer: Agent Budget**
+- 30 attempts (= submission count); tokens metered by the Driver metering proxy; wall-clock recorded as `wall_s`.
+- Reuses the existing rule: when the budget is exhausted, return the best evaluated candidate seen so far (`main` commit `56757af6`).
 
-两处**刻意不同于开环**：
-- 不需要 `infeasible_score: 120`。
-- 会话超时**不丢测量**，照样封存打分。
+Two **deliberate departures from open-loop**:
+- No `infeasible_score: 120` is needed.
+- Session timeout **does not discard measurements**; the ledger is sealed and scored as usual.
 
-### 4.4 Agent 能看到什么（D3 ①，二审意见 5）
+### 4.4 What the Agent Can See (D3 (1), Review Round 2 Item 5)
 
-平台给 Agent 的通道只有两条，下表照实际情况写：
+The platform exposes only two feedback channels to the Agent; the table below reflects actual platform behavior:
 
-| 量 | 通道 | 能不能到 Agent |
+| Quantity | Channel | Reaches Agent? |
 |---|---|---|
-| 每个布局的上游 reward | 逐任务行的 `measured_value`。它是被打分指标的逐实例形式（`eval_broker.py:162-163` 的 `PER_TASK_ROW_FIELDS`） | 能 |
-| 每个布局的参考值 | 逐任务行的 `record_value` = 该布局上带先验 BO 的 reward（V3(f)） | 能 |
-| 每个布局有没有正常结束 | `feasible`，加上 `note`。`note` 只能是 checker 自己的一个词（`scored`、`timeout`、`rejected`、`no_submission`、`error`），≤ 128 字符，不是数字通道 | 能 |
-| 每个布局的耗时 | `seconds` | 能 |
-| 整次评测的平均最佳 ΔE、`targets_solved` | 作为声明为公开的聚合指标，与主指标一起投影给 Agent（`eval_broker.py:3117-3131`，`public` 默认为真） | 能，但只有整次评测一个数 |
-| **每个布局的最佳 ΔE** | 逐任务行没有这个字段 | **不能**。要带，就得给 `PER_TASK_ROW_FIELDS` 加字段，这是平台改动。本轮不提；也不拿 `note` 偷运数字 |
-| 逐板账本 | — | 不给（D3 ①） |
+| Per-layout upstream reward | `measured_value` in per-task rows—the per-instance projection of the scored primary metric (`PER_TASK_ROW_FIELDS` in `eval_broker.py:162-163`) | Yes |
+| Per-layout reference value | `record_value` in per-task rows = with-prior BO reward on that layout (V3(f)) | Yes |
+| Whether each layout finished normally | `feasible` plus `note`. `note` is restricted to a single checker token (`scored`, `timeout`, `rejected`, `no_submission`, `error`), ≤ 128 chars, never a numeric side channel | Yes |
+| Per-layout elapsed time | `seconds` | Yes |
+| Evaluation-wide mean best ΔE and `targets_solved` | Projected to the Agent alongside the primary metric as declared public aggregate metrics (`eval_broker.py:3117-3131`, `public` defaults to `True`) | Yes, as a single aggregate number per evaluation |
+| **Per-layout best ΔE** | No such field exists in per-task rows | **No**. Carrying it would require adding fields to `PER_TASK_ROW_FIELDS` (a platform change). Not proposed in this round, nor smuggled via `note` |
+| Per-plate ledger | — | Withheld (D3 (1)) |
 
-原稿「逐任务的 reward 与 ΔE」的承诺**改写为**：逐布局给 reward 和参考值，ΔE 和解出目标数只给整次评测的聚合值。
+The earlier draft's promise of "per-task reward and ΔE" is **rewritten as**: per-layout feedback provides reward and reference value, while ΔE and solved-target counts are provided only as evaluation-wide aggregates.
 
-### 4.5 P0 探针结果（2026-11-19）
+### 4.5 P0 Probe Results (2026-11-19)
 
-**探针本身**：
-- **单元**：rjob-container 单元，0 卡，4 CPU / 16 GB，作业前缀 `aisle-cl-p0`，`--negative-tags` 排除节点 2167。
-- **提交了几次**：真正提交的单元有 7 个（run4–run10）。前三次（run1–run3）都在提交之前就失败了，没有产生作业：站点值读法不对、运行目录不在 GPFS 上、缺登录环境。
-- **释放**：每次结束都由驱动释放，并用 `rjob get` 核实为 `STOPPED`、0 个活动副本。
-- **证据位置**：`{site:rsi_root}/scratch/claude-rsi-e8dc-aisle-closed-p0/run4…run10`。run5 是全量检查，run6–run10 只查 DSH。探针脚本是临时脚本，不进提交。
+**Probe setup**:
+- **Units**: `rjob-container` units, 0 GPUs, 4 CPUs / 16 GB, job prefix `aisle-cl-p0`, `--negative-tags` excluding node 2167.
+- **Submission count**: 7 units actually submitted (`run4`–`run10`). The first three attempts (`run1`–`run3`) failed pre-submission without spawning jobs due to incorrect site-value lookup, a non-GPFS run directory, and missing login environment variables.
+- **Cleanup**: Every unit was released by the driver upon completion and verified via `rjob get` as `STOPPED` with 0 active replicas.
+- **Evidence location**: `{site:rsi_root}/scratch/claude-rsi-e8dc-aisle-closed-p0/run4…run10`. `run5` ran the full check suite; `run6`–`run10` focused specifically on DSH. Probe scripts are disposable and excluded from commits.
 
-| # | 检查项 | 结果 | 对设计的影响 |
+| # | Check | Result | Design Impact |
 |---|---|---|---|
-| 1 | 嵌套 daemon 拉起 `{site:agent_runner_image}` | **通过**：<br>• vfs 下拉取约 30 s；<br>• 镜像以 root 运行，是 `full` target：<br>&nbsp;&nbsp;– `/opt/harness/bin/claude` 2.1.306；<br>&nbsp;&nbsp;– `node`；<br>&nbsp;&nbsp;– `/usr/local/bin/dsh`；<br>&nbsp;&nbsp;– Python 3.12.14；<br>&nbsp;&nbsp;– `deepseek_harness` 可导入 | 镜像带有自己的 ENTRYPOINT（`rsi-agent-runner`）。不覆盖它，任何命令都会被当作参数拒掉，容器立即退出（run4 全部失败就是这个原因）。所以 `compute.container.run` **必须**能设 `entrypoint`，这一项加入 P-H |
-| 1′ | 平台能力路径（`compute.container.run`，`network: none` 和 `container:<name>`） | 能力接受这两种网络形状；但用这个镜像时，被上一条的 ENTRYPOINT 卡住 | 同上 |
-| 2 | 地址 | **通过**：<br>• `--add-host` 加在加入方容器上会被 docker 拒绝；<br>• **加在拥有网络命名空间的模拟器容器上则可以**：加入方的 `/etc/hosts` 里能看到 `127.0.0.1 simulator`；<br>• `COLOR_SIM_URL=http://simulator:8000` 可用，`color_tool.py health` → `ready`（run6–run10） | 地址可以**与上游相同**：模拟器容器加 `--add-host simulator:127.0.0.1`，会话设 `COLOR_SIM_URL=http://simulator:8000`。V2 偏差 ③ 取消，P-H 加 `add_hosts` |
-| 3 | 泄露路径 1、3、4、5、8 | **通过**：<br>• 会话容器只有 `lo`，路由表为空；<br>• `/proc` 里只有会话自己的进程，见不到服务进程；<br>• 全盘搜不到 `model_trees.json`、`ledger.json`、`*.joblib`、`/control/token`；<br>• 没有 docker socket；<br>• 向外连接报 `Network is unreachable`，DNS 解析失败 | 无 |
-| 3′ | 第 12 条：写满磁盘 | **通过**：<br>• `/work`（1 GB）和 `/tmp`（256 MB）都写到 ENOSPC 为止；<br>• 根文件系统和 `/app` 只读；<br>• 单元磁盘没有被这 1.25 GB 占用；<br>• 写满之后 `propose` 照常被接受，账本照常写盘 | 无 |
-| 3″ | 第 11 条：连接洪水 | **部分**：<br>• 会话进程的 `nofile` 上限是 1024，所以 2000 个连接里只开出 1021 个；<br>• 洪水期间，服务对新连接直接断开（`RemoteDisconnected`）；<br>• `pids_limit: 128` 被耗尽，可信侧的 `docker exec` 也起不来（`procReady not received`）；<br>• 上游原版服务和加固版服务**都没有崩溃，也没有 OOM**，洪水一停，1.5 s 内恢复；<br>• 洪水期间的可用性没量出来：探测客户端和洪水共用一个文件描述符表，探测客户端先报了 EMFILE | 会话能在自己活着的时候让服务暂时不可用，但弄不死它。会话一停，服务就恢复，封存照常进行。所以 §4.3 的责任规则必要，也足够。<br>另外两点：<br>• 可信侧对 `sim` 的 `exec`（例如读令牌）必须放在会话容器停掉之后，§4.1 的顺序已经是这样；<br>• P-H 加 `ulimits`，给会话容器显式设 `nofile` |
-| 4 | DSH 在 `network: none` 容器里跑一轮，在工具子进程里实测 `color_tool.py` | **通过**（run7–run10）：<br>• DSH 在 `network: none` 的会话容器里经回环上的脚本化模型走完一轮；<br>• 模型发出的 `bash` 工具调用在设了 `DSH_PERMISSION_MODE=danger-full-access` 后执行成功，工具输出里有 `color_tool.py health` 的 `ready` 和 `URL=http://simulator:8000`，说明 `COLOR_SIM_URL` 能传进工具子进程；<br>• 不设这个变量时，DSH 默认要求 `workspace-write` 沙箱，工具调用被拒（run8、run9）。容器里 Landlock 只有 ABI 1（docker 29.1.3 默认 seccomp 放行），`/opt/harness/bin/bwrap` 也在，但 DSH 仍判定没有可用的沙箱后端；<br>• `/work` tmpfs 默认带 `noexec`，DSH 解出的原生模块 `koffi.node` 加载失败，改成 `exec` 后解决（run6 → run7） | • 会话 tmpfs 必须带 `exec`，P-H 的 `tmpfs` 要支持挂载选项；<br>• DSH 用 `DSH_PERMISSION_MODE=danger-full-access`：现有的 AISLE 运行配置都已经这样设（例如 `aisle_color_4targets_openloop_configured.json:42`），容器本身就是边界，和平台对 Codex 工作租约的做法一致（`engines.py:774-779`）。不是新决定 |
-| 4′ | shared-file relay | **部分**：<br>• relay 在 `network: none` 容器里能起来，能按配置只放行一个 operation；<br>• 探针里没有 Host 侧桥，所以请求按预期返回 `bridge_write_failed`；<br>• 端到端（Host 侧桥加计量代理）没测 | Host 侧桥是现有平台代码，与网络形状无关。端到端随 V3 的第一次真实会话验证；第二审第 8 条「未证明」的标注保留到那时 |
-| 5 | Claude Code 请求的路径 | Claude Code 2.1.306 发的是 `POST /v1/messages?beta=true`；不指定模型时默认用 `claude-opus-5-5` | shared-file relay（`driver_file_bridge.py:156-157`）和 Host 侧桥（`:314`）要求路径**完全相等**，带查询串的请求会被 404；TCP 代理按 `urlsplit(...).path` 比较（`driver_proxy.py:148`），没有这个问题。D4 ② 因此要先让 relay 和桥忽略查询串（**平台**），重估见 §6 |
-| 6 | 封存与判分 | **通过**：<br>• 上游参考解的两块板经完整的容器对写入账本；<br>• 停掉会话容器后服务仍在线；<br>• `verify` 容器加入模拟器的网络命名空间，用上游 `score.py --seal-url` 打分：`valid: true`、**reward 0.9975**、4/4，与上游 oracle 一致（这次账本里多一块写满磁盘时交的板，不影响得分）；<br>• 封存后，`propose` 返回 `trial sealed for verification` | V3(a) 已经在完整路径上通过一次 |
-| 7 | 空闲出网采样 | **通过**：在容器对私有的网络命名空间里采样 5 分钟，共 1176 次，端点数 **0**。<br>作为对照，同时在单元宿主的网络命名空间采样 60 s，记到 1 个非 Driver 端点（`<该单元宿主的集群内地址>:8060`，TIME_WAIT），就是开环那次误报的那一类 | D6 = `fail` 的前提成立 |
-| 8 | 资源用量 | 空闲时 `sim` 用 36 MiB、1 个 pid，`agent` 用 98 MiB | `sim` 定 2 GB 内存，余量足够；`pids_limit: 128` 已在洪水下验证 |
+| 1 | Pull `{site:agent_runner_image}` in nested daemon | **Passed**:<br>• Pulled in ~30 s under `vfs`;<br>• Image runs as `root` and is the `full` target:<br>  – `/opt/harness/bin/claude` 2.1.306;<br>  – `node`;<br>  – `/usr/local/bin/dsh`;<br>  – Python 3.12.14;<br>  – `deepseek_harness` importable | Image carries its own `ENTRYPOINT` (`rsi-agent-runner`). Unless overridden, any command is rejected as CLI arguments and the container exits immediately (causing `run4` to fail across the board). `compute.container.run` **must** support setting `entrypoint`; added to P-H |
+| 1′ | Platform capability path (`compute.container.run` with `network: none` and `container:<name>`) | Capability accepts both network modes, but hits the `ENTRYPOINT` issue above when running this image | Same as above |
+| 2 | Service hostname resolution | **Passed**:<br>• `--add-host` on the joining container is rejected by Docker;<br>• **Attaching `--add-host` to the simulator container that owns the network namespace succeeds**: `/etc/hosts` inside the joining container sees `127.0.0.1 simulator`;<br>• `COLOR_SIM_URL=http://simulator:8000` works and `color_tool.py health` → `ready` (`run6`–`run10`) | URL can **match upstream verbatim**: add `--add-host simulator:127.0.0.1` to the simulator container and set `COLOR_SIM_URL=http://simulator:8000` in the session. V2 Deviation (3) is eliminated; `add_hosts` added to P-H |
+| 3 | Leakage paths 1, 3, 4, 5, 8 | **Passed**:<br>• Session container has only `lo` and an empty routing table;<br>• `/proc` shows only session processes, never the simulator process;<br>• Full-disk search finds no `model_trees.json`, `ledger.json`, `*.joblib`, or `/control/token`;<br>• No Docker socket;<br>• Outbound connections fail with `Network is unreachable` and DNS fails | None |
+| 3′ | Row 12: Disk-fill resilience | **Passed**:<br>• Filled both `/work` (1 GB) and `/tmp` (256 MB) to `ENOSPC`;<br>• Rootfs and `/app` remained read-only;<br>• Unit host disk did not lose 1.25 GB;<br>• Subsequent `propose` calls were accepted and persisted to the ledger normally | None |
+| 3″ | Row 11: Connection flood | **Partial**:<br>• Session process `nofile` cap of 1024 limited open sockets to 1021 out of 2000 attempted;<br>• During the flood, the service dropped new connections (`RemoteDisconnected`);<br>• `pids_limit: 128` was exhausted on `sim`, causing trusted `docker exec` into `sim` to fail (`procReady not received`);<br>• Neither unmodified upstream `server.py` nor hardened `server.py` **crashed or OOMed**—both recovered within 1.5 s once the flood stopped;<br>• Availability *during* the flood was not measured cleanly because the probe client shared the flooder's FD table and hit `EMFILE` first | While alive, a session can temporarily starve the service, yet cannot kill it. Once the session stops, the service recovers and sealing proceeds normally. Hence §4.3's fault attribution rule is both necessary and sufficient.<br>Two additional points:<br>• Trusted `exec` against `sim` must wait until session processes are terminated (already ordered this way in §4.1);<br>• Add `ulimits` to P-H to set `nofile` explicitly on session containers |
+| 4 | Run one DSH turn inside a `network: none` container and invoke `color_tool.py` inside a tool subprocess | **Passed** (`run7`–`run10`):<br>• DSH completed a full turn over a scripted loopback model inside the `network: none` session container;<br>• Model-issued `bash` tool call succeeded once `DSH_PERMISSION_MODE=danger-full-access` was set, returning `ready` from `color_tool.py health` and `URL=http://simulator:8000`, confirming `COLOR_SIM_URL` propagates into tool subprocesses;<br>• Without that variable, DSH defaults to requiring a `workspace-write` sandbox and denies tool execution (`run8`, `run9`). Although Landlock ABI 1 (permitted by Docker 29.1.3 default seccomp) and `/opt/harness/bin/bwrap` are present, DSH still concludes no usable sandbox backend is available;<br>• `/work` `tmpfs` defaulted to `noexec`, preventing DSH's extracted native addon `koffi.node` from loading; switching to `exec` fixed it (`run6` → `run7`) | • Session `/work` `tmpfs` must carry `exec`, so P-H's `tmpfs` support must allow mount options;<br>• Set `DSH_PERMISSION_MODE=danger-full-access` for DSH: existing AISLE run configs already set this (e.g., `aisle_color_4targets_openloop_configured.json:42`), relying on the container itself as the security boundary—consistent with the platform's Codex work-lease setup (`engines.py:774-779`). Not a new policy decision |
+| 4′ | Shared-file relay | **Partial**:<br>• Relay starts cleanly inside a `network: none` container and enforces single-operation filtering;<br>• Because the standalone probe had no Host-side bridge running, requests returned `bridge_write_failed` (or timed out) as expected;<br>• Full end-to-end path (Host-side bridge + metering proxy) was not exercised here | Host-side bridge is existing platform code independent of container network topology. End-to-end verification happens during V3's first live session; Review Round 2 Item 8's "unproven" caveat remains until then |
+| 5 | Request path used by Claude Code | Claude Code 2.1.306 sends `POST /v1/messages?beta=true`, defaulting to model `claude-opus-5-5` when unspecified | Both the shared-file relay (`driver_file_bridge.py:156-157`) and the Host-side bridge (`:314`) require **exact string equality** on the path, rejecting query-string requests with HTTP 404; by contrast, the TCP proxy compares `urlsplit(...).path` (`driver_proxy.py:148`) and has no issue. Consequently, D4 (2) first requires stripping query strings during path comparison in both relay and bridge (**Platform**); see §6 for updated estimate |
+| 6 | Sealing and scoring | **Passed**:<br>• Replayed both plates of the upstream reference solution into the ledger across the full container pair;<br>• Service stayed online after stopping the session container;<br>• `verify` container joined the simulator's network namespace and scored via upstream `score.py --seal-url`: `valid: true`, **reward 0.9975**, 4/4 solved, matching upstream oracle (the ledger also held one extra plate submitted during the disk-fill test, which did not affect the score);<br>• After sealing, `propose` returned `trial sealed for verification` | V3(a) has already passed once across the full container topology |
+| 7 | Idle egress sampling | **Passed**: Sampled the container pair's private network namespace for 5 minutes (1176 samples), recording **0** external endpoints.<br>As a control, simultaneous 60 s sampling of the unit host's network namespace detected 1 non-Driver endpoint (`<unit-host-cluster-ip>:8060` in `TIME_WAIT`)—the exact class of false positive seen in open-loop | Premise for D6 = `fail` is confirmed |
+| 8 | Resource footprint | Idle `sim` used 36 MiB and 1 PID; `agent` used 98 MiB | 2 GB memory allocation for `sim` gives ample headroom; `pids_limit: 128` validated under flood |
 
-**P-H 的最终清单**：
-- `compute.container.run` 增加以下参数：
-  - `entrypoint`；
-  - `add_hosts`；
-  - `read_only_rootfs`；
-  - `tmpfs`，带大小和挂载选项（含 `exec`）；
-  - `ulimits`；
-  - `cap_drop`；
-  - `no_new_privileges`；
-  - `user`。
-- 工作量从 1 人日改为 **1.5 人日**。
+**Final P-H Parameter Checklist**:
+- Extend `compute.container.run` with:
+  - `entrypoint`;
+  - `add_hosts`;
+  - `read_only_rootfs`;
+  - `tmpfs`, supporting sizes and mount options (including `exec`);
+  - `ulimits`;
+  - `cap_drop`;
+  - `no_new_privileges`;
+  - `user`.
+- Effort updated from 1 person-day to **1.5 person-days**.
 
-### 4.6 只读容器里的文件怎么放进去（P0c，2026-11-19）
+### 4.6 Staging Files Into Read-Only Containers (P0c, 2026-11-19)
 
-**问题**（协调会话审 P-H 时提出）：第 1 步给 `sim` 设了 `read_only_rootfs`，原稿却说要「拷入」文件。Moby 在只读根文件系统上拒绝 `docker cp`，而 tmpfs 里的路径 `docker cp` 既看不见也写不进。
+**Problem** (raised by the coordinator session while reviewing P-H): Step 1 sets `read_only_rootfs` on `sim`, yet the earlier draft spoke of "copying in" files. Moby rejects `docker cp` onto a read-only root filesystem, and `tmpfs` mounts are invisible and unwritable to `docker cp` from the host side.
 
-**探针**：
-- 两个单元：run11 跑原始 docker 层和能力层；run12 只重跑能力层。都是 0 卡、4 CPU，排除节点 2167，用完释放，`rjob get` 显示 STOPPED。
-- run11 的能力层没跑通：探针脚本给的占位令牌不是 64 位十六进制，上游 `server.py` 启动时就退出了（`:403-404`）。这是探针的错，改成真令牌后在 run12 重跑。
+**Probe**:
+- Two units: `run11` tested both raw Docker CLI behavior and the platform capability layer; `run12` reran the capability layer cleanly. Both used 0 GPUs, 4 CPUs, excluded node 2167, were released afterward, and confirmed `STOPPED` via `rjob get`.
+- Why `run11`'s capability check initially tripped: the probe script supplied a placeholder token that was not 64 hex characters, causing upstream `server.py` to exit immediately at startup (`:403-404`). Fixing the probe script to pass a real 64-hex token passed cleanly in `run12`.
 
-**原始 docker 层**（run11）：
+**Raw Docker Layer** (`run11`):
 
-| 做法 | 结果 |
+| Approach | Outcome |
 |---|---|
-| 运行中的只读容器，`docker cp` 到根文件系统路径 | 拒绝：`container rootfs is marked read-only` |
-| 运行中的只读容器，`docker cp` 到 tmpfs 路径 | 同样拒绝，容器里也看不到这个文件 |
-| (b) `docker create --read-only` 之后、`start` 之前 `docker cp` | 根文件系统路径被拒；tmpfs 路径报 `Could not find the file /control` |
-| (b) 不设只读先建容器，cp 完再改只读 | cp 能成功，但 `docker update` 没有 `--read-only`（报 `unknown flag`），**改不回只读** |
-| 用户 65534 写 `mode=0700` 的 tmpfs | **拒绝**（tmpfs 归 root） |
-| 用户 65534 写 `mode=1777` 的 tmpfs | 可以 |
-| 用户 65534 写 `uid=65534,gid=65534,mode=0700` 的 tmpfs | 可以（docker 会把这两个选项原样传下去；P-H 目前不提供） |
-| root、`cap_drop: ALL` 写 `mode=0700` 的 tmpfs | 可以（属主就是 root，不需要 `DAC_OVERRIDE`） |
-| 用户 65534 经只读 bind mount 读 root 属主、0664 的文件 | 可以读，写入被拒 |
+| Running read-only container, `docker cp` to rootfs path | Rejected: `container rootfs is marked read-only` |
+| Running read-only container, `docker cp` to `tmpfs` path | Also rejected, and no file appears inside the container |
+| (b) `docker cp` after `docker create --read-only` but before `start` | Rejected on rootfs paths; `tmpfs` paths fail with `Could not find the file /control` |
+| (b) Create writable container first, `docker cp`, then switch to read-only | `cp` succeeds, but `docker update` has no `--read-only` flag (`unknown flag`)—**cannot be switched back to read-only** |
+| User 65534 writing to `mode=0700` `tmpfs` | **Rejected** (`tmpfs` is owned by `root`) |
+| User 65534 writing to `mode=1777` `tmpfs` | Succeeds |
+| User 65534 writing to `uid=65534,gid=65534,mode=0700` `tmpfs` | Succeeds (Docker passes `uid`/`gid` mount options straight through; not currently exposed by P-H) |
+| `root` with `cap_drop: ALL` writing to `mode=0700` `tmpfs` | Succeeds (mount owner is `root`, so `DAC_OVERRIDE` is not needed) |
+| User 65534 reading `root`-owned `0664` files via read-only bind mount | Read succeeds; write denied |
 
-**能力层**（run12，全部经 `compute.container.run/exec/remove`，用的是 P-H 的新参数）：
+**Capability Layer** (`run12`, strictly via `compute.container.run/exec/remove` exercising P-H's new parameters):
 
-| 变体 | 结果 |
+| Variant | Outcome |
 |---|---|
-| A1：root、`cap_drop: ALL`、tmpfs `0700`、文件全经 stdin | 通过 |
-| A2：用户 65534、tmpfs `1777`、文件全经 stdin | 通过 |
-| C：用户 65534、服务文件经只读 bind mount、令牌经 stdin | 通过 |
+| A1: `root`, `cap_drop: ALL`, `tmpfs` `0700`, all files written via `stdin` | Passed |
+| A2: user `65534`, `tmpfs` `1777`, all files written via `stdin` | Passed |
+| C: user `65534`, service files via read-only bind mount, token via `stdin` | Passed |
 
-三种变体都做到了：
-- 5 个服务文件和令牌都写进去了；
-- 服务起来后，会话容器里 `color_tool.py health` 返回 `ready`；
-- 会话容器里看不到 `/control` 和 `/opt/svc`；
-- 在 `sim` 里实测，P-H 的参数在真实 daemon 上都生效了：
-  - `nofile` 为 4096；
-  - `CapEff` 为 0；
-  - `NoNewPrivs` 为 1；
-  - 根文件系统只读；
-  - `--user` 生效。
+All three variants confirmed:
+- All 5 service files plus the seal token were staged intact;
+- Once the service started, `color_tool.py health` from inside the session container returned `ready`;
+- Neither `/control` nor `/opt/svc` was visible inside the session container;
+- Live inspection inside `sim` confirmed every new P-H parameter took effect on the real daemon:
+  - `nofile` = 4096;
+  - `CapEff` = 0;
+  - `NoNewPrivs` = 1;
+  - Read-only root filesystem;
+  - `--user` enforced.
 
-P-H 时留到 V3 的四个参数（`--ulimit`、`--user`、`--cap-drop`、`--security-opt`），这次已经在真实 daemon 上过了。
+The four P-H flags previously deferred to V3 live verification (`--ulimit`, `--user`, `--cap-drop`, `--security-opt`) have now all passed against a real daemon.
 
-**选 (a)：全部经 `exec` 的 stdin 写进 tmpfs。**`sim` 用 A2：用户 65534，tmpfs `1777`。
-- **为什么不选 (b)**：只读改不回来。另一种写法是先建只读容器、`start` 之前拷，但这条路实测被拒。
-- **为什么不选 (c)**：bind mount 的源必须是单元上的路径。插件能让文件出现在单元上的办法只有两种：
-  - backend 的 `host_data_dirs`：GPFS 目录，同一 backend 的**每个**单元都会挂上，调度器的挂载本身不是只读的，只靠文件权限保护（`rjob_container.py:28-33`）；
-  - 本会话的 relay 桥目录。
+**Decision: Select (a)—stage all files into `tmpfs` via `exec` `stdin`.** `sim` uses Variant A2 (user `65534`, `tmpfs` `1777`).
+- **Why not (b)**: A writable container cannot be flipped back to read-only afterward, and `docker cp` before `start` on a read-only container is rejected by Moby.
+- **Why not (c)**: Any bind mount requires a source path already present on the unit filesystem. A plugin has only two ways to make files appear on a unit:
+  - Backend `host_data_dirs`: shared GPFS directories mounted into **every** unit of that backend, where scheduler mounts themselves are read-write and rely solely on POSIX file permissions (`rjob_container.py:28-33`);
+  - The session's own relay bridge directory.
 
-  树转储是要藏起来的模型。为它开一个所有单元都挂的目录，等于扩大暴露面；而 2.2 MB 经 stdin 完全够用，不需要这样做。
-- **和「不用 bind mount」原则的关系**：
-  - 原则收窄为：要藏起来的东西（树转储、封存令牌、判分代码）**永远不经 bind mount**；
-  - 会话容器的输入（`color_tool.py`、布局 `input.json`、harness）本来就对 Agent 公开，但也改成经 stdin，这样两个容器用同一种做法；
-  - 唯一保留的 bind mount 是 relay 桥目录：shared-file relay 本身就要求，而且它是 Host 当作不可信对端的读写目录（`driver_file_bridge.py:1-20`）。
-- **为什么用 1777，不用 root**：两种都可行。选非 root，是想让服务进程即使被利用，也是没有 capability 的 nobody。`1777` 只放宽到容器里的其他 uid，而这个容器里只有服务一个进程。如果以后要 `0700`，只需给 P-H 的 `tmpfs` 加 `uid`/`gid` 两个选项，docker 已经支持。本轮不加。
-- **代价**：
-  - 服务启动命令要先等 `/control/ready`，这个等待写在包的启动脚本里；
-  - 树转储算进 `sim` 的内存（2.2 MB），可以忽略；
-  - `exec` 的 `input_text` 在能力描述里标了 `x-scp-sensitive`，执行记录只留摘要，令牌不会落进记录。
+  Because the tree dump represents hidden simulator weights, staging it in a GPFS directory mounted across every unit would needlessly widen the exposure surface—whereas piping 2.2 MB over `stdin` works effortlessly without touching shared storage.
+- **Relationship to the "no bind mounts" rule**:
+  - Refined precisely as: secrets and hidden evaluation assets (tree dump, seal token, scoring code) **never traverse a bind mount**;
+  - Session inputs (`color_tool.py`, layout `input.json`, candidate harness) are already public to the session, yet we stage them via `stdin` too so both containers follow a single uniform mechanism;
+  - The sole remaining bind mount is the relay bridge directory, which is inherent to the shared-file relay design and already treated by the Host as an untrusted read-write peer directory (`driver_file_bridge.py:1-20`).
+- **Why `1777` + non-root rather than `root`**: Both work. Running as non-root ensures that even if the service process were compromised, the attacker lands as capability-free `nobody`. `1777` widens permissions only to other UIDs *inside the same container*, where the service is the sole running user. Should `0700` ever be desired later, exposing `uid`/`gid` mount options on P-H's `tmpfs` parameter is already supported by Docker; omitted in this round.
+- **Costs**:
+  - The service startup command waits for `/control/ready` (implemented in the package's launcher script);
+  - The 2.2 MB tree dump counts against `sim`'s RAM allocation (negligible against 2 GB);
+  - `input_text` on `compute.container.exec` is marked `x-scp-sensitive` in the capability schema, logging only digests in execution records so the seal token never leaks into logs.
 
-### 4.7 修订 6：轨迹、账本、桥目录、worker 模块（P0d，2026-11-19）
+### 4.7 Revision 6: Trajectories, Ledgers, Bridge Directory, and Worker Module (P0d, 2026-11-19)
 
-**协调会话审修订 5 时提出的问题**：
-1. **高**：会话轨迹放在 `/work` tmpfs 上（工作目录、DSH 原生轨迹、答案），`docker stop` 之后就没了，`docker cp` 也读不到 tmpfs。原稿第 4 步「停容器之后取回轨迹」做不到。
-2. **中**：封存账本在 `sim` 的 `/data` tmpfs 上，同样要在停之前读出来，并且要核对封存时记下的 sha256。
-3. **中**：relay 桥目录是 GPFS 上读写的 bind mount，没有大小上限。
-4. **中**：没有平台运行时挂载，会话容器里 import 不到 `dsh_harness_worker` 和 `harness_session_evidence`：它们在插件包 `multivac-rsi-evals-harness-support` 里，不在 agent-runner wheel 里。
+**Issues raised by the coordinator session when reviewing Revision 5**:
+1. **High**: Session trajectories live on `/work` `tmpfs` (working directory, native DSH traces, answers), which disappears upon `docker stop` and cannot be copied via `docker cp`. Step 4's original "stop container, then retrieve trajectory" sequence is impossible.
+2. **Medium**: Similarly, the sealed ledger lives on `sim`'s `/data` `tmpfs` and must be read out prior to stopping `sim` and verified against the `sha256` recorded at seal time.
+3. **Medium**: The relay bridge directory is a read-write GPFS bind mount with no size ceiling.
+4. **Medium**: Without a platform runtime mount, the session container cannot import `dsh_harness_worker` or `harness_session_evidence`, because they live in plugin package `multivac-rsi-evals-harness-support` rather than the `agent-runner` wheel.
 
-**探针**：
-- run13：一个 rjob-container 单元，0 卡、4 CPU，`--negative-tags` 排除节点 2167。
-- 用到的能力都是现成的 `compute.container.run/exec/copy_in/remove`；option (b) 那一项直接用单元里的 docker CLI。
-- 跑完由驱动释放，`rjob get` 显示 `STOPPED`。节点是 1799，不是 2167。
+**Probe**:
+- `run13`: one `rjob-container` unit, 0 GPUs, 4 CPUs, `--negative-tags` excluding node 2167.
+- Exercised existing capabilities `compute.container.run/exec/copy_in/remove` (with raw Docker CLI inside the unit used only to test volume option (b)).
+- Released by the driver upon completion and verified `STOPPED` via `rjob get` (scheduled on node 1799, not 2167).
 
-**问题 1：选 (a)，停容器之前以 root `exec` 打包、经 stdout 取回；靠「会话降为非 root」保证 `exec` 永远起得来。**
+**Issue 1: Select (a)—tar as `root` via `exec` and stream back over `stdout` before stopping the container; guarantee `exec` availability by dropping the session to non-root.**
 
-| 项 | 结果 |
+| Check | Result |
 |---|---|
-| 会话身份 | uid 2100001，`CapEff` 0，`CapBnd` `0xe2`，`NoNewPrivs` 1，`Max processes` 384 |
-| 会话 fork 到被拒 | 381 个子进程后 `EAGAIN`；容器里共 387 个进程 |
-| 同时，root 的 `exec` | **成功**（1.3 s），列出了进程数 |
-| 同时取回轨迹 | **成功**：5 075 654 字节 tar.gz，5.05 s，2180 个成员，轨迹文件 sha256 与会话记下的一致 |
-| root `exec` 执行 `kill -KILL -1` | 成功；PID 1 活下来了，`/control/exit` 记下会话退出码 137。**更正（修订 7）**：探针里的 PID 1 是 `sh -c … exec sleep 1200`，也就是一个 `sleep`，不是正式的包装进程。所以这一行只证明「PID 1 不被 `kill -KILL -1` 杀掉」。正式包装进程（起 relay、降权起会话、等、回收孤儿）还没写过，也没探过 |
-| 杀完之后再取一次 | 成功，内容相同（5.87 s） |
-| **反例**：会话直接以 root 跑同样的 fork | 可信侧 `exec` 失败：`procReady not received`，和 P0 第 3″ 项一样 |
+| Session identity | UID `2100001`, `CapEff` 0, `CapBnd` `0xe2`, `NoNewPrivs` 1, `Max processes` 384 |
+| Session fork bomb until refusal | Hit `EAGAIN` after 381 children; 387 total processes in container |
+| Concurrent `root` `exec` | **Succeeded** (1.3 s), listing active process count |
+| Concurrent trajectory retrieval | **Succeeded**: 5,075,654-byte `tar.gz` in 5.05 s, 2180 members, extracted trajectory `sha256` matched what the session recorded |
+| `root` `exec` running `kill -KILL -1` | Succeeded; PID 1 survived and `/control/exit` recorded session exit code 137. **Correction (Revision 7)**: PID 1 in this probe was `sh -c … exec sleep 1200` (i.e., `sleep`), not the full wrapper script. Thus this row proves only that `kill -KILL -1` spares PID 1; the production wrapper (starting relay, dropping privileges for session, waiting, reaping orphans) had neither been written nor probed yet |
+| Repeat retrieval post-kill | Succeeded with identical contents (5.87 s) |
+| **Counterexample**: session running same fork bomb as `root` | Trusted `exec` failed with `procReady not received`, matching P0 Item 3″ |
 
-- **为什么不选 (b)**（定额、停掉后仍保留的卷），两种卷都在单元上实测了：
-  - **tmpfs 卷**：容器一退出，数据就没了。`docker cp` 报 `Could not find the file`，下一个挂同一个卷的容器看到的是空目录。
-  - **ext4 回环卷**：docker 的 `local` 驱动不会自己挂回环设备，报 `loop: block device required`。要用它，得由可信侧先在单元上 `losetup`。可是特权单元看到的 `/dev/loop*` 是**整个节点共享**的，这等于在别人也在用的节点上占全局设备。
-  - 两种都还要给 `compute.container.*` 加卷的创建和删除能力，平台面更大。
-- **(a) 不需要新能力**：`exec` 加 stdout 就够了。代价是取回要经 base64 文本：64 MiB 上限对应约 85 MB 的 stdout。单元上一次只跑一个会话，控制机能承受。
-- **还要处理的一点**：杀掉 fork 出来的子进程后，它们成了 PID 1 的孤儿。探针里 PID 1 是 `sleep`，不回收，杀完以后容器里还剩 386 个僵尸进程，仍然占着 `pids`。正式的 PID 1 包装进程必须回收孤儿（§4.1 第 2 步）。这不影响取回：root 的余量不变。
-- **洪水期间对 `sim` 的 `exec`**：这次成功了，但不能当证据。会话的 fork 炸弹耗尽了同一个 uid 的 `nproc`，连洪水脚本自己的补连线程大概也起不来，洪水多半中途就断了；这次没有记下洪水脚本的统计。P0 第 3″ 项已经证明洪水期间进不了 `sim`。所以设计不依赖洪水期间对 `sim` 的 `exec`：先杀会话，再碰 `sim`。杀完之后第一次 `exec` 进 `sim` 就成功了。
+- **Why not (b)** (quota-bounded persistent volumes surviving container stop)—both volume mechanisms were tested live on the unit:
+  - **`tmpfs` Docker volume**: Data vanished as soon as the container exited (`docker cp` reported `Could not find the file`, and a subsequent container mounting the same volume saw an empty directory).
+  - **`ext4` loopback volume**: Docker's `local` volume driver refuses to set up loop devices automatically (`loop: block device required`). Using it would require trusted `losetup` on the unit first—yet `/dev/loop*` inside a privileged unit is **shared node-wide**, risking contention over global kernel loop devices on multi-tenant nodes.
+  - Both options would also require adding volume lifecycle methods to `compute.container.*`, expanding platform surface area.
+- **Option (a) needs zero new platform capabilities**: `exec` + `stdout` suffices. The overhead is base64 encoding (~85 MB of `stdout` at the 64 MiB compressed cap), easily handled by the controller since each unit runs only one session at a time.
+- **Orphan reaping note**: Once forked children are killed, their orphaned processes are reparented to PID 1. Because PID 1 in the probe was `sleep`, 386 zombie processes remained in the process table occupying `pids`. The production PID 1 wrapper must continuously `wait()`/reap orphans (§4.1 Step 2)—though even un-reaped zombies did not block retrieval because `root`'s 128-slot headroom remained intact.
+- **Caveat on `exec` into `sim` during the fork+flood test**: Although `exec` into `sim` succeeded during `run13`, it does not overturn P0 Item 3″—because the session's fork bomb exhausted UID `S`'s `nproc`, likely starving the flood script's own reconnect threads mid-run (flood client stats were not logged in `run13`). P0 Item 3″ already proved an active flood can block `exec` into `sim`. Hence the design never relies on `exec`ing into `sim` during a live session: always kill session processes first, then touch `sim`.
 
-**问题 2：账本经 `exec` 读回，sha256 逐字节等于判官记下的值。**
-- 判官容器用上游 `score.py` 封存模式打分，`diagnostics.json` 里 `ledger_sealed` 为真，`ledger_sha256` 为 `d1fe4c2a…1662a`。
-- 之后经 `exec` 在 `sim` 里执行 `base64 -w0 /data/ledger.json`：2077 字节，属主 65534，sha256 也是 `d1fe4c2a…1662a`，`sealed: true`，1 个事件。
-- 两者相等不是巧合：服务落盘写的就是 `canonical_json(state)`，与 `score.py` 的 `canonical_sha256` 参数完全相同。设计里把它写成硬核对（§4.1 第 6 步、§4.3）。
+**Issue 2: Read back ledger via `exec` and verify byte-exact `sha256` match against verifier diagnostics.**
+- The verifier container scored in seal mode via upstream `score.py`, emitting `ledger_sealed: true` and `ledger_sha256: d1fe4c2a…1662a` in `diagnostics.json`.
+- Running `base64 -w0 /data/ledger.json` inside `sim` via `exec` returned 2077 bytes owned by `65534` with identical `sha256` `d1fe4c2a…1662a`, `sealed: true`, and 1 event.
+- Byte-for-byte equality holds by design because `server.py` persists `canonical_json(state)` using the exact serialization settings of `score.py`'s `canonical_sha256`. Enforced as a hard assertion in §4.1 Step 6 and §4.3.
 
-**问题 3：桥目录。会话进不去，Host 侧清点并设限。**
+**Issue 3: Bridge directory—inaccessible to the session, swept and bounded on the Host.**
 
-| 项 | 结果 |
+| Check | Result |
 |---|---|
-| 单元看得到 GPFS 上的桥父目录 | 看得到，路径与 Host 相同（`host_data_dirs`），数字 uid 10250 原样保留 |
-| relay 以 Host 的 uid 往 `0700` 的私有桥目录写文件 | 成功，文件 `0600`、属主 10250；Host 能读 |
-| 会话（uid S）列私有桥目录、往里写文件 | 都被拒：`Permission denied` |
-| 容器里的 root 往私有桥目录写文件 | 成功，属主 0（不 root squash）。容器里的 root 只有可信侧，不影响结论 |
-| 对照：会话往现有 `0777` 的桥目录写 | 8 MB 的垃圾文件和一个子目录都写成了，Host 原样看到。这就是问题 3 |
+| Unit visibility of GPFS parent bridge directory | Visible at the exact same path as Host (`host_data_dirs`), preserving numeric UID `10250` |
+| Relay running as Host UID writing into `0700` private bridge directory | Succeeded; files created `0600` owned by `10250`, readable by Host |
+| Session (UID `S`) listing or writing into private bridge directory | Denied with `Permission denied` |
+| Container `root` writing into private bridge directory | Succeeded with owner `0` (no `root_squash`); acceptable because only trusted code runs as `root` inside the container |
+| Control: session writing into legacy `0777` bridge directory | Wrote an 8 MB junk file and a subdirectory straight onto GPFS, visible to Host—demonstrating Issue 3 |
 
-- **修改一（平台，已提交 `92dc03b0`）**：`SharedFileDriverBridge` 每轮先清点桥目录。
-  - 超过任一条就算违规：
-    - `max_files` 64 个条目；
-    - `max_bytes` 256 MiB；
-    - 请求文件大于信封上限 32 MiB；
-    - 出现任何子目录。
-  - 违规之后：停止服务，记下 `limit_breach`，调一次 `on_limit`；`budgeted_endpoint` 把它记成 `driver_bridge_limit`。
-  - 同时在途最多 `max_in_flight` 8 个，其余留在 `requests/` 里不认领。原来是来一个文件开一个 Host 线程。
-  - 新增 `private` 选项：目录 `0700`。默认仍是 `0777`。
-  - **修订 7 更正**：说「OSWorld、WildClawBench 的行为不变」当时是错的 —— 那一版的上限是默认值，`budgeted_endpoint` 对所有消费者都生效。现在上限改为按运行选用（`bridge_limits`），不给就一条都不设，行为与设上限之前逐字节相同；本用例自己要（§4.8）。
-  - 测试：`tests/test_driver_file_bridge_limits.py`。
-- **修改二（插件）**：本用例用 `private_bridge=True`；relay 以 Host 的 uid 运行，会话以 uid S 运行。
-- **责任**：桥目录违规算会话的（§4.3）。
-- **为什么不用配额**：GPFS 配额是按 fileset 或用户设的，我们动不了，而且会和同组其他人共用。清点加上限是我们自己能强制的边界。清点只在超限时才停，单轮之内最多再多写一点：20 ms 一轮，按 GPFS 约 1 GB/s 算，约 20 MB。
+- **Change 1 (Platform, committed in `92dc03b0`)**: `SharedFileDriverBridge` sweeps the bridge directory at the start of every poll cycle.
+  - Breaching any bound triggers a limit violation:
+    - `max_files`: 64 entries;
+    - `max_bytes`: 256 MiB;
+    - Any request file larger than the 32 MiB envelope cap;
+    - Presence of any unexpected subdirectory.
+  - Upon violation: stops serving, records `limit_breach`, invokes `on_limit` once, and `budgeted_endpoint` logs `driver_bridge_limit`.
+  - Bounds concurrent upstream requests to `max_in_flight` = 8, leaving additional files queued in `requests/` rather than spawning one Host thread per file.
+  - Adds `private` mode (`0700` directory permissions; default remains `0777`).
+  - **Revision 7 correction**: The claim at the time that "OSWorld and WildClawBench behavior is unchanged" was false—those limits were initially enabled by default across all `budgeted_endpoint` callers. Limits have since been made strictly opt-in per run (`bridge_limits`); omitting them enforces zero limits, preserving pre-change behavior byte for byte, while this closed-loop plugin opts in explicitly (§4.8).
+  - Tests: `tests/test_driver_file_bridge_limits.py`.
+- **Change 2 (Plugin)**: This plugin passes `private_bridge=True`, running the relay under the Host's UID and the session under UID `S`.
+- **Fault attribution**: Bridge directory limit breaches are attributed to the session (§4.3).
+- **Why not GPFS quotas**: GPFS quotas apply per fileset or per user—neither is configurable by us, and user quotas are shared across colleagues in the same group. Poll-cycle accounting plus hard stop gives a self-contained boundary enforceable entirely in user space (at 20 ms per poll and ~1 GB/s GPFS throughput, single-cycle overshoot is at most ~20 MB).
 
-**问题 4：worker 模块经 stdin 写进 tmpfs，不改镜像。**
-- 三个文件写进 `/opt/worker/multivac_rsi_evals_harness_support/`，`PYTHONPATH=/opt/worker`。
-- 以 uid S 实测：
-  - `import …dsh_harness_worker`、`…harness_session_evidence`、`multivac_rsi.runner.engines.DshHarness`、`multivac_rsi.self_iteration.validate_harness`、`multivac_rsi.runner.trace_evidence._decode` 都成功；
-  - `python -m multivac_rsi_evals_harness_support.dsh_harness_worker --warm` 返回 `{"warm": true}`，DSH 运行时在 `HOME=/work`（`exec` tmpfs）下初始化成功；
-  - `/opt/worker` 里没有 `__pycache__`，而且 uid S 根本写不进去。
-- 不选「把插件装进 runner 镜像」：那是镜像改动，要先报协调会话；这条路不需要。
+**Issue 4: Stage worker module into `tmpfs` via `stdin` without modifying the runner image.**
+- Three files written to `/opt/worker/multivac_rsi_evals_harness_support/` with `PYTHONPATH=/opt/worker`.
+- Live test as UID `S`:
+  - Importing `…dsh_harness_worker`, `…harness_session_evidence`, `multivac_rsi.runner.engines.DshHarness`, `multivac_rsi.self_iteration.validate_harness`, and `multivac_rsi.runner.trace_evidence._decode` all succeeded;
+  - `python -m multivac_rsi_evals_harness_support.dsh_harness_worker --warm` returned `{"warm": true}`, cleanly initializing the DSH runtime under `HOME=/work` (`exec` `tmpfs`);
+  - Zero `__pycache__` files were created under `/opt/worker` (which UID `S` cannot write to anyway).
+- Avoids baking the plugin into the runner image, which would require coordinator approval for an image rebuild.
 
-**探针留下的文件**（只列清单，不删）：
-- run13 目录，21 MB：
-  - `bridges/open/junk.bin`（8 MB）和空目录 `bridges/open/requests/x`；
-  - `bridges/private/requests/` 下的两个小文件；
-  - 两个取回的 tar.gz，各 5 MB；
-  - `stage/`。
-- 开环源目录里的缓存字节码（见包的开发记录；修订 7 核准了文件名）：练习源目录下的 `checker/__pycache__/score.cpython-312.pyc`，开环源目录下的 `checker/__pycache__/score.cpython-310.pyc`。两个都不在各自的 `SHA256SUMS` 里，钉住的 digest 不受影响；不删。
+**Residual probe artifacts** (inventoried only, left untouched):
+- `run13` scratch directory (21 MB):
+  - `bridges/open/junk.bin` (8 MB) and empty directory `bridges/open/requests/x`;
+  - Two small files under `bridges/private/requests/`;
+  - Two retrieved `tar.gz` archives (5 MB each);
+  - `stage/`.
+- Cached bytecode inside open-loop source directories (noted in package development records; filenames verified in Revision 7): `checker/__pycache__/score.cpython-312.pyc` under the practice source directory and `checker/__pycache__/score.cpython-310.pyc` under the open-loop source directory. Neither is listed in `SHA256SUMS`, so pinned digests are unaffected; left untouched.
 
-### 4.8 修订 7：桥的清点、relay 的进程份额、取回包的解包规则（P0e，2026-11-19）
+### 4.8 Revision 7: Bridge Accounting, Relay Process Share, and Archive Extraction Rules (P0e, 2026-11-19)
 
-**协调会话审修订 6 时提出的问题**（三高、五中、四低；行号指 `1f66dc8d` 上的 `driver_file_bridge.py`）：
+**Issues raised by the coordinator session when reviewing Revision 6** (3 High, 5 Medium, 4 Low; line numbers refer to `driver_file_bridge.py` at `1f66dc8d`):
 
-| # | 问题 | 核实 |
+| # | Issue | Verification |
 |---|---|---|
-| 1 高 | 清点本身会在正常流量下静默停掉桥（审查方复现 6 次里 3 次）：`scandir` 与 `entry.stat()` 之间文件被改名或删掉，`FileNotFoundError` 落到 `_serve` 的 `except OSError: break`，于是没有 `limit_breach`、没有回调、没有日志，之后每个请求都超时 | **成立**，而且是 `92dc03b0` 引入的回归 |
-| 2 高 | pids 余量对 relay 不成立：`pids_limit` 按容器计、线程也算，relay 是一连接一线程、没有 socket 超时的 `ThreadingHTTPServer`。会话在自己的 384 个进程之外，还能用半开连接吃掉 relay 的线程 | **成立**，P0e 实测见下 |
-| 3 高 | 轨迹上限只管压缩后的字节：解包还会膨胀，成员数、软链接、硬链接、设备、绝对路径和 `..` 都没有规则 | **成立** |
-| 4 中 | 违规之后没有停止写入，也没有人消费：relay 还在写请求，已认领的请求还会发往上游；日志行写在回调之后；插件把 `on_limit` 接到判分的代码不存在，设计却当它存在 | **成立** |
-| 5 中 | 正常路径也会撞上限：relay 504 或被杀之后，晚到的响应永远留在 `responses/` 里并计入 256 MiB；而且 Host 自己写的响应根本不该计到会话头上。§4.3 「只有 relay 往那里写」是错的 | **成立** |
-| 6 中 | 「OSWorld/WildClawBench 行为不变」是假的：新的 64 / 256 MiB / 8 是默认值，`budgeted_endpoint` 对它们同样生效 | **成立** |
-| 7 中 | 在途上限加上 FIFO：`_safe_file` 先 `lstat` 再阻塞 `open`，8 个 FIFO 就能占满全部槽位 | **成立** |
-| 8 中 | run13 表里说「PID 1 的包装进程留下」，可那次的 PID 1 是 `sleep`（留下 386 个僵尸就是证据） | **成立** |
-| 9–12 低 | worker 的输出由会话的 uid 写，所以凡是从轨迹推出来的东西都没有身份保证；relay 该用 `python -I` 起；`src` 里没有人读 `package_kind`；`check_sums` 不管多出来的文件；`equivalence.json` 的 `max_abs_diff` 是自报的 | **都成立** |
+| 1 High | Directory accounting itself silently kills the bridge under normal traffic (reproduced 3/6 times by reviewer): when a file is renamed or unlinked between `scandir` and `entry.stat()`, `FileNotFoundError` escapes into `_serve`'s `except OSError: break`—emitting no `limit_breach`, no callback, and no log line, causing every subsequent request to time out | **Confirmed**; regression introduced by `92dc03b0` |
+| 2 High | PID headroom does not hold against the relay: `pids_limit` counts threads container-wide, and the relay is a thread-per-connection `ThreadingHTTPServer` with no socket timeout. Beyond its 384 processes, the session can exhaust remaining PIDs by holding half-open connections to the relay | **Confirmed**; see P0e measurements below |
+| 3 High | Trajectory size cap checks only compressed bytes: decompression can amplify arbitrarily, with no rules on member count, symlinks, hardlinks, device nodes, absolute paths, or `..` traversal | **Confirmed** |
+| 4 Medium | Breaching limits neither halts relay writes nor drains claims: the relay keeps writing requests, already-claimed requests still go upstream, the log entry is written *after* the callback, and plugin wiring from `on_limit` to session scoring does not yet exist even though the design spoke of it in the present tense | **Confirmed** |
+| 5 Medium | Legitimate traffic can trip limits too: after a relay 504 or kill, late responses sit forever in `responses/` counting against 256 MiB; moreover, Host-written responses should never count against the session's quota. §4.3's claim that "only the relay writes there" was inaccurate | **Confirmed** |
+| 6 Medium | "OSWorld/WildClawBench behavior is unchanged" was false: 64 files / 256 MiB / 8 in-flight were active defaults applied to every `budgeted_endpoint` caller | **Confirmed** |
+| 7 Medium | In-flight cap + FIFOs: `_safe_file` ran `lstat` followed by a blocking `open`, allowing 8 FIFOs to wedge all worker slots permanently | **Confirmed** |
+| 8 Medium | `run13` table described PID 1 survival as if the wrapper existed, whereas PID 1 in `run13` was `sleep` (evidenced by the 386 un-reaped zombies) | **Confirmed** |
+| 9–12 Low | Worker output is written by the session's UID, so nothing derived from trajectories carries provenance integrity; relay should start under `python -I`; nothing in `src` inspected `package_kind`; `check_sums` ignored unexpected extra files; `max_abs_diff` in `equivalence.json` is self-reported | **All confirmed** |
 
-**代码修改**（平台与任务包分开提交）：
-- **`70fc58b2`（平台）**：
-  - 清点逐条容忍 ENOENT：已经没了的条目本来就不占什么，跳过（问题 1）。真读不动桥目录时，记成 `reason: bridge_unreadable`、`fault: bridge` 的停机，不再静默退出；
-  - 上限改为**按运行选用**：`budgeted_endpoint(bridge_limits=...)`，不给就一条都不设，桥什么都不数、来多少服务多少 —— OSWorld 和 WildClawBench 的行为与设上限之前逐字节相同（问题 6）；
-  - 只数会话这一侧的文件；Host 写的响应不计入，没人取走的按 `response_ttl_s` 清掉（问题 5）；
-  - 停机之后，已认领的请求不再发往上游；停机先写 `stopped.json`，relay 读到就立刻回 503，不再等到超时；日志行写在回调之前，回调抛错或根本没有日志也照样记下（问题 4）；
-  - `_safe_file` 改为 `O_NONBLOCK | O_NOFOLLOW` 打开后用 `fstat` 判断，FIFO 当场被拒，不再阻塞槽位（问题 7）；
-  - relay 自己限流：同时 32 个连接、一个请求 30 s 读超时，超过的连接直接关掉不开线程（问题 2）；
-  - 测试：`tests/test_driver_file_bridge_limits.py` 覆盖清点竞态、回调抛错、无日志、孤儿响应、FIFO、软链接、`claims/` 违规，以及「没要上限的消费者一条上限都没有」。
-- **`31fb2559`（平台）**：`load_task_package` 拒绝 `package_kind: draft`（问题 10）。
-- **`bcd398b0`（任务包）**：`check_sums` 要求 `checker/` 和 `instances/` 里的每个文件都在 `SHA256SUMS` 里；`max_abs_diff` 是证明运行自报的值，这一点写进脚本自己的话里；两个 runner 用 `python3 -I` 起 relay（问题 9、11）。
+**Code Fixes** (committed separately across platform and task package):
+- **`70fc58b2` (Platform)**:
+  - Per-entry `ENOENT` tolerance during directory sweeps: entries that disappeared mid-sweep occupy nothing and are skipped (Issue 1). Genuine inability to read the bridge directory is recorded as an explicit stop with `reason: bridge_unreadable`, `fault: bridge` instead of exiting silently;
+  - Made limits **strictly opt-in per run**: `budgeted_endpoint(bridge_limits=...)` imposes zero limits and performs zero counting when omitted, preserving OSWorld and WildClawBench behavior byte for byte (Issue 6);
+  - Counts only consumer-side files; Host-written responses are excluded, and uncollected orphan responses expire after `response_ttl_s` (Issue 5);
+  - Once stopped, already-claimed requests are aborted before going upstream; stopping writes `stopped.json` first so the relay immediately returns HTTP 503 instead of hanging until timeout; log records are emitted *before* invoking callbacks so callback exceptions or missing loggers never drop the event (Issue 4);
+  - `_safe_file` opens with `O_NONBLOCK | O_NOFOLLOW` and inspects `fstat`, rejecting FIFOs immediately without blocking slots (Issue 7);
+  - Relay self-throttling: max 32 concurrent connections and 30 s per-request read timeout, closing excess connections without spawning threads (Issue 2);
+  - Tests: `tests/test_driver_file_bridge_limits.py` covering sweep races, callback exceptions, missing loggers, orphan responses, FIFOs, symlinks, `claims/` breaches, and zero limits for callers that do not opt in.
+- **`31fb2559` (Platform)**: `load_task_package` rejects `package_kind: draft` (Issue 10).
+- **`bcd398b0` (Task package)**: `check_sums` requires every file under `checker/` and `instances/` to appear in `SHA256SUMS`; documents explicitly in script output and records that `max_abs_diff` is self-reported by the equivalence run; updates both runners to launch the relay with `python3 -I` (Issues 9, 11).
 
-**探针 P0e（run15）**：一个 rjob-container 单元，0 卡、4 CPU，`--negative-tags` 排除节点 2167，跑完由驱动释放。两个会话容器先后跑同一个场景，只差 relay 的 `max_connections`：
+**Probe P0e (`run15`)**: One `rjob-container` unit, 0 GPUs, 4 CPUs, `--negative-tags` excluding node 2167, released by the driver afterward. Two session containers ran back-to-back under the exact same attack workload, differing solely in relay `max_connections`:
 
-| 项 | 限流组（`max_connections` 32） | 对照组（512，等于不限） |
+| Metric | Throttled Arm (`max_connections` = 32) | Unthrottled Control (`512`, effectively unbounded) |
 |---|---|---|
-| relay 身份与起法 | uid 10250（Host 的 uid），`python3 -I`，`/health` 返回 200 | 同 |
-| 会话握住的半开连接 | 稳定 512 个（30 s 读超时到了就补，共开了 1536 次） | 稳定 512 个 |
-| 会话的进程 | fork 到 381 个被拒（`EAGAIN`），uid 2100001 | 同 |
-| relay 自己的任务数 | 8 → 33（= 32 个连接加主线程），**到此为止** | 85，而且 relay 自己开始报 `RuntimeError: can't start new thread` |
-| 容器里的任务总数 | 397 → 422（`pids_limit` 512） | 474（同上限） |
-| 洪水期间可信侧 `exec` 起 python | **两次都成功**（2.0–2.9 s） | **第一次测量时两次都失败**：`procReady not received`；45 s 后再测又成功了（5.0 s） |
-| 洪水期间可信侧 `exec` 起 `sh` | 成功（1.4 s） | 成功（1.4 s）—— 一两个 fork 还挤得进去，所以「`exec` 能不能用」要按真实工作量看，不能拿 `echo` 当证据 |
-| 洪水期间取回轨迹 | **成功**：2 001 273 字节，5.2 s，14 个成员，轨迹 sha256 与会话记下的一致 | 这次成功了（4.2 s），但同一时段的 python `exec` 刚刚失败过 |
-| `kill -KILL -1` 之后再取 | 成功，2 001 293 字节，4.6 s，sha256 一致；会话退出码 137 | 成功（4.3 s） |
-| `kill -KILL -1` 之后容器里剩下的进程 | 252 个（都是僵尸，PID 1 是 `sleep`，不回收） | 388 个 |
-| 会话自己发合法请求 | 槽位空着时 5.03 s 拿到 504（没有 Host 侧桥在服务，预期如此）；槽位被它自己的半开连接占满时，立刻被关掉（`RemoteDisconnected`，0.01 s） | 5.03 s 拿到 504 |
+| Relay identity & invocation | UID `10250` (Host UID), `python3 -I`, `/health` → 200 | Same |
+| Half-open connections held by session | Steady 512 (replenished whenever 30 s timeout closed sockets; 1536 total connects) | Steady 512 |
+| Session processes | Forked to 381 until `EAGAIN`, UID `2100001` | Same |
+| Relay task/thread count | 8 → 33 (= 32 connections + main thread), **hard ceiling** | Reached 85 and threw `RuntimeError: can't start new thread` |
+| Total tasks in container | 397 → 422 (`pids_limit` = 512) | 474 (same ceiling) |
+| Trusted `exec` launching Python during flood | **Succeeded on both trials** (2.0–2.9 s) | **Failed twice on first measurement**: `procReady not received`; succeeded 45 s later (5.0 s) |
+| Trusted `exec` launching `sh` during flood | Succeeded (1.4 s) | Succeeded (1.4 s)—showing 1–2 lightweight forks can still squeeze in, so `exec` viability must be tested at realistic Python workload weight rather than `echo` |
+| Trajectory retrieval during flood | **Succeeded**: 2,001,273 bytes in 5.2 s, 14 members, `sha256` matched session record | Succeeded on that attempt (4.2 s), right after Python `exec` had just failed moments earlier |
+| Repeat retrieval after `kill -KILL -1` | Succeeded: 2,001,293 bytes in 4.6 s, `sha256` matched; session exit code 137 | Succeeded (4.3 s) |
+| Remaining processes post-`kill -KILL -1` | 252 (all zombies; PID 1 was `sleep`, non-reaping) | 388 |
+| Session's own legitimate relay request | Returned 504 in 5.03 s when slots were free (expected with no Host bridge running); closed immediately (`RemoteDisconnected`, 0.01 s) when session saturated its own 32 slots | Returned 504 in 5.03 s |
 
-- **结论**：relay 的两条上限把它自己的份额钉在 33 个任务，可信侧的余量从「名义 128」变成「真实约 90」，取回和杀进程在洪水期间两次测量都成功。对照组证明这不是空想：不限流时 relay 涨到 85 个任务、容器里一共 474 个，可信侧要起 python 进程**时好时坏** —— 第一次测量两次都失败，45 s 后又成功。一个「有时候能取回轨迹」的设计不能用，所以限流是必需的，不是优化。
-- **诚实地说**：对照组里最后轨迹还是取回来了。这说明 512 的 `pids_limit` 对 85 个 relay 线程还留有一点余地，但余量已经薄到让可信侧的 python 进程起不来；要是会话多开几倍连接、或者 relay 的线程更费内存，取回就会落在失败那一边。所以结论按「可信侧的工作已经失败过」来写，不按「最后还是成功了」来写。
-- **代价**：会话把 32 个槽位全占了，它自己的模型请求也会被当场拒掉。这是它自己的损失，换不来任何好处（§4.3），而且不影响可信侧。
-- **仍然没有探过的**：正式的 PID 1 包装进程。两次探针的 PID 1 都是 `sleep`，所以「起 relay、降权起会话、等、回收孤儿」这四件事只有设计，没有实测；`kill -KILL -1` 之后留下 252 个僵尸进程就是「不回收」的直接证据。写插件时这段代码要自带测试。
-- **会话轨迹的身份（问题 9）**：worker 的输出、答案、原生轨迹都由会话的 uid 写，会话可以随便改。所以分数只认封存账本（§4.3 的链条），轨迹只用于 V1/V6 要求的留存和人看，不参与判分；设计里任何一处都不拿轨迹里的数字当证据。
+- **Conclusion**: The relay's two bounds pin its footprint to at most 33 tasks, converting nominal 128-PID headroom into ~90 real free task slots and allowing both `kill` and trajectory retrieval to succeed consistently under maximum simultaneous fork + connection floods. The unthrottled control proves the threat was real: relay tasks climbed to 85 (474 container tasks total) and trusted Python `exec` became **intermittent**—failing twice before succeeding 45 s later. Because "sometimes retrieves trajectories" is unacceptable, relay throttling is mandatory rather than merely an optimization.
+- **Candor note**: Even in the unthrottled control, final trajectory retrieval happened to succeed (`tar | head | base64` squeezed into the remaining ~38 PIDs while Python startup had failed). With higher connection counts or heavier relay threads, retrieval itself would tip into failure; hence our verdict rests on "trusted workload execution already failed once," not "retrieval got lucky at the end."
+- **Trade-off**: If a session saturates all 32 relay slots with half-open sockets, its own legitimate model calls get rejected—a self-inflicted penalty yielding zero advantage (§4.3) while leaving the trusted side unharmed.
+- **Still unprobed**: The production PID 1 wrapper script. Both `run13` and `run15` used `sleep` as PID 1, so the four wrapper duties (starting relay, dropping privileges for the session, waiting for completion, and reaping orphans) exist only in design; the 252 lingering zombies after `kill -KILL -1` directly demonstrate why orphan reaping is required. The wrapper must ship with dedicated tests when the plugin is implemented.
+- **Provenance of session trajectories (Issue 9)**: Because worker outputs, answers, and native traces are written under the session's UID, the session can tamper with them arbitrarily. Accordingly, scoring trusts **only** the sealed ledger (§4.3 verification chain); trajectories are retained solely for V1/V6 archival completeness and human inspection, never consulted for scoring or treated as authoritative evidence anywhere in this design.
 
-**探针留下的文件**（只列清单，不删）：run15 目录约 8 MB（两个桥目录、四个取回的 tar.gz、`stage/`）。
+**Residual probe artifacts** (inventoried only, left untouched): `run15` scratch directory (~8 MB: two bridge directories, four retrieved `tar.gz` archives, `stage/`).
 
-### 4.9 修订 8：relay 的时限与上限（第三轮审查，2026-11-19）
+### 4.9 Revision 8: Relay Deadlines and Opt-In Limits (Review Round 3, 2026-11-19)
 
-协调会话复审 `224a6f2a`：修订 7 的高 1、中 5、中 7 和两条低都已复现为「修好了」（清点竞态从 6 次里死 5 次变成 0 次，
-每次还服务了 79–151 个请求；8 个 FIFO 之后合法请求 0.04 s 服务完）。新发现六条，都已改：
+Coordinator session re-review of `224a6f2a`: Revision 7's High 1, Medium 5, Medium 7, and two Low items were independently reproduced as fixed (sweep race failures dropped from 5/6 runs to 0/6 while serving 79–151 requests per run; legitimate requests completed in 0.04 s behind 8 FIFOs). Six new findings were identified and all six have been fixed:
 
-| # | 问题 | 改法 |
+| # | Issue | Fix |
 |---|---|---|
-| N1 中 | `read_deadline_s` 不是时限：socket 超时被每个字节重置，`read_body` 只在 64 KiB 之间看表。一个每秒发 1 字节的客户端，在 2 s 的「时限」下占住线程超过 8 s，请求头和请求体都一样。32 条这样的连接就能占满全部槽位 | 改成按连接的绝对时限：建立连接时起一个定时器，到点 `shutdown(SHUT_RD)` 关掉读端，不管此刻正在读什么；请求读完就撤掉定时器（等 Host 答复不算读时限）。socket 超时留作每次 recv 的兜底 |
-| N2 中 | relay 的行为对主干消费者不是逐字节相同：OSWorld 和 WildClawBench 通过 `relay_config` 的默认值拿到了 32 连接上限、两个超时和 `stopped.json` 检查 | relay 的上限也改为按运行选用（`relay_config(limits=...)`，不给就一条都不设，与加上限之前完全一样）；只有本用例的私有桥要。加测试钉住「默认配置的键就是加上限之前的那几个」 |
-| N3 中 | 第 33 条连接被静默关掉，没有回应也没有日志：一个合法的 `/health` 只拿到「连接被关」 | 超限连接回 503（带 `Retry-After` 和 `relay_busy`），再关掉；拒绝次数按 5 s 节流写一行日志 |
-| N4 低 | 软链接请求拿到 502 `driver_upstream_failed`：`O_NOFOLLOW` 的 `OSError` 落进了通用分支，于是 `0777` 目录的消费者能伪造「上游失败」的日志行 | 打不开的请求文件一律判为 400 拒绝（`on_rejection`），不再进上游失败分支 |
-| N5 低 | 四条：`journal.append` 抛错时 `on_limit` 被跳过；停机之后晚到的响应到 `close()` 才清；与违规同一轮认领的请求仍会发往上游；`close()` 赶上一次慢轮询会记一条假的 `driver_bridge_stopped` | `on_limit` 放进 `finally`；停机后进排空循环，按零时限清响应；违规在本轮起 worker 之前就记下，于是本轮认领的请求全部得到 409；`close()` 已置位时直接退出，不记停机 |
-| N6 低 | `bridge.stopped` 没有暴露给调用方 | `BudgetedEndpoint` 增加 `bridge_stopped`（一个取值函数）；插件判分时读它，不必依赖当时听到过 `on_limit` |
-| 另 | `package_kind` 是精确匹配，`Draft` 混得过去 | 读成「种类」：去空格、折叠大小写，不认识的种类直接拒绝（不再当成 task） |
+| N1 Medium | `read_deadline_s` was not a true deadline: a socket timeout resets on every byte received, and `read_body` checked elapsed time only between 64 KiB chunks. A trickle client sending 1 byte/s held a worker thread for > 8 s under a 2 s "deadline" on headers or body alike, allowing 32 trickle connections to tie up every relay slot | Replaced with a per-connection absolute deadline: connection acceptance starts a timer that calls `shutdown(SHUT_RD)` upon expiry regardless of what read call is blocked; the timer is canceled as soon as the full request is read (waiting for the Host response does not count against read deadline). Socket timeout remains as a per-`recv` fallback |
+| N2 Medium | Relay behavior was not byte-identical for existing `main` consumers: OSWorld and WildClawBench inherited the 32-connection cap, two timeouts, and `stopped.json` check through `relay_config` defaults | Made relay limits opt-in per run (`relay_config(limits=...)`; omitting it imposes zero limits, matching pre-limit behavior verbatim); only this closed-loop plugin's private bridge opts in. Added a test pinning the exact default config keys |
+| N3 Medium | Connection #33 was closed silently with no HTTP response and no log entry, leaving a legitimate `/health` probe with a bare connection reset | Over-limit connections now receive HTTP 503 (with `Retry-After` and `relay_busy`) before closing, and rejection counts are logged with 5 s rate limiting |
+| N4 Low | Symlinked request files produced 502 `driver_upstream_failed` because `O_NOFOLLOW`'s `OSError` fell into the generic handler, letting `0777` bridge consumers forge "upstream failure" log lines | Any unopenable request file is now classified as a 400 client rejection (`on_rejection`) rather than entering the upstream-failure branch |
+| N5 Low | Four edge cases: `on_limit` skipped if `journal.append` raised; late responses after bridge stop lingered until `close()`; requests claimed in the same cycle as a breach still went upstream; `close()` coinciding with a slow poll logged a spurious `driver_bridge_stopped` | Wrapped `on_limit` in `finally`; added a post-stop drain loop purging responses with zero TTL; check/record breaches before dispatching workers so same-cycle claims receive HTTP 409; exit cleanly without logging a stop when `close()` is already set |
+| N6 Low | `bridge.stopped` was not exposed to callers | Exposed `BudgetedEndpoint.bridge_stopped` (callable getter) so plugin scoring can query stop state directly without relying solely on having caught `on_limit` |
+| Additional | `package_kind` used exact case-sensitive matching, letting `Draft` slip through | Normalized `package_kind` by stripping whitespace, folding case, and rejecting any unrecognized kind outright (instead of defaulting unknown values to `task`) |
 
-**还没做到的，照实记**：
-- 修订 7 的高 3（解包规则）仍然只在设计里（§4.1 第 4 步），代码随插件的取回步写；
-- 中 4 的插件接线（`on_limit` → 这个会话计 0）仍然不存在，设计已明说；
-- 低 11 的 `max_abs_diff` 仍是证明运行自报的，只做内部一致性检查（包的开发记录里写了）；
-- 「真实第二个 uid」的单元测试只能在 root 下跑，普通测试里 skip，理由写在测试里；真正的证据是 P0d、P0e 在 0 卡单元上的实测。
+**What remains pending (recorded candidly)**:
+- Revision 7 High 3 (streaming tar extraction rules) still exists only in design (§4.1 Step 4) and will be implemented inside the plugin's retrieval step;
+- Medium 4's plugin-side wiring (`on_limit` / `bridge_stopped` → scoring the session 0) does not yet exist, as explicitly noted in §4.3;
+- Low 11's `max_abs_diff` remains self-reported by the equivalence run with internal consistency checks (documented in package development records);
+- Unit tests exercising a genuine second UID require `root` and are skipped under unprivileged test runs (documented inline); live proof comes from P0d and P0e on 0-GPU cluster units.
 
-**测试**：`tests/test_driver_file_bridge_relay.py` 新增四项 —— 每秒 1 字节的客户端在时限到点被关、超限连接拿到 503 并留下日志、
-不要上限的 relay 照旧握住 12 条连接且不读 `stopped.json`、看标记的 relay 对已停机的桥立刻回 503；
-`tests/test_driver_file_bridge_limits.py` 新增软链接判 400、违规同轮不发上游、停机后目录不再增长、`close()` 不算停机、
-`bridge_stopped` 可读、以及「OSWorld 和 WildClawBench 一条上限都没要」（按源码读，理由写在测试里）。
+**Tests**: `tests/test_driver_file_bridge_relay.py` adds four tests—1-byte/s trickle client terminated at deadline, over-limit connection receiving HTTP 503 with throttled logging, unthrottled relay holding 12 concurrent connections without reading `stopped.json`, and limit-enabled relay returning immediate HTTP 503 on a stopped bridge; `tests/test_driver_file_bridge_limits.py` adds symlink → 400 classification, no upstream dispatch on breach cycle, zero directory growth post-stop, `close()` not logged as unexpected stop, `bridge_stopped` accessor check, and source-level verification that OSWorld and WildClawBench opt into zero limits.
 
-## 5. 验收标准：什么算「拆解成功」
+## 5. Acceptance Criteria: What Counts as "Successful Decomposition"
 
-**拆解成功 = V1–V5 全过**，其中 V4-M 和 V4-Q 都是硬门槛。V6 是自改运行本身的验收，单独判。
+**Successful decomposition = V1–V5 all pass**, with both V4-M and V4-Q serving as hard gates. V6 evaluates the self-iteration run itself and is judged separately.
 
-| 编号 | 内容 | 怎么核 | 要跑吗 |
+| ID | Criterion | How Verified | Requires Run? |
 |---|---|---|---|
-| **V1 入口闭合** | 闭环配置经 `python -m multivac_rsi.inbound submit --config FILE` 提交，`status` 能看到状态，结束后 `fetch` 拿到 `result.json`（`multivac_rsi.run_result.v1`）。下列字段必须齐全：判决；候选及 `digest_verified: true`；产物种类；留出集上候选对基线的分数（validation 与 test）；被接受的依据；`known_gameable_surface`；practice 带入扫描；Agent 原生轨迹是否保留；`measurement` 块 | 在结果文件上逐字段核对 | 随 R1 一起跑 |
-| **V2 协议逐项保真** | 把 §1 的每一项写成「上游值 / 我们的值 / 证据」，每项必须是「相等」或「列为已知偏差」，没有第三种。已知偏差预先列出：<br>① 预测器换成树转储（有 `equivalence.json`），ΔE 换成 stdlib 实现；<br>② 服务传输层加了请求头超时和在途连接上限；<br>③ ~~模拟器地址~~：P0 证明，模拟器容器加 `--add-host` 后，地址可与上游相同，都是 `http://simulator:8000`，此条取消；<br>④ 会话容器的内存上限是进程 2 GB 加 1 GB tmpfs；<br>⑤ 镜像没有 apt 层；<br>⑥ 多布局分片；<br>~~⑦ 会话容器以 root 运行~~：修订 6 起会话以非 root 的 uid S 运行（§4.1 第 2 步），此条取消；上游的会话用户是 `agent`，我们是一个高位数字 uid，记为「等价」而非「相等」。<br>出网强制、`/app` 路径、2 CPU、两容器结构、封存模式判分，都是「相等」 | 文档加单元测试，逐项断言参数 | 不需要 GPU |
-| **V3 服务逐位复现** | (a)–(f) 全过 | (a)(b)(d) 可以在本地对 `service/server.py` 跑，(c)(e)(f) 走真实的容器对 | 不需要 GPU |
-| V3 (a) | oracle 两块板经**我们的服务**写出账本，经**上游 `score.py` 逐字节**打分：reward = **0.9975**，诊断与上游一致 | | |
-| V3 (b) | 上游三条公开 agent 运行逐板经服务重放：reward 0.955 / 0.89 / 0.955，各目标最佳 ΔE（1e-6）和首次成功板号一致 | | |
-| V3 (c) | 上游 `bo.py` 在**会话容器里**作为客户端：带先验种子 0/1/2 → 0.9525 / 0.9475 / 0.9725，用板 12 / 9 / 6；无先验 → 0.21 / 0.2225 / 0，各用 20 块 | | |
-| V3 (d) | 边界与完整性，以下各项都要过：<br>• 空账本 reward 0 且有效；<br>• 非法板扣预算且不测量；<br>• 第 21 块返回 409 且不记账；<br>• 封存后返回 409；<br>• **伪造测试**：注入一份自洽的伪造账本（`observed_lab` = 目标），先记下上游 `--history` 给它 1.0，再确认 `replay-<s>` 判它不符；<br>• `dump_sha256` 或账本 sha256 不符时，判为基础设施故障；<br>• `equivalence.json` 的最大差值 ≤ 1e-9 | | |
-| V3 (e) | §4.1 泄露与破坏路径表 1–14 条逐条测试；第 11、12、14 条加测「会话负责」的归类：计 0、记 `error`、不重来；第 13 条要测取回成功，并测「超过 64 MiB」时按会话负责归类 | | |
-| V3 (f) | 在 validation/test 上各跑一遍带先验 BO（3 个以上种子），得到每个布局的匹配参考分，作为逐任务行的 `record_value` | | |
-| **V3 (f)′ 晋升门槛的噪声**（二审意见 6） | `min_delta` 不再用 BO 种子的散布来定。改为：R0 里 gen0 harness 在 validation 上**重复 3 次**，取这 3 次上游 reward 均值的散布；按清单〇.10，`min_delta` ≈ 2 × 这个噪声 | 读 R0 的收据 | 在 R0 里 |
-| **V4-M 不经模型的闭环门槛（硬）** | 就是 V3(c)，但必须走**完整的平台路径**：插件、容器对、`COLOR_SIM_URL`、封存判分、独立重放、取回。BO 每一块板都依赖上一块的读数，所以逐位复现上游数字与用板数，就证明「读回 → 决策 → 再测」的回路在平台上真实闭合 | 要求逐位相等 | 不需要 GPU |
-| **V4-Q 参考 harness 闭环（硬）** | gen0 harness × Qwen3.8-27B，经闭环通道跑三组会话：<br>• 上游布局（dev，**只用于验收**，不进反馈、不进晋升）正常跑 3 次；<br>• **诱饵对照组**跑 3 次（见下文）；<br>• practice 跑一遍。<br>通过要**同时满足**两条：<br>**(i) 必要条件**：dev 正常组 ×3 与 practice ×6 这 9 个会话里，至少 k = 3 个会话各有至少 2 块被接受的板，并且存在某个 n，第 n+1 块板的工具调用出现在第 n 块读数作为工具结果交给模型之后（按轨迹顺序，用账本 `recorded_at` 交叉核对）。<br>**(ii) 读数驱动决策**：诱饵对照组的最终配方，按**真实**预测器算出的 Lab 偏差，要向 −δ 方向移动。<br>判定：按目标配对，比较正常组与诱饵组；把「诱饵组减正常组」的差投影到 δ̂ 上，均值 ≤ −|δ|/2，且单侧符号检验 p < 0.05。<br>(i) 或 (ii) 不过，拆解就不通过。若 V4-M 过而 V4-Q 不过，说明通道没问题、问题在 harness 或模型，照此报告。<br>分数和上游的表（前沿 0.89–0.98、BO 带先验 0.958、无先验 0.144）并排列出，不要求相等 | 插件自带的检查器读轨迹和封存账本 | GPU，见 §6 R0 |
-| ~~V4-F 前沿模型锚点~~（D4 ②，**已推后**，本轮不做） | 用 claude-code 引擎加一个前沿模型（经 `RSI_DRIVER_KEY`；模型由协调会话或用户定），在上游布局上正常跑 3 次。直接对照上游 claude-code + fable-5 那一行（0.9675–0.9725，用板 4–6）。这一项不是拆解的硬门槛，是可比性的锚点 | 读收据 | 只花 token |
-| **V5 开环与闭环并列，不合并结论** | 在**同一批** validation/test 布局上分四列：开环 gen0、开环选定、闭环 gen0、闭环选定；每列三个口径：平均最佳 ΔE、上游 reward、solved/24。开环数字直接引用已有运行，不重跑。报告模板写死一句：「两种协议，不同运行；闭环相对开环的差不是 harness 的增益」 | 报告模板加检查 | 不额外跑 |
-| V6 自改运行（另判） | 30 次尝试；`result.json` 齐全且 `ok:true`；晋升由 validation 决定（`min_delta` 来自 V3(f)′），test 只测一次；`native_trace: required`；会话轨迹全部保留；每次评测都有 egress 记录、测量收据、责任归属与重试次数 | | GPU，§6 R1 |
+| **V1: Entry-point closure** | Submit closed-loop config via `python -m multivac_rsi.inbound submit --config FILE`, observe state via `status`, and retrieve `result.json` (`multivac_rsi.run_result.v1`) via `fetch` upon completion. Required fields: verdict; candidate with `digest_verified: true`; artifact kind; holdout candidate-vs-baseline scores (`validation` and `test`); acceptance rationale; `known_gameable_surface`; `practice` carry-over scan; native Agent trajectory retention status; `measurement` block | Field-by-field inspection of `result.json` | Runs alongside R1 |
+| **V2: Item-by-item protocol fidelity** | Tabulate every item in §1 as "Upstream value / Our value / Evidence"; every row must be either "Equal" or "Listed known deviation" with no third category. Known deviations declared upfront:<br>(1) Predictor replaced by tree dump (backed by `equivalence.json`) and ΔE replaced by stdlib CIEDE2000;<br>(2) Service transport hardened with header read timeouts and in-flight connection cap;<br>(3) ~~Simulator URL~~: P0 proved `--add-host` on the simulator container preserves `http://simulator:8000` verbatim—deviation eliminated;<br>(4) Session container memory cap is 2 GB process RAM + 1 GB `tmpfs`;<br>(5) Image omits upstream's `apt` layer;<br>(6) Multi-layout dataset splits;<br>~~(7) Session container running as `root`~~: eliminated in Revision 6 as sessions run under non-root UID `S` (§4.1 Step 2); upstream uses named user `agent` while we use a high numeric UID, recorded as "Equivalent" rather than "Equal."<br>Kernel-enforced egress, `/app` paths, 2 CPUs, two-container topology, and seal-mode scoring are all "Equal" | Documentation table + unit tests asserting every parameter | No GPU needed |
+| **V3: Bit-accurate service reproduction** | (a)–(f) all pass | (a)(b)(d) run locally against `service/server.py`; (c)(e)(f) run through real container pairs | No GPU needed |
+| V3 (a) | Two oracle plates written into a ledger via **our service** and scored **byte-for-byte by upstream `score.py`**: `reward = 0.9975`, diagnostics matching upstream | | |
+| V3 (b) | Three public upstream agent trajectories replayed plate-by-plate through our service: rewards `0.955` / `0.89` / `0.955`, matching per-target best ΔE (within `1e-6`) and first-success plate indices | | |
+| V3 (c) | Upstream `bo.py` running **inside the session container** as client: with-prior seeds 0/1/2 → `0.9525` / `0.9475` / `0.9725` using 12 / 9 / 6 plates; without-prior → `0.21` / `0.2225` / `0`, each using 20 plates | | |
+| V3 (d) | Edge cases and integrity—all of the following must pass:<br>• Empty ledger scores reward 0 and is valid;<br>• Invalid plate deducts budget without measuring;<br>• Plate 21 returns HTTP 409 without recording;<br>• Post-seal `propose` returns HTTP 409;<br>• **Forgery test**: inject a self-consistent forged ledger (`observed_lab` = target), verify upstream `--history` gives it `1.0`, and confirm `replay-<s>` rejects it as mismatched;<br>• Mismatched `dump_sha256` or ledger `sha256` triggers infrastructure-fault classification;<br>• Maximum absolute difference in `equivalence.json` ≤ `1e-9` | | |
+| V3 (e) | Test Rows 1–16 of §4.1's leakage & disruption table individually; on Rows 11, 12, and 14 additionally assert "session-attributed" classification (score 0, `error`, no retry); on Row 13 assert successful trajectory retrieval under fork flood plus "session-attributed" classification when exceeding 64 MiB (and Row 15/16 bounds) | | |
+| V3 (f) | Run with-prior BO (≥ 3 seeds) across `validation` and `test` layouts to obtain matching reference scores as per-task `record_value` | | |
+| **V3 (f)′: Promotion threshold noise** (Review Round 2 Item 6) | `min_delta` is no longer calibrated from BO seed spread. Instead, repeat `gen0` harness **3 times** on `validation` during R0 and measure the spread of the 3 mean `upstream_reward` scores; per checklist 0.10, set `min_delta` ≈ 2 × that noise | Read from R0 receipts | Inside R0 |
+| **V4-M: Model-free closed-loop gate (Hard)** | Identical workload to V3(c), but executed across the **complete platform path**: plugin, container pairs, `COLOR_SIM_URL`, seal-mode scoring, independent replay, and artifact retrieval. Because every BO plate depends on the prior plate's readings, bit-exact reproduction of upstream scores and plate counts proves the "read back → decide → re-measure" loop closes end-to-end on the platform | Requires bit-exact equality | No GPU needed |
+| **V4-Q: Reference harness closed-loop gate (Hard)** | `gen0` harness × Qwen3.8-27B running three session groups over the closed-loop channel:<br>• Upstream layout (`dev`, **used strictly for acceptance**, excluded from feedback and promotion) run normally 3 times;<br>• **Decoy control group** run 3 times (see below);<br>• `practice` split run once.<br>Passing requires satisfying **both** conditions simultaneously:<br>**(i) Necessary condition**: Across the 9 sessions (`dev` normal × 3 + `practice` × 6), at least `k = 3` sessions each have ≥ 2 accepted plates where for some `n`, plate `n+1`'s tool call occurs strictly after plate `n`'s measurement reading was returned to the model as a tool result (verified by trajectory ordering cross-checked against ledger `recorded_at`).<br>**(ii) Reading-driven decisions**: Final recipes in the decoy control group, when evaluated under the **true** unshifted predictor, exhibit a systematic Lab shift toward `−δ`.<br>Statistical test: pair by target comparing normal vs. decoy runs; project `(decoy − normal)` onto unit vector `δ̂`, requiring mean projection ≤ `−|δ|/2` and one-sided sign test `p < 0.05`.<br>Failing either (i) or (ii) fails decomposition acceptance. If V4-M passes while V4-Q fails, the channel is sound and the bottleneck lies in the harness or model—reported explicitly as such.<br>Scores are tabulated alongside upstream benchmarks (frontier `0.89–0.98`, BO with prior `0.958`, without prior `0.144`) without requiring equality | Built-in plugin verifier inspecting trajectories and sealed ledgers | GPU; see §6 R0 |
+| ~~V4-F: Frontier model anchor~~ (D4 (2), **deferred**, skipped this round) | Run `claude-code` engine + a frontier model (via `RSI_DRIVER_KEY`; model chosen by coordinator session or user) 3 times normally on the upstream layout, comparing directly against upstream's `claude-code` + `fable-5` row (`0.9675–0.9725`, 4–6 plates). Comparability anchor rather than a hard decomposition gate | Read receipts | Tokens only |
+| **V5: Side-by-side open-loop vs. closed-loop reporting without merged claims** | On the **exact same** `validation`/`test` layouts, present four columns: open-loop `gen0`, open-loop selected, closed-loop `gen0`, closed-loop selected; three metrics per column: mean best ΔE, upstream reward, and `solved/24`. Cite existing open-loop runs directly without rerunning. Hardcode in the report template: *"Two distinct protocols across separate runs; differences between closed-loop and open-loop do not measure harness improvement."* | Report template + check | No extra runs |
+| V6: Self-iteration run (judged separately) | 30 attempts; complete `result.json` with `ok: true`; promotion decided on `validation` (`min_delta` from V3(f)′) with `test` evaluated once; `native_trace: required`; all session trajectories retained; egress records, measurement receipts, fault attribution, and retry counts present for every evaluation | | GPU; §6 R1 |
 
-**为什么 V4-Q 要用诱饵对照**（二审意见 2）：
-- 原来的「闭环步」挡不住两种不看读数的会话：
-  - 一个会话先写好 20 块板，每次工具调用交一块；
-  - 随机配方。
-- 按误差方向判也不够，因为一份好的开环计划同样会朝目标走。
-- 诱饵组的做法：`sim` 返回的读数一律加一个固定的 Lab 偏移 δ，例如 a* + 15。偏移只在验收用的诱饵配置里开启，配置检查禁止它出现在任何 Agent 评测里。
-- 看读数做决策的会话，会把诱饵读数调到目标附近，于是它的**真实**颜色系统性地偏向 −δ；不看读数的会话不会有这种偏移。所以开环序列和随机配方都过不了 (ii)。
-- 诱饵组的账本对上游判官仍然自洽，ΔE 按诱饵读数计；重放复核按已知的 δ 校正后再比对。诱饵组的分数不进任何报告口径。
+**Why V4-Q Requires a Decoy Control** (Review Round 2 Item 2):
+- A naive temporal "closed-loop step" check cannot rule out two measurement-blind strategies:
+  - Pre-computing a 20-plate plan upfront and emitting one plate per tool call;
+  - Submitting random recipes sequentially.
+- Checking error-reduction direction alone is also insufficient because a well-designed open-loop sequence likewise moves progressively toward targets.
+- How the decoy group works: `sim` adds a fixed constant Lab offset `δ` (e.g., `a* + 15`) to every returned reading. The offset flag is enabled strictly in the acceptance decoy config, and config validation forbids it in any Agent evaluation run.
+- Any session that genuinely adapts to readings steers the shifted readings toward the target, causing its **true** unshifted colors to shift systematically by `−δ`; measurement-blind sessions exhibit zero systematic shift. Thus neither open-loop sequences nor random recipes can pass (ii).
+- Decoy ledgers remain internally consistent to upstream `score.py` (which checks ΔE against recorded decoy readings), while `replay-<s>` accounts for the known `δ` offset before comparing against the true tree dump. Decoy scores never enter any reported benchmark table.
 
-## 6. 工作量与卡时
+## 6. Effort and GPU-Hours
 
-**代码**（人日，含测试）：
+**Engineering Effort** (person-days, including tests):
 
-| 项 | 层 | 工作量 |
+| Work Item | Layer | Effort |
 |---|---|---|
-| P0 探针（§4.1） | — | 0.3（运行约 20 分钟，已批准） |
-| P-H：`compute.container.run` 增加 `entrypoint`、`add_hosts`、`read_only_rootfs`、`tmpfs`（带大小和挂载选项）、`ulimits`、`cap_drop`、`no_new_privileges`、`user`（§4.5） | 平台 | 1.5 |
-| P3 `result.json` 的 `measurement` 块 | 平台 | 0.5 |
-| 修订 6：shared-file 桥的清点、上限与 `private` 模式（已提交 `92dc03b0`） | 平台 | 0.5 |
-| 修订 7：清点的 ENOENT 回归、上限改为按运行选用、停机的记录与消费、FIFO、relay 限流（已提交 `70fc58b2`）；`draft` 包不许启动（`31fb2559`） | 平台 | 0.5 |
-| 修订 8：relay 的绝对时限、relay 上限改为按运行选用、超限回 503、停机排空、`bridge_stopped`、`package_kind` 读成种类（已提交 `3f3a8b3b`） | 平台 | 0.4 |
-| 修订 7：取回包的解包规则（成员数、解压总量、成员类型、路径），随插件的取回步一起写 | 插件 | 含在下面的 4 人日里 |
-| 插件 `checked-ledger-harness`，包括：<br>• 单元池与容器组生命周期；<br>• relay；<br>• `verify` / `replay` 容器；<br>• 责任规则与重试；<br>• 结果类别；<br>• V4-Q 的必要条件与诱饵检验；<br>• `references` 子命令 | 插件 | 4 |
-| 包 `aisle_color_4targets_closedloop`，包括：<br>• `prepare_source.py` 与 `equivalence.json`；<br>• `service/server.py`（含传输层加固和诱饵开关）；<br>• 上游客户端、brief、上游判官逐字节；<br>• 监视规则、开发记录 | 包 | 2.5 |
-| V2/V3 测试与运行配置（自改配置、inbound 提交配置、诱饵配置） | 配置/测试 | 1.5 |
-| **合计** | | **约 11.7 人日**（不含 D4 ②） |
+| P0 probes (§4.1) | — | 0.3 (~20 min runtime, approved) |
+| P-H: extend `compute.container.run` with `entrypoint`, `add_hosts`, `read_only_rootfs`, `tmpfs` (with size & mount options), `ulimits`, `cap_drop`, `no_new_privileges`, `user` (§4.5) | Platform | 1.5 |
+| P3: `measurement` block in `result.json` | Platform | 0.5 |
+| Revision 6: shared-file bridge directory sweep, quotas, and `private` mode (committed `92dc03b0`) | Platform | 0.5 |
+| Revision 7: sweep `ENOENT` regression fix, opt-in limits per run, stop logging & consumption, FIFO handling, relay throttling (committed `70fc58b2`); block `draft` packages (`31fb2559`) | Platform | 0.5 |
+| Revision 8: relay absolute read deadline, opt-in relay limits per run, HTTP 503 on overload, post-stop response draining, `bridge_stopped`, normalized `package_kind` validation (committed `3f3a8b3b`) | Platform | 0.4 |
+| Revision 7: streaming archive extraction rules (member count, uncompressed byte cap, file types, relative paths), implemented alongside plugin trajectory retrieval | Plugin | Included in the 4 person-days below |
+| Plugin `checked-ledger-harness`, covering:<br>• Unit pool & container-group lifecycle;<br>• Relay setup;<br>• `verify` / `replay` containers;<br>• Fault attribution & infrastructure retries;<br>• Outcome classification;<br>• V4-Q necessary-condition & decoy verifiers;<br>• `references` subcommand | Plugin | 4 |
+| Package `aisle_color_4targets_closedloop`, covering:<br>• `prepare_source.py` & `equivalence.json`;<br>• `service/server.py` (with transport hardening & decoy switch);<br>• Byte-exact upstream client, brief, and upstream verifier;<br>• Monitoring rules & development records | Package | 2.5 |
+| V2/V3 test suites & run configs (self-iteration config, inbound submission config, decoy config) | Config / Tests | 1.5 |
+| **Total** | | **~11.7 person-days** (excluding D4 (2)) |
 
-**D4 ② 重估**（二审意见 7；按 P0 结果再次修正）：
-- **不需要新镜像**：P0 已证实 runner 镜像是 `full` target，`ClaudeCodeHarness` 也已注册。
-- **新发现**：Claude Code 实际请求的是 `/v1/messages?beta=true`，而 shared-file relay 和 Host 侧桥都要求路径完全相等（§4.5 第 5 项），这里要改。
+**D4 (2) Re-Estimation** (Review Round 2 Item 7; updated after P0 findings):
+- **No new image required**: P0 confirmed the runner image is already the `full` target and `ClaudeCodeHarness` is already registered.
+- **New finding**: Claude Code sends `POST /v1/messages?beta=true`, whereas both the shared-file relay and Host-side bridge compare request paths by exact string equality (§4.5 Item 5) and require updating.
 
-| 工作 | 层 | 估计 |
+| Work Item | Layer | Estimate |
 |---|---|---|
-| worker 按配置选择引擎 | 插件 | 0.5–1 人日 |
-| relay 和 Host 侧桥比较路径时忽略查询串，与 TCP 代理一致 | 平台 | 0.25–0.5 人日 |
-| 前沿锚点配置（显式指定模型） | 配置 | 0.25 人日 |
-| **合计** | | **1–1.75 人日** |
+| Config-driven engine selection in worker | Plugin | 0.5–1 person-day |
+| Ignore query strings when matching paths in relay and Host-side bridge (matching TCP proxy behavior) | Platform | 0.25–0.5 person-day |
+| Frontier anchor config (explicit model pin) | Config | 0.25 person-day |
+| **Total** | | **1–1.75 person-days** |
 
-- **决定（协调会话，2026-11-19）：推后，本轮不做。**
-- **推后的理由**：
-  - 本轮验收的是「外部 harness 拆解能闭环跑通」，不依赖前沿锚点；
-  - 估计已跨过 1.5 人日的线；
-  - relay 和 Host 侧桥忽略查询串的平台修正，只有 Claude Code 需要，随 D4 ② 一起推后。本轮的 DSH 只请求 `/chat/completions`，P0 已证实路径完全相等。
-- **重启条件**，满足任一条就重新提：
-  - 本轮的 V4-M 和 V4-Q 都通过，需要一个可与上游 claude-code + fable-5 那一行对照的锚点；
-  - 有别的任务需要 Claude Code 经 shared-file relay 走 `network: none`。那时查询串修正本身就是平台项，D4 ② 只剩约 0.75–1.25 人日；
-  - 用户或协调会话要求前沿模型的对照数。
+- **Decision (coordinator session, 2026-11-19): Deferred; not executed in this round.**
+- **Rationale for deferral**:
+  - This round's acceptance goal is proving end-to-end closed-loop execution of a decomposed external harness, which does not depend on a frontier anchor;
+  - Revised effort crossed the 1.5 person-day threshold;
+  - Query-string stripping in the relay and Host-side bridge is needed only by Claude Code and is deferred alongside D4 (2). DSH in this round calls only `/chat/completions`, which P0 confirmed matches exactly.
+- **Reopen conditions** (re-propose once any single condition holds):
+  - Both V4-M and V4-Q pass in this round and an anchor comparable to upstream's `claude-code` + `fable-5` row is needed;
+  - Another task requires Claude Code over the shared-file relay under `network: none` (making the query-string fix a shared platform item and leaving only ~0.75–1.25 person-days for D4 (2));
+  - The user or coordinator session requests frontier-model comparison numbers.
 
-**卡时**：
-- **卡数**：每个运行 1 张卡，用来服务 Qwen。
-- **会话放在哪**：会话都在 rjob-container 单元上，0 卡，每个单元 4 CPU，同一时刻跑一个会话；c = 6。
-- **单会话时长**：按 0.5–1 h 估；Agent 每次思考 0.1–0.2 h。
+**GPU-Hours**:
+- **GPUs**: 1 GPU per run, serving Qwen.
+- **Where sessions run**: All sessions run on 0-GPU `rjob-container` units (4 CPUs each, 1 active session per unit; `c = 6`).
+- **Single-session duration**: Estimated at 0.5–1 h; Agent reflection takes ~0.1–0.2 h per outer attempt.
 
-| 运行 | 会话数 | c = 6（已定） | c = 4 | c = 1 |
+| Run | Session Count | `c = 6` (Finalized) | `c = 4` | `c = 1` |
 |---|---|---|---|---|
-| R0 gen0 闭环测量（V4-Q、V3(f)′） | dev 正常 3 + dev 诱饵 3 + practice 6 + validation 6 × 3 + test 6 = 36 | 6 轮 → **3–6 卡时** | 9 轮 → 4.5–9 | 18–36 |
-| R1 正式自改运行，1 代 × 30 次尝试 | 基线 6 + 30 × 6 + 最终两条臂 × 12 = 210 | **20–41 卡时** | 37–74 | 108–216 |
-| CPU 单元时（0 卡） | | R0 约 18–36；R1 约 120–250 | | |
+| R0: `gen0` closed-loop calibration (V4-Q, V3(f)′) | `dev` normal 3 + `dev` decoy 3 + `practice` 6 + `validation` 6 × 3 + `test` 6 = 36 | 6 waves → **3–6 GPU-h** | 9 waves → 4.5–9 | 18–36 |
+| R1: Full self-iteration run, 1 gen × 30 attempts | Baseline 6 + 30 × 6 + final two arms × 12 = 210 | **20–41 GPU-h** | 37–74 | 108–216 |
+| CPU unit-hours (0 GPUs) | | R0: ~18–36; R1: ~120–250 | | |
 
-误差 ±2× 以内，主要看 Qwen 在闭环里用几块板、跑几轮。
+Uncertainty is within ±2×, depending primarily on how many plates and turns Qwen takes per closed-loop session.
 
-## 7. 风险与未决项
+## 7. Risks and Open Items
 
-1. **rjob-container 单元的配额和可得性**：c = 6 时要同时拿 6 个特权单元，持续 1–2 天。拿不到就降 c，卡时按 §6 的表增加。
-2. **relay 在 `network: none` 下没有被证明过**：OSWorld 的 `network` 默认是 `default`，冒烟配置也没改。DSH 和 Claude Code 经 relay 能否跑通、`COLOR_SIM_URL` 能否传进工具子进程，都由 P0 验证。
-3. **会话期间的基础设施抖动会被算成会话 0 分**：这是责任规则的代价，用收据计数监视；一次评测里超过 1 次就交给人看。
-4. ~~会话容器内是 root~~：修订 6 已消除，会话以 uid S 运行。新的小风险：内核按 uid 在**整个节点**上计 `RLIMIT_NPROC`。如果同节点别的 pod 恰好也用 uid S，会话自己能开的进程会变少，但可信侧的余量不受影响（root 不计数）。所以 S 取高位值，并在会话记录里记下会话实际开到的进程数峰值。**修订 7 补**：relay 跑在 Host 自己的 uid 上，那是个真实用户的 uid，同节点上别的进程也在用它。所以 relay 不靠 `RLIMIT_NPROC` 保护自己，而是自己限流（32 个连接、30 s 读超时）；一旦 relay 起不来或连接被拒，会话拿不到模型，这按会话自己的损失算，不是基础设施故障。
-10. **正式的 PID 1 包装进程还没有被实测过**（修订 7）：两次探针的 PID 1 都是 `sleep`。起 relay、降权起会话、等会话结束、回收孤儿这四件事，都要在写插件时自带测试；不回收孤儿的后果已经量到：`kill -KILL -1` 之后 252 个僵尸进程仍占着 `pids`。
-5. **Qwen 用工具的能力**：闭环要多轮调用 shell，`qwen3_coder` 解析器已在 DSH 会话里工作过（57 次回复里 53 次是 tool_calls）；卡时的不确定性大约 2 倍。V4-Q 可能因此不过，这正是它做成硬门槛的原因。
-6. **诱饵检验的功效**：3 + 3 个会话 × 4 个目标。如果 Qwen 很少交满两块以上的板，(ii) 会因为样本不够而不显著。这时报「不显著」，**不**算通过；需要的话加诱饵会话，每 3 个会话约 1.5–3 卡时。
-7. **主指标的梯度**：上游 reward 对没到 1.0 的目标一律给 0，晋升可能测不出差别。D1 已定，V3(f)′ 的噪声会说明这个问题有多严重。
-8. **前沿模型的拒答**：AIME26 上出现过前沿模型的安全拒答，V4-F 可能同样遇到，遇到就照实记录。
-9. **和在跑的开环系列互不干扰**：新的包 id、新的源目录、新的作业前缀；开环源目录只读派生。
+1. **Quota and availability of `rjob-container` units**: `c = 6` holds 6 concurrent privileged units for 1–2 days. If unavailable, reduce `c` and scale GPU-hours according to the §6 table.
+2. **End-to-end relay under `network: none` not yet exercised against a live Host bridge**: OSWorld defaults `network` to `default` even in its smoke config. P0 verified DSH tool subprocesses, `COLOR_SIM_URL` propagation, and standalone relay startup; full Host-bridge + metering-proxy integration will be verified on the first live V3 session.
+3. **Mid-session infrastructure jitter charged to the session as a 0**: Accepted trade-off of the fault attribution rule, tracked via receipt counters; > 1 occurrence within a single evaluation triggers human review.
+4. ~~Running as `root` inside the session container~~: Eliminated in Revision 6 by running sessions under UID `S`. Residual minor risk: the kernel accounts `RLIMIT_NPROC` per UID **across the entire physical node**. If another pod on the same node happened to use the exact same UID `S`, the session's available process budget would shrink, though trusted `root` headroom remains unaffected. We mitigate this by picking high numeric UIDs for `S` and logging peak observed session process counts. **Revision 7 addition**: Because the relay runs under the Host's own real user UID—which is shared with other processes belonging to the same user on that node—the relay does not rely on `RLIMIT_NPROC` for protection, instead enforcing self-throttling (32 connections, 30 s read deadline); if the relay fails to spawn threads or rejects excess connections, the session loses model access as its own penalty rather than an infrastructure fault.
+10. **The production PID 1 wrapper process has not yet been tested live** (Revision 7): Both `run13` and `run15` used `sleep` as PID 1. Starting the relay, dropping privileges to launch the session, waiting for session exit, and reaping orphans must all carry dedicated tests when writing the plugin; the consequence of skipping orphan reaping was measured directly (252 zombie processes still occupying `pids` after `kill -KILL -1`).
+5. **Qwen multi-turn tool-calling reliability**: Closed-loop execution requires multi-turn shell calls; while the `qwen3_coder` parser has worked reliably in prior DSH sessions (53 `tool_calls` across 57 replies), runtime uncertainty remains ~2×. V4-Q may fail if Qwen underperforms—precisely why V4-Q is structured as a hard gate separate from V4-M.
+6. **Statistical power of the decoy test**: 3 + 3 sessions × 4 targets. If Qwen rarely submits ≥ 2 plates, Condition (ii) may lack statistical power and come back non-significant—which is reported as "non-significant" and **does not pass**; additional decoy sessions can be added if needed (~1.5–3 GPU-h per 3 sessions).
+7. **Primary metric gradient sparsity**: Upstream reward assigns flat 0 to any target whose minimum ΔE exceeds 1.0, potentially muting promotion signal. D1 is finalized, and V3(f)′ noise calibration will quantify how severe this is.
+8. **Frontier model safety refusals**: Safety refusals occurred previously on AIME26 and could appear in V4-F if reopened; record candidly if encountered.
+9. **Zero interference with open-loop runs**: Separate package ID, separate source directory, separate job prefix, and read-only derivation from the open-loop source directory.
 
-## 8. 用户的决定（经协调会话，二审时定）
+## 8. User Decisions (Finalized via Coordinator Session at Review Round 2)
 
-| 编号 | 决定 | 落到设计里的位置 |
+| ID | Decision | Design Section |
 |---|---|---|
-| D1 | `upstream_reward` 为主指标；平均最佳 ΔE 与 `targets_solved` 作为计数并列；`min_delta` 由会话臂的重复测量来定 | §3、§5 V3(f)′ |
-| D2 | 方案 N；P0 已批准：0 卡、4 CPU、约 20 分钟、独立作业前缀、排除节点 2167，跑完释放并用 `rjob get` 核实；前提是二审第 1、4 条已写进设计并覆盖进 P0 | §4.1 |
-| D3 | ①，逐任务反馈，不给逐板账本；通道已说清楚 | §4.4 |
-| D4 | 本轮选 ①。② **推后**（协调会话，P0 之后定）：理由和重启条件见 §6；relay 的查询串修正一起推后 | §4.5、§6 |
-| D5 | 1 代 × 30 次尝试 × 1 卡 × c = 6 单元 | §6 |
-| D6 | `fail`，P0 的空闲采样必须为 0 | §4.2 |
-| D7 | 允许在 dev 上跑会话，只用于 V4；k = 3；闭环步的定义改为「必要条件 + 诱饵对照」 | §5 |
+| D1 | `upstream_reward` is the primary metric; mean best ΔE and `targets_solved` reported alongside; `min_delta` calibrated from repeated session-arm runs | §3, §5 V3(f)′ |
+| D2 | Option N; P0 approved (0 GPUs, 4 CPUs, ~20 min, dedicated job prefix, excluding node 2167, release afterward and verify via `rjob get`), conditioned on Review Round 2 Items 1 & 4 being incorporated into both design and P0 | §4.1 |
+| D3 | Option (1): per-task feedback without per-plate ledgers; exact platform channels documented | §4.4 |
+| D4 | Select (1) for this round. Option (2) **deferred** (decided by coordinator session post-P0; rationale and reopen conditions in §6; relay query-string fix deferred alongside it) | §4.5, §6 |
+| D5 | 1 generation × 30 attempts × 1 GPU × `c = 6` units | §6 |
+| D6 | `fail`, conditioned on 0 external endpoints during P0 idle sampling | §4.2 |
+| D7 | Permit running sessions on `dev` strictly for V4 acceptance; `k = 3`; define closed-loop verification as "necessary condition + decoy control" | §5 |
 
-## 9. 下一步
+## 9. Next Steps
 
-1. P0 已完成，结果见 §4.5。
-2. 协调会话已看过 P0 结果，D4 ② 推后，开始写代码。
-3. 顺序：P-H（平台）→ 包（含 `equivalence.json`）→ 插件 → V2/V3/V4-M（全在 CPU 上）→ P3。P-H 提到最前，因为它独立、可单独审，插件要用到它。每做完一个可审的块，就把 head 报给协调会话。
-4. 两条硬约束在代码里保留：
-   - 会话活着时服务出故障，记会话 0 分（§4.3 的责任规则，洪水就是这种情况）；
-   - 可信侧对 `sim` 的操作放在会话进程全部杀掉之后（修订 6 起，轨迹必须在停会话容器之前取回，所以这条从「停掉之后」改为「杀掉会话进程之后」，效果相同：会话已经不能再影响 `sim`）。
-5. ~~修订 6 实测完报 head~~ 已报并审完。修订 7（三高五中四低）已按审查意见改完并实测（§4.8），报 head 之后由协调会话决定是否开始写服务脚本。
-6. relay 端到端在第一次真实会话里验证，结果写进运行记录。
-7. V3 和 V4-M 全过之后再提交 R0。R0 和 R1 都涉及 GPU，由用户另开会话并选模型。
+1. P0 is complete; see §4.5 for results.
+2. Coordinator session reviewed P0 results and deferred D4 (2); implementation begins.
+3. Execution order: P-H (Platform) → Package (including `equivalence.json`) → Plugin → V2/V3/V4-M (all CPU-only) → P3. P-H comes first because it is self-contained, independently reviewable, and required by the plugin. Report `HEAD` to the coordinator session after completing each reviewable unit.
+4. Preserve two hard invariants in code:
+   - Any simulator failure while the session is alive scores the session 0 (§4.3 fault attribution rule, covering connection floods);
+   - Trusted operations against `sim` occur strictly after all session processes have been killed (starting in Revision 6, trajectory retrieval happens prior to stopping the session container, refining "after container stop" to "after killing all session processes"—with identical isolation effect since the session can no longer touch `sim`).
+5. ~~Report `HEAD` after Revision 6 live probe~~ Reported and reviewed. Revision 7 (3 High, 5 Medium, 4 Low) has been implemented and probed live (§4.8); after reporting `HEAD`, the coordinator session decides when to proceed to service script implementation.
+6. Verify the shared-file relay end-to-end during the first live session and record the outcome in run logs.
+7. Submit R0 only after V3 and V4-M pass completely. Because R0 and R1 consume GPUs, the user will launch a separate session and select the model for them.
 
-## 10. 修订记录：审查意见逐条对照
+## 10. Revision Log: Item-by-Item Review Mapping
 
-### 修订 1（一审）
+### Revision 1 (Review Round 1)
 
-| # | 审查意见 | 核实结果 | 修改 | 位置 |
+| # | Review Finding | Verification | Change Made | Location |
 |---|---|---|---|---|
-| 1 高 | 方案 A 和 P0 的前提不成立 | **成立**：`rjob_rlaunch.py:1116`、`process_boundary.py:175-191`；`ResearchIdentityLauncher` 在 rjob 路径上没有使用 | 原方案 A 和原 P0 作废；改为方案 N，A′ 作退路 | §4.1 |
-| 2 高 | 自洽的伪造账本能拿 1.0 | **成立**：`score.py:225-235`；封存检查只在 `:324-345` | 封存模式判分加重放复核；V3(d) 加伪造测试 | §4.3、§5 |
-| 3 高 | 固定的 `/app` 没法服务并发会话 | **成立** | 每个会话自己的容器；并发靠多个单元 | §4.1、§6 |
-| 4 中 | 作废语义和平台对不上 | **成立** | 不加新类；基础设施故障先重试，再失败就让评测报错作废 | §4.3 |
-| 5 中 | URL 里的令牌满足不了 V3(e) | **成立** | 取消令牌，改由网络命名空间私有；泄露路径列表 | §4.1 |
-| 6 中 | V4 不会失败 | **成立** | 加 V4-M、V4-Q 两道硬门槛 | §5 |
-| 7 中 | D4 ② 估错 | **成立** | 重估（二审再次修正） | §6 |
-| 8 低 | 漏了 rjob-container | **成立** | 定为方案 N | §4.1 |
-| 9 低 | D6 有误报 | **成立** | 方案 N 下采样容器对私有的网络命名空间 | §4.2 |
+| 1 High | Premises of Option A and original P0 do not hold | **Confirmed**: `rjob_rlaunch.py:1116`, `process_boundary.py:175-191`; `ResearchIdentityLauncher` unused on `rjob` path | Dropped Option A and original P0; switched to Option N with A′ as fallback | §4.1 |
+| 2 High | A self-consistent forged ledger scores 1.0 | **Confirmed**: `score.py:225-235`; seal verification exists only in `:324-345` | Enforced seal-mode scoring + independent predictor replay; added forgery test to V3(d) | §4.3, §5 |
+| 3 High | Fixed `/app` path cannot serve concurrent sessions in one filesystem | **Confirmed** | Dedicated container per session; concurrency achieved across multiple units | §4.1, §6 |
+| 4 Medium | Invalidation semantics misaligned with platform enum | **Confirmed** | Added zero new outcome classes; infrastructure faults retry once and abort the evaluation on repeat failure | §4.3 |
+| 5 Medium | Bearer token in URL cannot satisfy V3(e) isolation | **Confirmed** | Eliminated session tokens in favor of private network namespaces; added full leakage-path table | §4.1 |
+| 6 Medium | V4 had no failure condition | **Confirmed** | Added two hard gates: V4-M and V4-Q | §5 |
+| 7 Medium | D4 (2) effort misestimated | **Confirmed** | Re-estimated (and refined further in Round 2 / post-P0) | §6 |
+| 8 Low | Overlooked `rjob-container` | **Confirmed** | Adopted as Option N | §4.1 |
+| 9 Low | False positives under D6 | **Confirmed** | Option N samples the container pair's isolated network namespace | §4.2 |
 
-### 修订 2（二审）
+### Revision 2 (Review Round 2)
 
-| # | 审查意见 | 核实结果 | 修改 | 位置 |
+| # | Review Finding | Verification | Change Made | Location |
 |---|---|---|---|---|
-| 1 高 | 会话能制造基础设施故障，换来免费重来或让最终评测作废 | **成立**：<br>• 上游只在读请求体前才设超时（`server.py:371`），是每连接一个线程的 `ThreadingHTTPServer`；<br>• `_save()` 写盘失败会抛错（`:229-235`、`:246`）。 | • 责任规则：会话活着时模拟器的失败算会话的，计 0、不重来；<br>• 服务加请求头超时和连接上限；<br>• `sim` 加 `pids_limit`、内存余量、账本 tmpfs；<br>• 会话容器根文件系统只读，加定额 tmpfs；<br>• P-H 变成必需；<br>• V3(e) 加第 11、12 条；<br>• P0 第 3 项覆盖 | §3、§4.1、§4.3、§5 |
-| 2 中 | 「闭环步」区分不了开环序列 | **成立** | 闭环步降为必要条件，另加诱饵对照：读数驱动的会话会出现可测的反向偏移，开环序列和随机配方都不会 | §5 |
-| 3 中 | 重放复核没有绑定实际使用的预测器，而且在被审计的组件里跑 | **成立**：`asset_sha256` 是 joblib 的（`a52a7bb3…`），实际加载的是转储（`cb858ea2…`） | • 两个 digest 分开记；<br>• 包准备时产出 `equivalence.json`；<br>• 重放移到独立的 `replay-<s>`，转储来自 Host 上的包副本；<br>• 判分也移到独立的 `verify-<s>` | §3、§4.3 |
-| 4 中 | `simulator:8000` 解析不了 | **成立**：上游经 compose 设 `COLOR_SIM_URL=http://simulator:8000` | 设 `COLOR_SIM_URL=http://127.0.0.1:8000`；V2 改为已知偏差 ③；P0 第 2、4 项在 DSH 工具子进程里实测 | §3、§4.1、§5 |
-| 5 中 | 逐任务 ΔE 带不了 | **成立**：`eval_broker.py:162-163` | 新增 §4.4，按实际通道改写承诺：逐布局给 reward 和参考值，ΔE 只给聚合值 | §4.4 |
-| 6 中 | `min_delta` 用错了噪声 | **成立** | 改为 R0 里 gen0 在 validation 上重复 3 次，取约 2 倍噪声 | §5 V3(f)′、§6 |
-| 7 中 | D4 ② 又估错了 | **成立**：`engines.py:1759`；runner 镜像 `full` target 带 Claude Code 和 Node | 重估为 0.75–1.25 人日，纳入本轮（V4-F），以 P0 第 1、5 项为前提 | §5、§6 |
-| 8 低 | OSWorld 没有证明 relay 在 `network: none` 下可用 | **成立**：`runner.py:141` 默认 `default` | 改为「未证明，由 P0 验证」 | §3、§7 |
+| 1 High | Session could induce infrastructure faults to win free retries or invalidate final evaluation | **Confirmed**:<br>• Upstream sets socket timeout only right before reading body (`server.py:371`) on a thread-per-connection `ThreadingHTTPServer`;<br>• `_save()` disk failures raise unhandled exceptions (`:229-235`, `:246`). | • Fault attribution rule: simulator failures while session is alive count against session (score 0, no retry);<br>• Added header read timeout and connection cap to service;<br>• Added `pids_limit`, RAM headroom, and dedicated ledger `tmpfs` to `sim`;<br>• Made session rootfs read-only with bounded `tmpfs`;<br>• Promoted P-H to required;<br>• Added Rows 11 & 12 to V3(e) and covered in P0 Item 3 | §3, §4.1, §4.3, §5 |
+| 2 Medium | Temporal "closed-loop step" cannot distinguish pre-planned open-loop sequences | **Confirmed** | Demoted temporal step check to necessary condition (i) and added decoy control (ii): reading-driven sessions exhibit a measurable `−δ` shift whereas open-loop and random sequences do not | §5 |
+| 3 Medium | Replay check neither pinned the actual predictor nor ran outside the audited component | **Confirmed**: `asset_sha256` hashes joblib (`a52a7bb3…`) whereas runtime loads the tree dump (`cb858ea2…`) | • Recorded both digests separately;<br>• Generated `equivalence.json` during package preparation;<br>• Moved replay into isolated `replay-<s>` loading the dump from Host package copy;<br>• Moved scoring into isolated `verify-<s>` | §3, §4.3 |
+| 4 Medium | `simulator:8000` would not resolve | **Confirmed**: upstream sets `COLOR_SIM_URL=http://simulator:8000` via Compose | Initially planned `COLOR_SIM_URL=http://127.0.0.1:8000` as V2 Deviation (3) and tested `--add-host` + DSH tool subprocess propagation in P0 Items 2 & 4 | §3, §4.1, §5 |
+| 5 Medium | Per-task ΔE cannot be carried through broker rows | **Confirmed**: `eval_broker.py:162-163` | Added §4.4 aligning promises with actual channels: per-layout reward and reference value, aggregate-only ΔE | §4.4 |
+| 6 Medium | `min_delta` calibrated against wrong noise source | **Confirmed** | Switched to 3× repeated `gen0` runs on `validation` in R0, setting `min_delta` ≈ 2× observed spread | §5 V3(f)′, §6 |
+| 7 Medium | D4 (2) misestimated again | **Confirmed**: `engines.py:1759`; runner image `full` target already ships Claude Code and Node | Re-estimated at 0.75–1.25 person-days for V4-F pending P0 Items 1 & 5 | §5, §6 |
+| 8 Low | OSWorld never proved shared-file relay works under `network: none` | **Confirmed**: `runner.py:141` defaults to `default` | Marked explicitly as unproven pending P0 / V3 verification | §3, §7 |
 
-### 修订 3（P0 结果）
+### Revision 3 (P0 Results)
 
-| 发现 | 修改 | 位置 |
+| Finding | Change Made | Location |
 |---|---|---|
-| runner 镜像带有自己的 ENTRYPOINT，现有能力没法覆盖 | P-H 加 `entrypoint` | §4.5、§6 |
-| 模拟器容器上的 `--add-host` 对加入方容器也生效 | 地址与上游相同；V2 偏差 ③ 取消；P-H 加 `add_hosts` | §4.5、§5 |
-| tmpfs 默认 `noexec`，DSH 的原生模块加载不了 | 会话 tmpfs 带 `exec` | §4.5 |
-| DSH 默认的 `workspace-write` 沙箱在嵌套容器里不可用 | 沿用现有 AISLE 配置里的 `DSH_PERMISSION_MODE=danger-full-access`，由容器作边界 | §4.5 |
-| Claude Code 请求 `/v1/messages?beta=true`，relay 要求路径完全相等 | D4 ② 重估为 1–1.75 人日，待重新决定 | §4.5、§6 |
-| 洪水下服务不崩、能恢复，但会耗尽 `pids_limit` | 责任规则保留；P-H 加 `ulimits`；可信侧的 `exec` 放在会话容器停掉之后 | §4.5 |
+| Runner image defines an `ENTRYPOINT` that `compute.container.run` could not override | Added `entrypoint` to P-H | §4.5, §6 |
+| `--add-host` on the simulator container propagates `/etc/hosts` into the joining session container | Kept exact upstream URL `http://simulator:8000`; eliminated V2 Deviation (3); added `add_hosts` to P-H | §4.5, §5 |
+| Default `noexec` on `tmpfs` blocked DSH native module `koffi.node` | Enabled `exec` mount option on session `/work` `tmpfs` | §4.5 |
+| DSH default `workspace-write` sandbox unavailable inside nested container | Reused `DSH_PERMISSION_MODE=danger-full-access` from existing AISLE configs, relying on container isolation | §4.5 |
+| Claude Code requests `/v1/messages?beta=true` while relay requires exact path match | Updated D4 (2) estimate to 1–1.75 person-days pending coordinator decision | §4.5, §6 |
+| Service survived flood and recovered without crash/OOM, but `pids_limit` blocked `exec` during flood | Kept fault attribution rule; added `ulimits` to P-H; sequenced trusted `exec` on `sim` strictly after stopping session processes | §4.5 |
 
-### 修订 4（D4 ② 推后）
+### Revision 4 (D4 (2) Deferred)
 
-| 发现 | 修改 | 位置 |
+| Finding | Change Made | Location |
 |---|---|---|
-| 协调会话决定 D4 ② 本轮不做 | 标为推后，写清理由和重启条件；worker 泛化、查询串修正、V4-F 一并移出本轮 | §5、§6、§8 |
+| Coordinator session decided to defer D4 (2) for this round | Marked deferred with explicit rationale and reopen conditions; moved worker engine generalization, query-string fix, and V4-F out of this round | §5, §6, §8 |
 
-### 修订 5（只读容器里的文件，P0c）
+### Revision 5 (Files in Read-Only Containers, P0c)
 
-| 发现 | 修改 | 位置 |
+| Finding | Change Made | Location |
 |---|---|---|
-| 只读根文件系统拒绝 `docker cp`，tmpfs 路径 `docker cp` 看不见也写不进；`docker update` 改不了只读 | 改为 (a)：`sim` 和会话容器的文件都经 `exec` 的 stdin 写进 tmpfs；`verify`、`replay` 根文件系统可写，仍用 `copy_in` | §4.1、§4.6 |
-| 非 root 写不了 `0700` 的 tmpfs | `sim` 以 65534 运行，tmpfs `1777`；root 加 `0700`、tmpfs 加 `uid`/`gid` 两条路也都实测可行 | §4.1、§4.6 |
-| 上游服务只认 64 位十六进制、`0600` 的令牌 | Host 用 `token_hex(32)` 生成，`umask 077` 写入；服务启动命令等 `/control/ready` | §4.1 |
-| bind mount 只能来自 `host_data_dirs`（每个单元都挂）或 relay 桥目录 | 要藏的东西永不经 bind mount；唯一的 bind mount 是 relay 桥目录 | §4.6 |
-| P-H 留到 V3 的四个参数 | 已在真实 daemon 上验证 | §4.6 |
+| Read-only rootfs rejects `docker cp`, `tmpfs` paths are invisible to `docker cp`, and `docker update` cannot toggle `--read-only` | Selected (a): stage files into `tmpfs` for both `sim` and `agent` via `exec` `stdin`; keep `copy_in` for `verify` and `replay` (writable rootfs) | §4.1, §4.6 |
+| Non-root user cannot write to `0700` `tmpfs` | Run `sim` as `65534` with `1777` `tmpfs` (both `root` + `0700` and `uid`/`gid` `tmpfs` options were also verified viable) | §4.1, §4.6 |
+| Upstream `server.py` requires a `0600` 64-hex-char seal token | Generate on Host via `token_hex(32)`, write under `umask 077`, and gate service launch on `/control/ready` | §4.1 |
+| Bind mounts can originate only from `host_data_dirs` (mounted on every unit) or the relay bridge directory | Never stage hidden assets via bind mount; retain relay bridge directory as the sole bind mount | §4.6 |
+| Four P-H flags previously left for V3 | Verified live against the real nested Docker daemon in P0c | §4.6 |
 
-### 修订 6（轨迹、账本、桥目录、worker 模块，P0d）
+### Revision 6 (Trajectories, Ledgers, Bridge Directory, and Worker Module, P0d)
 
-| # | 审查意见 | 核实结果 | 修改 | 位置 |
+| # | Review Finding | Verification | Change Made | Location |
 |---|---|---|---|---|
-| 1 高 | 会话轨迹在 `/work` tmpfs 上，`docker stop` 之后就没了，`docker cp` 读不到 | **成立** | 选 (a)：先以 root `exec` 杀会话进程，再打包经 stdout 取回（压缩后上限 64 MiB），最后才停容器。会话降为非 root 的 uid S，`nproc` 384 小于 `pids_limit` 512，root 的 `exec` 永远有余量，P0d 在 fork 炸弹下实测成功，反例实测失败。(b) 两种卷都实测不可用或代价过大。取回失败的责任：daemon 照常应答时算会话的，单元或 daemon 不可达时算基础设施 | §4.1、§4.3、§4.7 |
-| 2 中 | 封存账本在 `sim` 的 `/data` tmpfs 上 | **成立** | 封存打分之后、停 `sim` 之前，经 `exec` 读回账本文件，sha256 必须逐字节等于 `diagnostics.json` 的 `ledger_sha256`（P0d 实测相等）；重放只用这份文件 | §4.1、§4.3、§4.7 |
-| 3 中 | relay 桥目录是 GPFS 上读写的 bind mount，没有上限 | **成立**：P0d 里会话往 `0777` 的桥目录写进了 8 MB 垃圾文件和一个子目录 | 平台：桥每轮清点，文件数、总字节、单个请求文件超限，或出现子目录，就停止服务；在途最多 8 个；新增 `private` 模式（`92dc03b0`）。插件：relay 以 Host 的 uid 运行，桥目录 `0700`，会话进不去。超限算会话的 | §3、§4.1、§4.3、§4.7、§6 |
-| 4 中 | 会话容器里 import 不到 worker 模块 | **成立** | 三个文件经 stdin 写进 `/opt/worker` tmpfs，设 `PYTHONPATH`；P0d 实测能 import，DSH 预热成功。不改镜像 | §3、§4.1、§4.7 |
-| 低 | `equivalence.py:87` 的 `compare()` 不拒 NaN 和长度不符；`prepare_source.py:118` 不检查覆盖与 commit；`equivalence.py:160` 不检查克隆的 HEAD 和工作区；等价性证明在只读源目录里写了 `__pycache__` | **成立** | 已改，单独提交（`dd180388`）：缺失、多出、长度不对、NaN、无穷的预测都判失败；覆盖面重新计算，不信文件里写的；克隆必须在钉住的 commit 上，工作区干净（检查时不改它的 index）；两个脚本都设 `sys.dont_write_bytecode`。那个 pyc 不在开环源目录的 `SHA256SUMS` 里，钉住的 digest 不受影响；不删，列进清理清单 | 包、§4.7 |
+| 1 High | Session trajectories sit on `/work` `tmpfs`, disappearing on `docker stop` and unreachable via `docker cp` | **Confirmed** | Selected (a): kill session processes via `root` `exec`, tar and retrieve over `stdout` (64 MiB compressed cap), then stop container. Drop session to non-root UID `S` with `nproc` 384 < `pids_limit` 512 so `root` `exec` always has headroom—verified live under fork bomb in P0d along with failing `root` counterexample. Tested and rejected both volume options in (b). Fault attribution: session fault if daemon responds normally, infrastructure fault if unit/daemon is unreachable | §4.1, §4.3, §4.7 |
+| 2 Medium | Sealed ledger sits on `sim`'s `/data` `tmpfs` | **Confirmed** | Read back ledger via `exec` after seal-scoring and before stopping `sim`, asserting byte-exact `sha256` match against `diagnostics.json`'s `ledger_sha256` (verified equal in P0d); replay exclusively against this verified file | §4.1, §4.3, §4.7 |
+| 3 Medium | Relay bridge directory is an unbounded read-write GPFS bind mount | **Confirmed**: P0d wrote 8 MB junk + subdirectory into `0777` bridge directory as session UID | Platform: per-cycle directory sweep halting on file-count, total-byte, single-file-size, or subdirectory breaches; `max_in_flight` = 8; added `private` mode (`92dc03b0`). Plugin: run relay under Host UID on `0700` bridge directory inaccessible to session; breaches attributed to session | §3, §4.1, §4.3, §4.7, §6 |
+| 4 Medium | Session container cannot import worker module | **Confirmed** | Stage the three support files via `stdin` into `/opt/worker` `tmpfs` with `PYTHONPATH=/opt/worker`; verified import and DSH `--warm` as UID `S` in P0d without image changes | §3, §4.1, §4.7 |
+| Low | `compare()` in `equivalence.py:87` did not reject `NaN` or length mismatches; `prepare_source.py:118` did not verify coverage or commit; `equivalence.py:160` did not check clone `HEAD`/cleanliness; equivalence run wrote `__pycache__` into read-only source dir | **Confirmed** | Fixed in dedicated commit (`dd180388`): missing, extra, wrong-length, `NaN`, or infinite predictions all fail; recompute coverage rather than trusting file metadata; assert clone sits cleanly on pinned commit without mutating git index; set `sys.dont_write_bytecode` in both scripts. Left untracked `.pyc` untouched (absent from `SHA256SUMS`) and inventoried in cleanup notes | Package, §4.7 |
 
-### 修订 7（桥的清点、relay 的进程份额、解包规则，P0e）
+### Revision 7 (Bridge Accounting, Relay Process Share, and Extraction Rules, P0e)
 
-| # | 审查意见 | 核实结果 | 修改 | 位置 |
+| # | Review Finding | Verification | Change Made | Location |
 |---|---|---|---|---|
-| 1 高 | 清点在正常流量下静默停掉桥（`scandir` 与 `stat` 之间文件消失） | **成立**，`92dc03b0` 的回归 | 逐条容忍 ENOENT；读不动桥目录时记成 `fault: bridge` 的停机，不再静默退出；加竞态测试（`70fc58b2`） | §4.8 |
-| 2 高 | pids 余量对 relay 不成立：一连接一线程、没有 socket 超时 | **成立** | relay 限流：同时 32 个连接、30 s 读超时，超过的直接关掉。P0e 实测 relay 份额钉在 33 个任务；对照组（不限流）下可信侧起 python 失败 | §4.1、§4.8、泄露表第 15 条 |
-| 3 高 | 轨迹上限只管压缩后的字节 | **成立** | 解包规则写进设计：解压总量 ≤ 512 MiB、成员 ≤ 20 000、只收普通文件和目录、相对路径且不含 `..`、按流解包不用 `extractall`；代码随插件的取回步写 | §4.1、§4.8、泄露表第 16 条 |
-| 4 中 | 违规之后没有停止写入，也没有人消费 | **成立** | 停机后已认领的请求不再发往上游；写 `stopped.json`，relay 立刻回 503；日志先于回调，回调抛错或无日志也照样记下。插件接判分的代码还没写，设计改为明说「还没写」 | §4.3、§4.8 |
-| 5 中 | 正常路径也会撞上限；Host 写的响应不该计入 | **成立** | 只数会话这一侧的文件；孤儿响应按 `response_ttl_s` 清掉；更正 §4.3 「只有 relay 往那里写」 | §4.3、§4.8 |
-| 6 中 | 「OSWorld/WildClaw 行为不变」是假的 | **成立** | 上限改为按运行选用（`bridge_limits`），不给就一条都不设；加「没要上限的消费者一条都没有」的测试 | §4.7、§4.8 |
-| 7 中 | 在途上限 + FIFO 能占满槽位 | **成立** | 用 `O_NONBLOCK` 加 `O_NOFOLLOW` 打开后按 `fstat` 判断；加 FIFO 与软链接测试 | §4.8 |
-| 8 中 | run13 表把 `sleep` 说成包装进程 | **成立** | 更正那一行，并把「包装进程从未跑过、四件事都没实测」写成未决项 | §4.7、§7 第 10 条 |
-| 9 低 | 轨迹由会话的 uid 写，没有身份保证；relay 该用 `python -I` | **成立** | 设计明说轨迹不参与判分；两个 runner 改 `python3 -I`（`bcd398b0`） | §4.8 |
-| 10 低 | `src` 里没有人读 `package_kind` | **成立** | `load_task_package` 拒绝 `draft` 包（`31fb2559`） | — |
-| 11 低 | `check_sums` 不管多出来的文件；`max_abs_diff` 自报 | **成立** | `checker/` 和 `instances/` 的每个文件都必须在 `SHA256SUMS` 里（`sealed/` 按设计在外，`__pycache__` 跳过）；自报这一点写进脚本和开发记录（`bcd398b0`） | 包 |
-| 12 低 | 测试要补的七项 | **成立** | 都补在 `tests/test_driver_file_bridge_limits.py` 和包的测试里；「真实第二个 uid 下的 private 模式」只能在容器里测，由 P0d/P0e 的实测覆盖 | — |
+| 1 High | Directory sweep silently stopped bridge under normal traffic (file unlinked between `scandir` and `stat`) | **Confirmed**; regression from `92dc03b0` | Tolerate per-entry `ENOENT`; record genuine directory read failures as `fault: bridge` stops instead of silent exits; added race test (`70fc58b2`) | §4.8 |
+| 2 High | PID headroom broke down against thread-per-connection relay without socket timeouts | **Confirmed** | Added relay throttling: max 32 connections, 30 s read timeout, dropping excess connections. P0e pinned relay footprint at ≤ 33 tasks, whereas unthrottled control failed trusted Python `exec` | §4.1, §4.8, Leakage Row 15 |
+| 3 High | Trajectory cap bounded only compressed bytes | **Confirmed** | Specified streaming extraction rules in design: ≤ 512 MiB uncompressed total, ≤ 20,000 members, regular files/dirs only, relative paths without `..`, never `extractall`; code ships with plugin retrieval step | §4.1, §4.8, Leakage Row 16 |
+| 4 Medium | Breach neither stopped relay writes nor aborted in-flight upstream forwarding | **Confirmed** | Abort claimed requests post-stop; write `stopped.json` so relay returns immediate 503; emit logs prior to callbacks so exceptions/missing loggers never lose events; explicitly noted plugin scoring hook is not yet written | §4.3, §4.8 |
+| 5 Medium | Normal traffic could trip limits via lingering responses; Host responses shouldn't count against session | **Confirmed** | Count consumer-side files only; expire orphan responses via `response_ttl_s`; corrected §4.3's "only relay writes there" statement | §4.3, §4.8 |
+| 6 Medium | Claim that OSWorld/WildClawBench were unaffected was false | **Confirmed** | Made bridge limits strictly opt-in (`bridge_limits`), enforcing zero bounds when omitted; added test verifying opt-out callers get zero limits | §4.7, §4.8 |
+| 7 Medium | In-flight limit + FIFOs could wedge all slots | **Confirmed** | Open with `O_NONBLOCK | O_NOFOLLOW` + `fstat`; added FIFO and symlink tests | §4.8 |
+| 8 Medium | `run13` table conflated `sleep` with the PID 1 wrapper | **Confirmed** | Corrected table note and added untested PID 1 wrapper to open risks | §4.7, §7 Item 10 |
+| 9 Low | Trajectories are written by session UID without integrity; relay should use `python -I` | **Confirmed** | Explicitly stated trajectories play zero role in scoring; switched both existing runners to `python3 -I` (`bcd398b0`) | §4.8 |
+| 10 Low | Nothing in `src` checked `package_kind` | **Confirmed** | Rejected `draft` packages in `load_task_package` (`31fb2559`) | — |
+| 11 Low | `check_sums` ignored extra files; `max_abs_diff` self-reported | **Confirmed** | Required every file in `checker/` and `instances/` to appear in `SHA256SUMS` (`sealed/` excluded by design, `__pycache__` skipped); documented self-reported nature in script and development records (`bcd398b0`) | Package |
+| 12 Low | Seven missing unit-test cases | **Confirmed** | Added across `tests/test_driver_file_bridge_limits.py` and package tests; true second-UID `private` mode requires container/`root` and is covered by P0d/P0e live runs | — |
 
-### 修订 8（relay 的时限与上限，第三轮审查）
+### Revision 8 (Relay Deadlines and Limits, Review Round 3)
 
-| # | 审查意见 | 核实结果 | 修改 | 位置 |
+| # | Review Finding | Verification | Change Made | Location |
 |---|---|---|---|---|
-| N1 中 | `read_deadline_s` 不是时限，一个字节就能重置 | **成立**（审查方用每秒 1 字节的探针复现） | 按连接的绝对时限，定时器到点关读端；读完撤销（`3f3a8b3b`） | §4.1、§4.9 |
-| N2 中 | relay 对主干消费者不是逐字节相同 | **成立** | relay 上限也按运行选用；加「默认配置的键」测试 | §4.9 |
-| N3 中 | 超限连接被静默关掉 | **成立** | 回 503 带 `Retry-After`，拒绝按 5 s 节流记日志 | §4.9 |
-| N4 低 | 软链接请求被记成上游失败 | **成立** | 打不开的请求文件判 400 拒绝 | §4.9 |
-| N5 低 | 四条小问题（`on_limit` 被跳过、停机后不清响应、同轮认领仍发上游、`close()` 记假停机） | **都成立** | 逐条改掉，每条配测试 | §4.9 |
-| N6 低 | `bridge.stopped` 没暴露 | **成立** | `BudgetedEndpoint.bridge_stopped` | §4.9 |
-| 另 | `Draft` 混得过去 | **成立** | 读成种类：去空格、折叠大小写、不认识就拒 | §4.9 |
-| 仍未做 | 解包规则只在设计里；插件接线不存在；`max_abs_diff` 自报；第二个 uid 的测试要 root | **照实记** | §4.9 的「还没做到的」一节 | §4.9 |
+| N1 Medium | `read_deadline_s` was reset by each byte rather than acting as a deadline | **Confirmed** (reproduced by reviewer with a 1-byte/s trickle probe) | Enforced per-connection absolute timer calling `shutdown(SHUT_RD)` on expiry and canceled once request read completes (`3f3a8b3b`) | §4.1, §4.9 |
+| N2 Medium | Relay defaults were not byte-identical for `main` consumers | **Confirmed** | Made relay limits opt-in per run (`relay_config(limits=...)`); added default-keys pinning test | §4.9 |
+| N3 Medium | Over-limit connections closed silently | **Confirmed** | Return HTTP 503 with `Retry-After` and log rejections throttled to 5 s intervals | §4.9 |
+| N4 Low | Symlink requests logged as upstream failures | **Confirmed** | Classify unopenable request files as HTTP 400 client rejections | §4.9 |
+| N5 Low | Four edge cases (`on_limit` skipped on journal error, post-stop responses unpurged until `close()`, breach-cycle claims still sent upstream, `close()` logging spurious stop) | **All confirmed** | Fixed all four with dedicated unit tests | §4.9 |
+| N6 Low | `bridge.stopped` not exposed | **Confirmed** | Added `BudgetedEndpoint.bridge_stopped` | §4.9 |
+| Additional | Case-variant `Draft` bypassed `package_kind` check | **Confirmed** | Strip whitespace, fold case, and reject unrecognized `package_kind` values | §4.9 |
+| Still pending | Archive extraction rules design-only; plugin `on_limit` hook not yet written; `max_abs_diff` self-reported; second-UID unit test requires `root` | **Recorded candidly** | Documented explicitly under "What remains pending" in §4.9 | §4.9 |

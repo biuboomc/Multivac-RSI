@@ -1,193 +1,144 @@
-# 通用 RSI 平台实现计划
+# General-Purpose RSI Platform Implementation Plan
 
-> **这份计划引用的下列东西不在本仓库里**（2026-11-08 核对）。判据是「引用的路径不存在
-> 就不能当作证据」；这条规则在仓库里唯一被执行的地方是
-> `scripts/harness_availability_probe.py` 的 `check_citations`，它只守着它自己生成的
-> 那一份文档，**没有覆盖本文件**，所以下面这些是人工核对出来的：
-> 脚本 `scripts/e2e-option-a-nonstub-smoke.sh`、`scripts/e2e-recursive-rsi-smoke.sh`
-> 与 `scripts/e2e_option_a_nonstub_smoke.py`（`scripts/` 下没有任何 Option-A 或
-> recursive 运行器）、单元测试 `tests/test_recursive_subject.py`、以及被当作证据引用的
-> `artifacts/option-a-codex-model-connect/`、`artifacts/real-rjob-harness-smoke/`、
-> `artifacts/recursive-rsi-smoke/`。**凡以这些路径为依据的「已证」字样都没有可核的证据。**
-> 仍然存在的是 `scripts/e2e-real-rjob-gate-smoke.sh`、
-> `scripts/e2e-real-rjob-harness-smoke.sh`、`scripts/e2e-real-rjob-harness-smoke-gpu1.sh`
-> 与 `scripts/e2e-nonstub-rjob-full-loop.sh`；它们写出的 `artifacts/…` 目录是**运行产物**，
-> 不随发布附带，这不是引用过期。
+> **The following items referenced in this plan are not present in this repository** (verified 2026-11-08). The criterion is that "a referenced path that does not exist cannot serve as evidence"; the only place in the repository where this rule is enforced automatically is `check_citations` in `scripts/harness_availability_probe.py`, which guards only the single document it generates itself and **does not cover this file**, so the items below were audited manually:
+> the scripts `scripts/e2e-option-a-nonstub-smoke.sh`, `scripts/e2e-recursive-rsi-smoke.sh`, and `scripts/e2e_option_a_nonstub_smoke.py` (there are no Option-A or recursive runners under `scripts/`), the unit test `tests/test_recursive_subject.py`, and the paths cited as evidence `artifacts/option-a-codex-model-connect/`, `artifacts/real-rjob-harness-smoke/`, and `artifacts/recursive-rsi-smoke/`. **Every "evidenced" claim resting on those paths lacks verifiable evidence in this tree.**
+> What still exists are `scripts/e2e-real-rjob-gate-smoke.sh`, `scripts/e2e-real-rjob-harness-smoke.sh`, `scripts/e2e-real-rjob-harness-smoke-gpu1.sh`, and `scripts/e2e-nonstub-rjob-full-loop.sh`; the `artifacts/...` directories they write are **runtime artifacts** that do not ship with releases, rather than stale citations.
 
-## 设计基线
+## Design Baseline
 
-目标是构建一个领域无关的 RSI 平台。核心只定义最小工作流程；现实中的
-模型、代码、工具、数据、算力和执行器通过兼容层接入。
+The goal is to build a domain-agnostic RSI platform for Multivac-RSI. The core defines only the minimal workflow; real-world models, code, tools, data, compute, and executors plug in through the compatibility layer.
 
 ```text
-初始化 → 执行 → 测试 / 观察 → 头脑风暴 / 反思 / 改进计划 → 循环
+Initialize → Execute → Test / Observe → Brainstorm / Reflect / Improvement Plan → Loop
 ```
 
-人负责设定目标。最终目标是否达成由 agent 不可见的外部评测器决定。内部
-测试可以由 agent 自己搭建，也可以由人提供，或两者结合。
+Humans set the goal. Whether the final goal has been achieved is determined by an external evaluator invisible to the agent. Internal tests may be built by the agent itself, supplied by humans, or a combination of both.
 
-## 核心原则
+## Core Principles
 
-1. **核心与实例分离**：核心定义“做什么”，兼容层定义“如何接入现实”。
-2. **初始化不是空白创世**：agent 盘点已有资源，并在供给的工作容器中重组
-   资源、搭建 Harness、测试、记录和工作流。
-3. **Agent 自主决定工作设施**：平台不强制 memory、日志、artifact store、
-   测试框架或记录格式；agent 需要时自行搭建。
-4. **改进对象开放**：兼容层暴露当前可用的可改进对象，agent 自己选择；
-   人可以用 fixed allow-list 限制对象集合。
-5. **外部评测独立**：外部测试集、评测器和最终发布判断不进入 agent 可见面。
-6. **按介质切分**：逻辑三块不等于物理三块。跨进程、容器、节点、API 或
-   信任域时拆分；同一介质内可以合并，也可以按资源和失败边界继续拆分。
-7. **递归复用同一内核**：任意一层 RSI 的过程都可以成为下一层 RSI 的对象。
-8. **镜像能力可选且隔离**：`image.build`、`container.run` 和 `image.push` 分开
-   声明；禁止把宿主机 Docker socket、真实 workspace 或 registry 凭据交给 agent。
+1. **Separation of core and instance**: The core defines *what to do*; the compatibility layer defines *how to interface with reality*.
+2. **Initialization is not creation ex nihilo**: The agent inventories existing resources and reorganizes resources, sets up its harness, tests, logging, and workflow inside the provisioned work container.
+3. **Agent autonomy over workplace facilities**: The platform does not mandate a memory system, logging format, artifact store, test framework, or record schema; the agent builds them on demand.
+4. **Open improvement targets**: The compatibility layer exposes the currently available improvable targets, and the agent chooses among them; humans can restrict the target set using a fixed allow-list.
+5. **Independent external evaluation**: External test sets, evaluators, and final release judgments never enter the agent-visible surface.
+6. **Partitioning by medium**: Three logical blocks do not equal three physical blocks. Execution splits when crossing processes, containers, nodes, APIs, or trust domains; within the same medium, blocks may be fused or further split along resource and failure boundaries.
+7. **Recursive reuse of the same kernel**: The RSI process at any level can itself become the target of the next RSI level.
+8. **Optional and isolated image capabilities**: `image.build`, `container.run`, and `image.push` are declared separately; handing the host Docker socket, the real host workspace, or registry credentials to the agent is prohibited.
 
-## 当前代码基础
+## Current Code Foundation
 
-保留并继续复用现有基础设施：
+Retain and continue reusing the existing infrastructure:
 
 ```text
-ComputeBackend / PolicyGateway / Lease 状态机
-LocalProcessBackend 及后续 Docker、Slurm、rjob、k8s 适配器
+ComputeBackend / PolicyGateway / Lease state machine
+LocalProcessBackend and subsequent Docker, Slurm, rjob, and k8s adapters
 VerifyService / Candidate
 FeedbackChannel / Budget
-ArtifactStore / Archive / Ledger   ← host-owned optional（非 RSI 内核强制项）
+ArtifactStore / Archive / Ledger   ← host-owned optional (not mandatory in the RSI kernel)
 ```
 
-这些模块是兼容层和运行基础，不作为新的 RSI 语义强制项。
-`Artifact` / `Archive` / `Ledger` 仍由 Host 装配并暴露给 agent 客户端，但标为
-**host-owned optional**：agent 可自建工作区记录；旧路径暂不删除（见 Phase 7）。
+These modules serve as the compatibility layer and runtime foundation rather than mandatory new RSI semantics.
+`Artifact` / `Archive` / `Ledger` are still wired by the Host and exposed to the agent client, but are marked **host-owned optional**: the agent may build its own workspace records, while legacy paths are retained for now (see Phase 7).
 
-## 已完成的基础搭建
+## Completed Foundational Scaffolding
 
-- `workcontainer.py`：工作容器包装，隐藏后端句柄，提供 `exec/put/get/logs`。
-- `initialization.py`：agent 初始化协议和 `InitializationResult`。
-- `kernel.py`：最小 `Execute → Test/Observe → Reflect/Improve` 内核。
-- `targets.py`：`OPEN` / `FIXED` 改进对象目录和过滤。
-- `compatibility.py`：兼容层的 `describe()` / `open_work_container()` 协议。
-- `Host.initialize_agent()`：创建工作容器并调用 agent 初始化。
-- `InnerLoop(..., initializer=...)`：在循环前执行初始化。
-- `AgentContext.compatibility` 与 `AgentContext.work`：向 agent 暴露能力视图和工作容器。
-- `docs/RSI_CORE.md`：内核说明。
-- `docs/COMPATIBILITY_PROTOCOL.md`：兼容层协议说明。
+- `workcontainer.py`: Work container wrapper hiding backend handles and providing `exec/put/get/logs`.
+- `initialization.py`: Agent initialization protocol and `InitializationResult`.
+- `kernel.py`: Minimal `Execute → Test/Observe → Reflect/Improve` kernel.
+- `targets.py`: `OPEN` / `FIXED` improvement target catalog and filtering.
+- `compatibility.py`: Compatibility layer `describe()` / `open_work_container()` protocol.
+- `Host.initialize_agent()`: Creates the work container and invokes agent initialization.
+- `InnerLoop(..., initializer=...)`: Runs initialization prior to entering the loop.
+- `AgentContext.compatibility` and `AgentContext.work`: Expose the capability view and work container to the agent.
+- `docs/RSI_CORE.md`: Kernel specification.
+- `docs/COMPATIBILITY_PROTOCOL.md`: Compatibility layer protocol specification.
 
-旧的 host-side improver API 保持兼容；完整 pytest 见 CI / 本地 `pytest`。
+The legacy host-side improver API remains compatible; see CI or local `pytest` for the full test suite.
 
-## 后续实现阶段
+## Subsequent Implementation Phases
 
-镜像族与构建里程碑见 [IMAGE_PLAN.md](IMAGE_PLAN.md)。
+For image families and build milestones, see [IMAGE_PLAN.md](IMAGE_PLAN.md).
 
-### Phase 1：Loop 的执行器（开源 harness）
+### Phase 1: Executor for the Unified Loop (Open-Source Harness)
 
-中心是 RSI loop（初始化 → 执行 → 测试/观察 → 反思/改进），不是 Host 在和
-agent 聊天。dsh / Codex / OpenCode / Pi 只是 **execute 这一拍可借用的开源执行器**；
-`run_turn` 是 loop 调用执行器做一轮活并收回 `HarnessTurnResult` 的契约。
+The centerpiece is the RSI Unified Loop (Initialize → Execute → Test/Observe → Reflect/Improve), not the Host chatting with an agent. dsh / Codex / OpenCode / Pi are simply **open-source executors borrowed for the execute beat**; `run_turn` is the contract by which the loop invokes an executor for one turn of work and collects a `HarnessTurnResult`.
 
-需要解决：
+What must be solved:
 
-- 在隔离 `WorkContainer` 里启动所选执行器（打包 / 进程生命周期 / 超时回收）；
-- **loop ↔ 执行器** 调用契约（不是 Host↔agent 会话层）；
-- 外部评测（HEVAL）与密钥仍在执行器不可见的边界外；
-- 执行器异常不把 loop 打崩（记入 ledger，由连续错误 / 预算停下）。
+- Launching the selected executor inside an isolated `WorkContainer` (packaging, process lifecycle, timeout reclamation);
+- The **loop ↔ executor** invocation contract (not a Host ↔ agent chat session layer);
+- Keeping external evaluation (HEVAL) and secrets outside the boundary invisible to the executor;
+- Ensuring executor exceptions do not crash the loop (recorded in the ledger, halting cleanly on consecutive errors or budget exhaustion).
 
-**Harness 选择（已定）：** 不绑定某一家产品。运行时通过适配器可插拔，**必须开源**。
-平台只规定隔离工作容器、执行/信息边界、以及 loop 如何调用执行器。具体模型、
-工具、技能、会话、存储由所选开源 harness 及其工作区配置提供；不把某一 harness
-的内核 fork 进本仓库。
+**Harness choice (settled):** Not tied to any single vendor product. Pluggable at runtime via adapters, and **must be open-source**. The platform specifies only the isolated work container, execution/information boundaries, and how the loop invokes the executor. Concrete models, tools, skills, sessions, and storage are supplied by the chosen open-source harness and its workspace configuration; no harness core is forked into this repository.
 
-接线：`ThreeBlockKernel` 的 execute = `HarnessExecutor`（`RSI_HARNESS` 选择引擎）；
-`KernelCycleImprover` 让现有 `InnerLoop.step` 走一轮三块循环。旧的 host-side
-`Improver`（如 toy 脚本）仍作兼容运行模式。
+Wiring: `ThreeBlockKernel` execute = `HarnessExecutor` (`RSI_HARNESS` selects the engine); `KernelCycleImprover` drives one three-block cycle per `InnerLoop.step`. Legacy host-side `Improver` implementations (such as toy scripts) remain supported as a compatibility execution mode.
 
-**Iteration 1（observe/improve 实语义，已接线）：**
-- 默认 `WorkspaceObserver`：工作区内 `.rsi/checks.json` / `RSI_INTERNAL_CHECKS` 跑内部检查，产出 typed `Observation`；不请求 HEVAL。
-- **产品默认 = 自由探索**（harness 会话内；外圈预算/lease/隐藏 HEVAL）。Host 不把 InnerLoop 当产品主路径。`KeepGoalImprover` / `--own-loop` 标 deprecated；`TemplatePlanImprover` 已迁至 `multivac_rsi.runner.legacy_improve`（主包不导出）。
-- `PassThroughObserver` / `NextPlanImprover` 仍可用；未知 harness 仍拒绝。
+**Iteration 1 (real observe/improve semantics, wired):**
+- Default `WorkspaceObserver`: runs internal checks from `.rsi/checks.json` / `RSI_INTERNAL_CHECKS` inside the workspace and produces a typed `Observation`; does not request HEVAL.
+- **Product default = free exploration** (inside the harness session; outer budget, lease, and hidden HEVAL). The Host does not treat `InnerLoop` as the primary product path. `KeepGoalImprover` / `--own-loop` are marked deprecated; `TemplatePlanImprover` has been moved to module `multivac_rsi.runner.legacy_improve` (not exported from the top-level package).
+- `PassThroughObserver` / `NextPlanImprover` remain available; unknown harness names are still rejected.
 
-**Iteration 2（work-container execute，已接线；control-host `:full` smoke PASSED）：**
-- `ctx.work` 就绪时，`HarnessExecutor` 经 `WorkContainer.exec` 调用
-  `python -m multivac_rsi.runner.main`，解析 JSON 为 `HarnessTurnResult`；无容器则回退 in-process。
-- 可选：`WorkspaceObserver` 在容器内跑 checks；超时 / exec 失败映射为 `status=error` 并由 loop 安全停止。
-- 不请求 HEVAL、不向 exec 转发 host secrets。LocalProcessBackend 单测覆盖；control-host `:full` 镜像 smoke 已通过（image `7cdc9d222a98`）。
+**Iteration 2 (work-container execute, wired; control-host `:full` smoke PASSED):**
+- When `ctx.work` is ready, `HarnessExecutor` invokes `python -m multivac_rsi.runner.main` via `WorkContainer.exec` and parses JSON into `HarnessTurnResult`; when no container is present, it falls back to in-process execution.
+- Optional: `WorkspaceObserver` runs checks inside the container; timeouts and exec failures map to `status=error` so the loop halts safely.
+- Requests no HEVAL and forwards no host secrets to `exec`. Covered by `LocalProcessBackend` unit tests; control-host `:full` image smoke passed (image `7cdc9d222a98`).
 
-**Iteration 3（cycle persistence，已接线）：**
-- 每轮成功完成的 `KernelCycleImprover.step` 将轻量 Observation + ImprovementPlan
-  （及 execution summary）追加写入工作区 `.rsi/cycles.jsonl`，并刷新
-  `.rsi/last_cycle.json`；这是 agent 可见的 workplace 状态，不是 host `ledger.jsonl`。
-- 废弃的 `legacy_improve.TemplatePlanImprover`（仅测试/过渡）可读近期 cycle 摘要做确定性 enrichment；产品路径不依赖它。
-- 库 API：`read_cycles(workspace) -> list[CycleRecord]`、`persist_cycle`、
-  `format_history_for_prompt`（`multivac_rsi.runner.cycle_history`）。
-- 不写入 host secrets、不请求 HEVAL；`PassThroughObserver` / `NextPlanImprover` 仍可用。
+**Iteration 3 (cycle persistence, wired):**
+- Each completed `KernelCycleImprover.step` appends a lightweight `Observation` + `ImprovementPlan` (plus execution summary) to workspace `.rsi/cycles.jsonl` and refreshes `.rsi/last_cycle.json`; this is agent-visible workplace state, distinct from the host `ledger.jsonl`.
+- The deprecated `legacy_improve.TemplatePlanImprover` (test/transition use only) can read recent cycle summaries for deterministic enrichment; the product path does not depend on it.
+- Library API: `read_cycles(workspace) -> list[CycleRecord]`, `persist_cycle`, `format_history_for_prompt` (in module `multivac_rsi.runner.cycle_history`).
+- Writes no host secrets and requests no HEVAL; `PassThroughObserver` / `NextPlanImprover` remain available.
 
-### Phase 2：Agent-Owned Workplace
+### Phase 2: Agent-Owned Workplace
 
-Harness 自指迭代（配置/插件面优先，引擎重建走隔离 builder）见 [HARNESS_SELF_IMPROVEMENT.md](HARNESS_SELF_IMPROVEMENT.md)。
+For self-referential harness iteration (configuration/plugin surface first, isolated builder for engine rebuilds), see [HARNESS_SELF_IMPROVEMENT.md](HARNESS_SELF_IMPROVEMENT.md).
 
-让初始化阶段真正承担工作环境搭建：
+Make initialization genuinely responsible for setting up the working environment:
 
-- 发现兼容层的工具和资源；
-- 选择或构建内部测试；
-- 选择是否创建日志、记忆、候选管理和实验记录；
-- 生成第一份可执行的改进计划。
+- Discovering tools and resources exposed by the compatibility layer;
+- Selecting or constructing internal tests;
+- Choosing whether to create logs, memory, candidate management, and experiment records;
+- Generating the first executable improvement plan.
 
-平台只检查初始化是否能够开始一轮循环，不检查 agent 采用了哪种内部实现。
+The platform checks only whether initialization enables a cycle to begin, not which internal implementation the agent chose.
 
-**Iteration 4（workplace initializer，已接线）：**
-- 默认 `WorkplaceInitializer` / `default_workplace_initializer()`：写入
-  `.rsi/inventory.json`（兼容层 targets/features/backend 短清单，无 host secrets）、
-  若缺失则种子 `.rsi/checks.json`（默认 `python -m compileall`）、确保 `.rsi/`
-  与空的 `cycles.jsonl`（**不**清空已有 cycle 历史）、写出
-  `.rsi/initial_plan.json` 与 `InitializationResult.state["plan_prompt"]`。
-- `KernelCycleImprover(seed_from_workplace=True)` 首轮 execute 从
-  `.rsi/initial_plan.json` 取 prompt；`Host.bootstrap_workplace()` 为薄封装。
-- 用法：`InnerLoop(host, KernelCycleImprover("stub"), initializer=WorkplaceInitializer())`。
-- `NoopInitializer` 仍可用；不请求 HEVAL。
+**Iteration 4 (workplace initializer, wired):**
+- Default `WorkplaceInitializer` / `default_workplace_initializer()`: writes `.rsi/inventory.json` (short inventory of compatibility-layer targets/features/backend, with no host secrets), seeds `.rsi/checks.json` if missing (defaulting to `python -m compileall`), ensures `.rsi/` and an empty `cycles.jsonl` exist (**without** truncating existing cycle history), and writes `.rsi/initial_plan.json` along with `InitializationResult.state["plan_prompt"]`.
+- `KernelCycleImprover(seed_from_workplace=True)` pulls the prompt for the first execute turn from `.rsi/initial_plan.json`; `Host.bootstrap_workplace()` provides a thin wrapper.
+- Usage: `InnerLoop(host, KernelCycleImprover("stub"), initializer=WorkplaceInitializer())`.
+- `NoopInitializer` remains available; does not request HEVAL.
 
-**Iteration 5（DockerSiblingBackend，已接线）：**
-- 真实最小 `DockerSiblingBackend`（`compute/backends/docker.py`）：宿主机侧通过
-  `docker` / `sudo -n docker` 驱动 **sibling** 容器；**不**把 docker.sock 挂进
-  agent 容器；无 `--privileged` / 无 host network；`--cap-drop ALL` +
-  `no-new-privileges`。
-- 镜像：`LeaseSpec.image`，否则环境变量 `RSI_RUNNER_IMAGE`（默认
-  `multivac-rsi-agent-runner:full`）。长驻单元用有限的 `--entrypoint sleep <N>`（N = 租约时长+600s，可由可选的 `placeholder_max_s` 进一步压低，见 `multivac_rsi.compute.placeholder`），
-  随后 `exec` / `docker cp` / `rm -f`。
-- 与现有 `WorkContainer` / `CompatibilityLayer.open_work_container` /
-  `KernelCycleImprover` 路径兼容：Host 换 backend 即可在真实 Docker 工作容器内
-  execute。
-- `usage().gpu_*` 与 `Capabilities.measures_gpu_*` 诚实为未计量（薄实现）。
-- 单测 mock argv/状态机；集成测试 `DOCKER_AVAILABLE=1` 且 daemon 可用时才跑。
+**Iteration 5 (`DockerSiblingBackend`, wired):**
+- Real minimal `DockerSiblingBackend` (`compute/backends/docker.py`): drives **sibling** containers from the host side via `docker` / `sudo -n docker`; does **not** mount `docker.sock` into the agent container; no `--privileged` and no host network; runs with `--cap-drop ALL` + `no-new-privileges`.
+- Image: `LeaseSpec.image`, falling back to environment variable `RSI_RUNNER_IMAGE` (default `multivac-rsi-agent-runner:full`). Long-lived units run a bounded `--entrypoint sleep <N>` (`N` = lease duration + 600s, optionally capped lower by `placeholder_max_s`; see module `multivac_rsi.compute.placeholder`), followed by `exec` / `docker cp` / `rm -f`.
+- Compatible with the existing `WorkContainer` / `CompatibilityLayer.open_work_container` / `KernelCycleImprover` path: swapping the backend on the Host is sufficient to execute inside a real Docker work container.
+- `usage().gpu_*` and `Capabilities.measures_gpu_*` honestly report unmeasured (thin implementation).
+- Unit tests mock `argv` and state transitions; integration tests run only when `DOCKER_AVAILABLE=1` and a daemon is reachable.
 
-### Phase 3：目标发现与开放模式
+### Phase 3: Target Discovery and Open Mode
 
-扩展 `TargetDescriptor`，但只增加真实需要的能力描述：
+Extend `TargetDescriptor` strictly with capability metadata that is genuinely needed:
 
-- 是否可观察；
-- 是否可修改；
-- 所需资源是否可用；
-- 支持哪些操作。
+- Whether it is observable;
+- Whether it is mutable;
+- Whether required resources are available;
+- Which operations are supported.
 
-不预设目标种类。代码、权重、Harness、Prompt、数据、测试流程、调度策略
-以及 RSI 过程本身，都通过兼容层注册。
+Target kinds are not pre-enumerated. Code, weights, harnesses, prompts, data, test pipelines, scheduling policies, and the RSI process itself are all registered through the compatibility layer.
 
-`FIXED` 模式只对 `OPEN` 目录做人工 allow-list 过滤。
+`FIXED` mode simply applies a human allow-list filter over the `OPEN` catalog.
 
-**Iteration 6（target capabilities，已接线）：**
-- `TargetDescriptor` 增加 `observable` / `mutable`（保留既有 `available` /
-  `operations` / `requires`）；`kind` 仍为适配器自由标签，**不是**硬编码枚举。
-- 辅助：`resources_satisfied`、`is_viable`、`select_viable_targets`、
-  `pick_selected_target`、`TargetCatalog.viable`。资源键来自兼容层
-  `resources`；`requires` 非空且资源未知时不放行。
-- `WorkplaceInitializer` / `build_inventory` 把能力字段写入
-  `.rsi/inventory.json`；`build_initial_plan` 只列出 viable（mutable +
-  resources ok）目标。
-- 可选：`KernelCycleImprover` / deprecated legacy TemplatePlan 在
-  `ImprovementPlan.meta["selected_target"]` 写入确定性首选目标 id（无 HEVAL）。
-- `FIXED` = allow-list ∩ `OPEN(available)`；单测覆盖 allow-list、OPEN、
-  resource-unavailable、旧构造兼容。
+**Iteration 6 (target capabilities, wired):**
+- `TargetDescriptor` adds `observable` / `mutable` (retaining existing `available` / `operations` / `requires`); `kind` remains a free-form adapter tag, **not** a hardcoded enum.
+- Helpers: `resources_satisfied`, `is_viable`, `select_viable_targets`, `pick_selected_target`, `TargetCatalog.viable`. Resource keys come from compatibility-layer `resources`; non-empty `requires` referencing unknown resources are rejected.
+- `WorkplaceInitializer` / `build_inventory` persist capability fields into `.rsi/inventory.json`; `build_initial_plan` lists only viable (`mutable` + resources satisfied) targets.
+- Optional: `KernelCycleImprover` / deprecated legacy `TemplatePlan` record a deterministic preferred target ID in `ImprovementPlan.meta["selected_target"]` (no HEVAL).
+- `FIXED` = allow-list ∩ `OPEN(available)`; unit tests cover allow-list, `OPEN`, resource-unavailable, and backward-compatible constructors.
 
-### Phase 4：三块内核的实际运行器
+### Phase 4: Concrete Runners for the Three-Block Kernel
 
-将三块从概念协议变成可替换的运行单元：
+Turn the three blocks from conceptual protocols into replaceable runtime units:
 
 ```text
 Execute
@@ -195,169 +146,124 @@ Execute
   → Brainstorm / Reflect / Improve
 ```
 
-**部分完成（iteration 1）：** observe 默认 `WorkspaceObserver`；improve 侧
-Host InnerLoop 脚手架仍可接线（deprecated KeepGoal / legacy TemplatePlan），
-但**产品主路径是 harness 自由探索**，不依赖 Host 代写下一轮。块之间用
-`Observation` / `ImprovementPlan` 衔接；实现仍可替换。
+**Partially complete (Iteration 1):** `observe` defaults to `WorkspaceObserver`; on the `improve` side, Host `InnerLoop` scaffolding can still be wired (deprecated `KeepGoal` / legacy `TemplatePlan`), but **the primary product path is free exploration inside the harness**, without relying on the Host to author the next turn. Blocks hand off via `Observation` / `ImprovementPlan`; implementations remain replaceable.
 
-**部分完成（iteration 2–4）：** work-container execute / checks 已接线；control-host
-`:full` smoke 已通过；cycle 历史持久化到 `.rsi/cycles.jsonl` 供多轮 inspect；
-默认 `WorkplaceInitializer` 搭建 agent workplace 并产出首轮 plan。
+**Partially complete (Iterations 2–4):** Work-container execute and checks are wired; control-host `:full` smoke passed; cycle history persists to `.rsi/cycles.jsonl` for multi-turn inspection; default `WorkplaceInitializer` scaffolds the agent workplace and produces the initial plan.
 
-剩余：在隔离 work-container / control-host `:full` 中跑非 stub 执行器的端到端改进闭环（Iteration 5 已提供宿主机 DockerSiblingBackend；端到端非 stub 仍依赖 control-host 镜像与密钥）。
+Remaining: Running an end-to-end improvement closed loop with a non-stub executor inside an isolated work-container / control-host `:full` (Iteration 5 provides the host-side `DockerSiblingBackend`; end-to-end non-stub runs still depend on control-host images and credentials).
 
-### Phase 5：递归 RSI
+### Phase 5: Recursive RSI
 
-增加递归 Subject 包装：
+Add a recursive Subject wrapper:
 
 ```text
-Level 0：改进目标算法或 Agent
-Level 1：改进 Level 0 的工作流程
-Level 2：改进 Level 1 的改进过程
-Level n：改进 Level n-1 的 RSI 过程
+Level 0: Improve the target algorithm or Agent
+Level 1: Improve Level 0's workflow
+Level 2: Improve Level 1's improvement process
+Level n: Improve Level n-1's RSI process
 ```
 
-每层复用相同的初始化和三块内核。高层是否保存和观察低层的哪些结果，
-由高层 agent 自己决定；平台只提供可选的访问通道。
+Every level reuses the same initialization and three-block kernel. Whether and which lower-level results a higher level saves and observes is decided by the higher-level agent itself; the platform provides only optional access channels.
 
-**Iteration 7（RecursiveSubject，已接线）：**
-- `multivac_rsi.recursive.RecursiveSubject`：把下层 `Improver`（通常是
-  `KernelCycleImprover`）包装成可改进目标 + 同构 Executor；**不**另起第二套
-  loop 语义。
-- 高层 Execute = 最多 `child_cycles` 次 child `step`；可选通道
-  `read_child_cycles` 读下层 `.rsi/cycles.jsonl`（用不用由高层 agent 决定）。
-- `TargetDescriptor` 自由 `kind`（默认 `rsi-process`）；`TargetCatalog.register` /
-  FIXED allow-list 可含递归 subject id。
-- 深度上限 `max_depth`（默认 2）；父 `BudgetView` 在每个 child step 前闸门；
-  不请求 HEVAL、不向 child workplace 注入 host secrets（沿用既有规则）。
-- `KernelCycleImprover(executor=subject)` 复用同一 Improver 形状；
-  `ThreeBlockKernel(subject, …)` 亦可直接接线。
-- **E2E 一层证成（2026-09-18，PM 排队③）**：
+**Iteration 7 (`RecursiveSubject`, wired):**
+- `RecursiveSubject` in module `multivac_rsi.recursive`: wraps a lower-level `Improver` (typically `KernelCycleImprover`) as both an improvable target and an isomorphic `Executor`; does **not** introduce a second set of loop semantics.
+- Higher-level `Execute` = up to `child_cycles` invocations of child `step`; optional channel `read_child_cycles` reads the lower level's `.rsi/cycles.jsonl` (used at the higher-level agent's discretion).
+- Free-form `TargetDescriptor.kind` (default `rsi-process`); `TargetCatalog.register` and `FIXED` allow-lists can include recursive subject IDs.
+- Depth cap `max_depth` (default 2); parent `BudgetView` gates every child step before execution; requests no HEVAL and injects no host secrets into the child workplace (following existing rules).
+- `KernelCycleImprover(executor=subject)` reuses the identical `Improver` shape; `ThreeBlockKernel(subject, ...)` can also be wired directly.
+- **Single-level E2E verification (2026-09-18, PM queue #3)**:
   `bash scripts/e2e-recursive-rsi-smoke.sh` →
-  `artifacts/recursive-rsi-smoke/`。
-  **已证**：L0=`KernelCycleImprover(HarnessExecutor("stub"))` 被
-  `RecursiveSubject` 包装后，由 L1 `KernelCycleImprover(executor=subject)`
-  跑通「上层 1 cycle 包下层 child steps」；`read_child_cycles` 观察通道已用；
-  L1 写出 `.rsi/l1_meta_improve.json` 痕迹；主路径仍为 HarnessExecutor。
-  **未证**：跨层改写下层 Improver 流程/配置、level≥2 真栈、live CLI、
-  真 rjob / control-host。单元测试：`tests/test_recursive_subject.py`。
+  `artifacts/recursive-rsi-smoke/`.
+  **Evidenced**: L0 = `KernelCycleImprover(HarnessExecutor("stub"))` wrapped by `RecursiveSubject` and driven by L1 `KernelCycleImprover(executor=subject)` completed "1 outer cycle wrapping inner child steps"; the `read_child_cycles` observation channel was exercised; L1 wrote the `.rsi/l1_meta_improve.json` trace; the main path remains `HarnessExecutor`.
+  **Not evidenced**: Cross-level rewriting of lower-level `Improver` flow/configuration, real stacks at level ≥ 2, live CLI, or real rjob / control-host runs. Unit tests: `tests/test_recursive_subject.py`.
 
-### Phase 6：兼容层适配器与分块编译
+### Phase 6: Compatibility-Layer Adapters and Block Compilation
 
-将逻辑工作流编译成物理执行计划：
+Compile logical workflows into physical execution plans:
 
-- 本地进程；
-- Docker/容器；
-- GPU 训练任务；
-- Slurm/rjob/k8s 作业；
-- 远程训练或推理 API；
-- 人工确认节点。
+- Local processes;
+- Docker / containers;
+- GPU training jobs;
+- Slurm / rjob / k8s jobs;
+- Remote training or inference APIs;
+- Human confirmation gates.
 
-跨介质使用 adapter-defined message 或 artifact reference；同介质步骤可以
-融合或拆分。适配器必须诚实声明能力，不满足时明确拒绝，不静默降级。
+Cross-medium transitions use adapter-defined messages or artifact references; same-medium steps can be fused or split. Adapters must declare capabilities honestly and fail explicitly when requirements cannot be met—no silent degradation.
 
-**Iteration 8（plan compile，已接线）：**
-- `multivac_rsi.plan_compile`：`LogicalCycleIntent` → `ExecutionPlan` /
-  `PlanStep` via `compile_cycle_plan(...)`；步骤形如
-  open_work → execute_harness → observe_checks → reflect_improve →
-  persist_cycle（可选 human_confirm / cross-medium transfer）。
-- 输入：逻辑三块偏好 + 可用 `ComputeBackend`/`Capabilities` +
-  NetworkMode / image / gpu；输出绑定 `backend_id`
-  （`Capabilities.name`）。
-- **拒绝明确**：请求的 medium 缺失或不具备
-  `supports("lifecycle")` 时抛 `MediumUnsupportedError`；默认
-  **不**静默 Docker→local / rjob→local（`allow_fallback=True` 才可换）。
-- Stub 后端（rjob / slurm / k8s / …）诚实
-  `supports("lifecycle") is False`；LocalProcess / DockerSibling 为 True。
-- 薄封装：`Host.compile_cycle_plan(...)`；随后仍走既有
-  `InnerLoop` / `WorkContainer` / `KernelCycleImprover`，不重写内核。
-- 不请求 HEVAL。
+**Iteration 8 (plan compile, wired):**
+- Module `multivac_rsi.plan_compile`: compiles `LogicalCycleIntent` → `ExecutionPlan` / `PlanStep` via `compile_cycle_plan(...)`; steps follow
+  `open_work → execute_harness → observe_checks → reflect_improve → persist_cycle` (with optional `human_confirm` / cross-medium transfer).
+- Inputs: logical three-block preferences + available `ComputeBackend`/`Capabilities` + `NetworkMode` / image / GPU; outputs bind `backend_id` (`Capabilities.name`).
+- **Explicit rejection**: raises `MediumUnsupportedError` when a requested medium is missing or lacks `supports("lifecycle")`; does **not** silently fall back from Docker→local or rjob→local by default (requires `allow_fallback=True`).
+- Stub backends (`rjob` / `slurm` / `k8s` / ...) honestly report `supports("lifecycle") is False`; `LocalProcess` and `DockerSibling` report `True`.
+- Thin wrapper: `Host.compile_cycle_plan(...)`; execution subsequently runs through the existing `InnerLoop` / `WorkContainer` / `KernelCycleImprover` without rewriting the kernel.
+- Requests no HEVAL.
 
-### Phase 7：验证与迁移
+### Phase 7: Verification and Migration
 
-- 为工作容器、初始化、目标目录和三块内核补充 conformance tests；
-- 保证现有 toy 示例和旧 `Improver` API 继续可用；
-- 为至少一个本地 CPU、一个 GPU 假后端和一个远程 API stub 提供适配器示例；
-- 逐步把现有 host-owned Artifact/Archive/Ledger 服务降级为可选能力；
-- 完成 agent process 在工作容器中的端到端运行后，再考虑删除旧路径。
+- Add conformance tests covering work containers, initialization, target catalogs, and the three-block kernel;
+- Keep existing toy examples and the legacy `Improver` API working;
+- Provide adapter examples for at least one local CPU backend, one fake GPU backend, and one remote API stub;
+- Gradually demote existing host-owned Artifact/Archive/Ledger services to optional capabilities;
+- Defer removing legacy paths until end-to-end execution of the agent process inside a work container is complete.
 
-**Iteration 9（conformance + adapter examples，已接线）：**
-- `multivac_rsi.conformance.assert_platform_conformance(host_factory)`：checklist 覆盖
-  WorkContainer、WorkplaceInitializer、TargetCatalog/TargetDescriptor、
-  ThreeBlockKernel / KernelCycleImprover，以及经典 `Improver.step`（无
-  KernelCycleImprover）。Pytest 入口：`tests/test_conformance_platform.py`。
-- 适配器示例文档：`docs/ADAPTER_EXAMPLES.md`（LocalProcessBackend CPU、
-  `tests/fakes.FakeGpuBackend`、`TrainingApiBackend` / rjob 等远程 stub）。
-- 文档将 Artifact / Archive / Ledger 标为 **host-owned optional**；**不**删除
-  旧路径（等 agent-in-container e2e 更扎实后再考虑）。
-- 后端级验收仍见 `tests/conformance/test_backend_conformance.py`。
+**Iteration 9 (conformance + adapter examples, wired):**
+- `assert_platform_conformance(host_factory)` in module `multivac_rsi.conformance`: checklist covers `WorkContainer`, `WorkplaceInitializer`, `TargetCatalog`/`TargetDescriptor`, `ThreeBlockKernel` / `KernelCycleImprover`, and classic `Improver.step` (without `KernelCycleImprover`). Pytest entry point: `tests/test_conformance_platform.py`.
+- Adapter examples documentation: `docs/ADAPTER_EXAMPLES.md` (`LocalProcessBackend` CPU, `tests/fakes.FakeGpuBackend`, `TrainingApiBackend` / `rjob` and other remote stubs).
+- Documentation marks Artifact / Archive / Ledger as **host-owned optional**; legacy paths are **not** deleted yet (deferred until agent-in-container E2E is further solidified).
+- Backend-level conformance remains in `tests/conformance/test_backend_conformance.py`.
 
-**Iteration 10（control-host `:full` 非 stub Option A，收口进展 2026-09-17）：**
-- **模型侧可信 connect（已证）**：`artifacts/option-a-codex-model-connect/` —
-  `model_initiated_gate_ops=true`，`last_connect_credible=true`，
-  `lease_id=lease-c40629aa8214`，`initiated_from=model-via-multivac-rsi-cli`；
-  gate_audit 含 request→wait→connect→release。复现：
-  `RSI_CODEX_SANDBOX=danger-full-access STEPS=1 bash scripts/e2e-option-a-nonstub-smoke.sh`。
-- **沙箱残留**：`workspace-write` 对 `agent.gate.sock` AF_UNIX connect → EPERM；
-  验收暂用 `danger-full-access`（仍是模型 CLI，非 ConnectCli）。
-- 通道：Mac → `control-host` → `sudo docker` 跑 `multivac-rsi-agent-runner:full`。
-- 脚本：`scripts/e2e-option-a-nonstub-smoke.sh` + `e2e_option_a_nonstub_smoke.py`
-  （**默认 `HARNESS=codex`**；`RSI_PROMPT` 可注入；codex 超时默认抬到 ≥600s）。
-- **bwrap 进镜像**：`vendor/bin/bwrap` → `/opt/harness/bin/bwrap`；烟测对 codex 加
-  `--cap-add=SYS_ADMIN --security-opt seccomp=unconfined`。独立 ping：Codex
-  `workspace-write` 可写文件（hello.txt）。手测：bwrap 内 `multivac-rsi lease request`
-  可打到 workspace 内 gate socket 并写入 `gate_audit.jsonl`。
-- **可观测性**：Host `gate_audit.jsonl`；`last_connect` 抄到 artifacts；summary
-  字段 `model_initiated_gate_ops` / `last_connect_credible`（空 `lease_id` 不算证成）。
-- **skill/prompt**：`multivac-rsi-compute` 种子到 stub/opencode/codex；Codex `AGENTS.md`
-  + prompt 提醒；gate socket 放到 `workspace/.rsi/agent.gate.sock`（沙箱可见）。
-- **Codex UDS**：根因是 `workspace-write` 默认 `network_access=false` 时 seccomp 拒绝 `connect(2)`（EPERM）。最小放宽：保持 `workspace-write` + `sandbox_workspace_write.network_access=true`（见 `docs/CODEX_SANDBOX_GATE.md`）；不再默认 `danger-full-access`。Smoke 去掉 `do_connect.sh` 脚手架，改为逐步 `multivac-rsi` CLI。
-- **强化中（模型侧）：workspace `.rsi/do_connect.sh` + 更强 AGENTS/prompt；
-  禁止空 `lease_id` 伪证；codex turn timeout ≥900s；summary 含 reproduce。
-- **诚实缺口**：若 artifacts 仍 `last_connect_credible=false`，写明原因与下一步；
-  ConnectCli 非主路径；**不宣称** DockerSibling / 真 rjob。
+**Iteration 10 (control-host `:full` non-stub Option A, convergence progress 2026-09-17):**
+- **Credible model-side connect (evidenced)**: `artifacts/option-a-codex-model-connect/` — `model_initiated_gate_ops=true`, `last_connect_credible=true`, `lease_id=lease-c40629aa8214`, `initiated_from=model-via-multivac-rsi-cli`; `gate_audit` records `request→wait→connect→release`. Reproduction: `RSI_CODEX_SANDBOX=danger-full-access STEPS=1 bash scripts/e2e-option-a-nonstub-smoke.sh`.
+- **Sandbox residual**: `workspace-write` AF_UNIX `connect` to `agent.gate.sock` fails with `EPERM`; acceptance temporarily used `danger-full-access` (still model CLI, not `ConnectCli`).
+- Channel: Mac → `control-host` → `sudo docker` running `multivac-rsi-agent-runner:full`.
+- Scripts: `scripts/e2e-option-a-nonstub-smoke.sh` + `e2e_option_a_nonstub_smoke.py` (**defaults to `HARNESS=codex`**; `RSI_PROMPT` injectable; Codex timeout raised to ≥600s by default).
+- **`bwrap` baked into image**: `vendor/bin/bwrap` → `/opt/harness/bin/bwrap`; smoke test adds `--cap-add=SYS_ADMIN --security-opt seccomp=unconfined` for Codex. Standalone ping: Codex `workspace-write` can write files (`hello.txt`). Manual test: inside `bwrap`, `multivac-rsi lease request` reaches the workspace gate socket and appends to `gate_audit.jsonl`.
+- **Observability**: Host `gate_audit.jsonl`; `last_connect` copied into artifacts; summary fields `model_initiated_gate_ops` / `last_connect_credible` (an empty `lease_id` does not count as verification).
+- **Skill/prompt**: `multivac-rsi-compute` seeded into `stub`/`opencode`/`codex`; Codex `AGENTS.md` + prompt reminder; gate socket placed at `workspace/.rsi/agent.gate.sock` (visible inside the sandbox).
+- **Codex UDS**: Root cause was `workspace-write` defaulting to `network_access=false`, under which seccomp rejects `connect(2)` (`EPERM`). Minimal relaxation: keep `workspace-write` + `sandbox_workspace_write.network_access=true` (see `docs/CODEX_SANDBOX_GATE.md`); `danger-full-access` is no longer the default. Smoke test removed the `do_connect.sh` scaffolding in favor of step-by-step `multivac-rsi` CLI calls.
+- **Hardening in progress (model side)**: workspace `.rsi/do_connect.sh` + stronger `AGENTS.md`/prompt; disallow false verification with empty `lease_id`; Codex turn timeout ≥900s; summary includes reproduction command.
+- **Honest gaps**: When artifacts still show `last_connect_credible=false`, document the cause and next steps; `ConnectCli` is not the primary path; **no claims** of `DockerSibling` or real `rjob` here.
 
-**Phase 7
-**Phase 7 剩余（推迟）：**
-- 删除 / 拆出旧 host Artifact·Archive·Ledger 强制路径；
-- 非 stub harness 稳定证成 **模型主动** 全流程（审计已有；需持续跑通）；
-- DockerSibling 在有 Docker 的宿主机上的真隔离 e2e；
-- 生产级 rjob / Slurm / k8s 适配器填空（stubs 已诚实拒绝 lifecycle；真 rjob 另授）。
+**Phase 7 Remaining (Deferred):**
+- Remove or extract legacy mandatory Host Artifact / Archive / Ledger paths;
+- Consistently verify the **model-initiated** full lifecycle under non-stub harnesses (auditing exists; sustained green runs still needed);
+- True isolated `DockerSibling` E2E on a Docker-capable host;
+- Production-grade `rjob` / `Slurm` / `k8s` adapters (stubs already honestly refuse `lifecycle`; real `rjob` authorized separately below).
 
-## v1 的明确边界
+## Explicit Boundaries for v1
 
-v1 不要求：
+v1 does not require:
 
-- agent 必须保存所有执行结果；
-- 平台统一管理 agent 的 memory 或日志；
-- 所有领域使用同一套测试指标；
-- 所有改进对象都必须支持权重训练；
-- MetaRSI 式固定三层结构；
-- 生产级 Docker/Slurm/rjob 实现立即完成。
+- Agents to save every execution result;
+- Centralized platform management of agent memory or logs;
+- A uniform set of test metrics across all domains;
+- Every improvement target to support weight training;
+- A fixed MetaRSI-style three-tier hierarchy;
+- Immediate completion of production-grade Docker/Slurm/rjob backends.
 
-v1 必须保证：
+v1 must guarantee:
 
 ```text
-兼容层能够提供工作环境和能力视图
-agent 能完成初始化
-三块内核能够循环运行
-外部目标评测保持 agent 不可见
-开放/固定对象策略能够生效
-旧基础设施和测试不回归
+The compatibility layer provides a working environment and capability view
+The agent can complete initialization
+The three-block kernel can execute iteratively
+External goal evaluation remains invisible to the agent
+OPEN and FIXED target policies are enforced
+Existing infrastructure and tests do not regress
 ```
 
-## 当前设计共识（思想层）
+## Current Design Consensus (Conceptual Layer)
 
-- RSI 核心保持极简，只表达“初始化、执行、测试/观察、头脑风暴/反思/改进”的循环语义。
-- agent 在兼容层供给的隔离工作容器中，整理已有资源并自行搭建工具、测试和工作流。
-- 平台提供现实能力入口，不替 agent 规定记录、记忆、测试或持久化方式。
-- 改进对象保持开放；人工固定对象只是开放对象集合的限制配置。
-- agent 可以自造镜像并运行 Docker，但必须在隔离 builder/runtime 中完成，不能接触真实环境或宿主机 Docker 权限。
-- rjob、沙盒、本地进程等只是不同的物理执行适配器；逻辑内核与物理分块保持分离。
-- 人设定目标，agent 使用内部测试迭代，隐藏外部评测负责最终目标判断。
-- 任意一层 RSI 的过程都可以成为更高一层 RSI 的观察和改进对象。
-- Agent Runner 的 harness 可插拔且必须开源（例如 DeepSeek Harness、Codex）；
-  平台不绑定单一 harness 产品，只提供隔离边界与 host 通道。
+- The RSI core stays minimal, expressing only the cyclic semantics of "initialize, execute, test/observe, brainstorm/reflect/improve".
+- Inside an isolated work container provisioned by the compatibility layer, the agent organizes available resources and sets up its own tools, tests, and workflows.
+- The platform provides entry points to real-world capabilities without prescribing how the agent records, remembers, tests, or persists state.
+- Improvement targets remain open; human-specified fixed targets are merely a restriction configuration over the open target set.
+- An agent may build images and run Docker containers, provided this happens inside an isolated builder/runtime with no access to the real host environment or host Docker privileges.
+- `rjob`, sandboxes, local processes, and similar mechanisms are simply distinct physical execution adapters; the logical kernel remains decoupled from physical partitioning.
+- Humans define the goal, the agent iterates using internal tests, and hidden external evaluation renders the final judgment on goal attainment.
+- The RSI process at any level can serve as the observation and improvement target for a higher RSI level.
+- The Agent Runner harness is pluggable and must be open-source (e.g., DeepSeek Harness, Codex); the platform does not lock into a single harness product, providing only isolation boundaries and Host channels.
 
 
 ## Resource ceilings (Host gate, 2026-09-17 / 2026-09-19)
@@ -369,9 +275,9 @@ agent 能完成初始化
 - Tests: `tests/test_resource_limits.py`, `tests/test_deploy_handover.py`
 - Real rjob Harness smoke may use gpu=0 or gpu=1 per lease (2026-09-18)
 
-## Real rjob via AgentGate (authorized 2026-09-17)
+## Real rjob via Unified Gate (`AgentGate`, authorized 2026-09-17)
 
-- Adapter: `multivac_rsi.compute.backends.rjob_rlaunch.RjobRlaunchBackend` (registry `rjob`)
+- Adapter: `RjobRlaunchBackend` in module `multivac_rsi.compute.backends.rjob_rlaunch` (registry `rjob`)
 - Contract: `docs/ADAPTER_CONTRACT.md`; safety: `docs/TEST_SAFETY.md`
 - Red-line: `project_gpu` / gpu≤1 / zero mounts / ROLL_0722 / enable-sshd / destroy after smoke
 - Host CLI smoke: `bash scripts/e2e-real-rjob-gate-smoke.sh` → `artifacts/real-rjob-gate-smoke/` (passed 2026-09-17)
@@ -379,4 +285,3 @@ agent 能完成初始化
 - Stub remains `rjob-stub` (`supports("lifecycle") is False`); mock-rjob unchanged
 - **Harness main path evidenced:** `artifacts/real-rjob-harness-smoke/` (lease-82c3cac42419; residual: HOSTNAME/NO_GPFS probe text harvest)
 - **Never claimed without new auth:** GPFS mounts, GPU>1, HEVAL/JUDGE paths, holding workers without approval. GPU=1 is authorized (2026-09-18); GPU>1 is not.
-

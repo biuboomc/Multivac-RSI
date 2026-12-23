@@ -1,41 +1,39 @@
-# 架构说明
+# Architecture Notes
 
-> 历史设计快照。文中InnerLoop、旧兼容API等已删除；当前正式职责见
-> [平台架构](PLATFORM_ARCHITECTURE.md)和[整理清单](REPOSITORY_RESTRUCTURING.md)。
+> Historical design snapshot. `InnerLoop` and legacy compatibility APIs mentioned here have since been removed; for current authoritative component responsibilities, see
+> [Platform Architecture](PLATFORM_ARCHITECTURE.md) and [Repository Restructuring](REPOSITORY_RESTRUCTURING.md).
 
-本文只讲这个仓库覆盖的部分：内循环 agent 可见层 + 算力兼容层。整体 27 个组件的划分、外循环设计见前置设计文档。
+This document covers only the scope implemented in this repository: the inner-loop agent-visible layer and the compute compatibility layer. For the full 27-component decomposition and outer-loop design, see the upstream design documents.
 
-当前 v1 的 RSI 内核抽象见 `RSI_CORE.md`：初始化由 agent 在供给的工作容器中
-重组已有资源，随后循环执行“执行 → 测试/观察 → 头脑风暴/反思/改进计划”。
-兼容层协议见 `COMPATIBILITY_PROTOCOL.md`；它只声明现实能力和可见目标，并
-提供工作容器，不规定 agent 如何搭建自己的记录、测试或工作流。
+For the current v1 RSI kernel abstraction, see `RSI_CORE.md`: during initialization, the agent reorganizes pre-existing resources inside a provisioned working container, and subsequently iterates through "execute -> test/observe -> brainstorm/reflect/improvement plan".
+For the compatibility-layer protocol, see `COMPATIBILITY_PROTOCOL.md`; it declares only concrete environment capabilities and visible objectives while supplying a working container, without prescribing how the agent structures its own logging, testing, or workflow.
 
 > **Phase 7 note:** `ArtifactStore` / `Archive` / `Ledger` are **host-owned optional** services. They remain available on `Host` for compatibility; they are not RSI-kernel requirements. Old paths are kept until agent-in-container e2e is solid. Adapter pointers: `docs/ADAPTER_EXAMPLES.md`.
 
-## 1. 设计方法
+## 1. Design methodology
 
-先列出 agent 需要什么，再逐项判定由谁提供：
+First list everything an agent needs, then assign ownership item by item:
 
-- **H（human）**：Task Spec、隐藏评测集、审计规则、密钥、镜像、GPU 型号……写在 `TaskSpec` 里，agent 只看到 `AgentTaskView`。
-- **A（agent）**：任务内容、成功标准、课程、内验证器定义 —— 对应 `env.exec`、`verify.register`、父节点选择（采样器只是工具）。
-- **X（agent 决定内容，host 执行/验证/记录）**：这一类直接变成类型化接口 —— `archive.submit`、`verify.run`、`train`、`infer`、`env.exec`、`compute.request`、`feedback.last`、`budget.remaining`、`archive.rollback`。
-- **C（可配置实验变量）**：`FeedbackGranularity`、`ComputeMode`、role→policy 表中的 GPU 上限/网络模式等。
+- **H (human)**: Task Spec, hidden evaluation splits, audit rules, secrets, container images, GPU models, etc.—authored in `TaskSpec`, while the agent sees only `AgentTaskView`.
+- **A (agent)**: Task payload, success criteria, curriculum, and inner-verifier definitions—corresponding to `env.exec`, `verify.register`, and parent-node selection (the sampler is merely a tool).
+- **X (agent decides content; host executes, verifies, and records)**: Turned directly into typed interfaces—`archive.submit`, `verify.run`, `train`, `infer`, `env.exec`, `compute.request`, `feedback.last`, `budget.remaining`, and `archive.rollback`.
+- **C (configurable experimental variables)**: `FeedbackGranularity`, `ComputeMode`, GPU ceilings and network modes in the `role -> policy` table, etc.
 
-## 2. 两条边界在代码中的位置
+## 2. Where the two boundaries live in code
 
-| 边界 | 强制点 | 机制 |
+| Boundary | Enforcement point | Mechanism |
 |---|---|---|
-| 执行 | `LeaseSpec` 数据类 | 没有 network / mounts / env / privileged 字段，agent 无法表达这些请求 |
-| 执行 | `PolicyGateway.request` | requester=AGENT 时 role 必须在 `agent_requestable`；GPU ≤ role 上限；并发/次数配额；密钥由 `SecretStore` 注入 |
-| 执行 | `Capabilities.unsupported` | 后端声明不满足策略 → `REJECTED(code=capability)`，不降级 |
-| 执行 | `PolicyGateway._merge_env` | agent env 不能覆盖策略 env；`MULTIVAC_RSI_* / OPENAI_* / AWS_* / SSH_*` 等前缀直接丢弃 |
-| 执行 | `Session._check` | worker 会话命令黑名单，整行 + 每个 token + 每个分段都查；先记账再执行 |
-| 执行 | `ArtifactClient` | agent 只拿 `ArtifactRef`，`resolve()` 不暴露；`add_path` 限于 workspace |
-| 信息 | `TaskSpec.agent_view` | 去掉 `hidden`、`roles`、审计配置 |
-| 信息 | `Archive._project` | `outer_score` 仅 AGGREGATE/PER_ITEM 可见，`outer_per_item` 仅 PER_ITEM，`verdict_reason` 永不可见 |
-| 信息 | `FeedbackChannel._project` | 同一份 host 数据按粒度投影；BIT 是相对"此前最佳"的真 1 bit |
+| Execution | `LeaseSpec` dataclass | Contains no `network`, `mounts`, `env`, or `privileged` fields, so the agent cannot express those requests |
+| Execution | `PolicyGateway.request` | When `requester=AGENT`, `role` must be in `agent_requestable`; `GPU <= role` ceiling; concurrency and total-count quotas enforced; secrets injected from `SecretStore` |
+| Execution | `Capabilities.unsupported` | Backend capabilities fail to satisfy policy -> `REJECTED(code=capability)`, never downgraded |
+| Execution | `PolicyGateway._merge_env` | Agent `env` cannot override policy `env`; prefixes such as `MULTIVAC_RSI_*`, `OPENAI_*`, `AWS_*`, and `SSH_*` are stripped outright |
+| Execution | `Session._check` | Worker session command denylist checked across the full line, every token, and every pipeline/compound segment; recorded in the ledger before execution |
+| Execution | `ArtifactClient` | Agent receives only `ArtifactRef`; `resolve()` is not exposed; `add_path` is confined to the workspace |
+| Information | `TaskSpec.agent_view` | Strips `hidden`, `roles`, and audit configuration |
+| Information | `Archive._project` | `outer_score` visible only under `AGGREGATE` / `PER_ITEM`, `outer_per_item` visible only under `PER_ITEM`, and `verdict_reason` never visible |
+| Information | `FeedbackChannel._project` | Projects the same host data according to configured granularity; `BIT` is a true 1-bit comparison relative to "previous best" |
 
-## 3. 租约生命周期
+## 3. Lease lifecycle
 
 ```
 REQUESTED ─► QUEUED ─► PROVISIONING ─► READY ⇄ RUNNING ─► COLLECTING ─► RELEASED
@@ -46,30 +44,30 @@ REQUESTED ─► QUEUED ─► PROVISIONING ─► READY ⇄ RUNNING ─► COLL
             FAILED       KILLED
 ```
 
-- `LeaseRecord.durations()` 从状态历史算出 `(queued_s, provisioning_s, held_s)`；`held_s` = 进入 READY 到终态。
-- `Budget.charge_lease(receipt)`：`infra_failure=True` 时记 `INFRA_FAILURE, charged=False`，不扣 GPU 秒；否则扣 `held_s × gpu`。
-- `PolicyGateway.sweep()` 周期性执行：READY 后超时 → `TIMEOUT`（计费）；WORKER 空闲超过 `idle_gpu_release_s` → `KILLED`（计费）。空闲量优先取后端 `usage().gpu_idle_s`，后端不计量时退化为会话无命令时长。
+- `LeaseRecord.durations()` computes `(queued_s, provisioning_s, held_s)` from the state transition history, where `held_s` spans from entering `READY` to reaching a terminal state.
+- `Budget.charge_lease(receipt)`: when `infra_failure=True`, records `INFRA_FAILURE, charged=False` without deducting GPU-seconds; otherwise deducts `held_s * gpu`.
+- `PolicyGateway.sweep()` runs periodically: leases exceeding timeout after `READY` transition to `TIMEOUT` (charged); `WORKER` leases idle longer than `idle_gpu_release_s` transition to `KILLED` (charged). Idle time prefers the backend's `usage().gpu_idle_s`, falling back to time elapsed without session commands when unmeasured by the backend.
 
-## 4. 兼容层契约
+## 4. Compatibility-layer contract
 
-见 `src/multivac_rsi/compute/backend.py` 模块 docstring。要点：
+See the module docstring in `src/multivac_rsi/compute/backend.py`. Key rules:
 
-1. `capabilities()` 必须诚实；网关拒绝而非适配。
-2. `provision(ResolvedLease)` 收到的是 spec + policy 合并后的结果；适配器必须应用它声明支持的全部策略字段，不得自行增加挂载/网络/环境变量。
-3. `copy_out` 找不到路径抛 `FileNotFoundError`（agent 的错，租约保持 READY）；只有基础设施问题才抛 `BackendError`（租约转 FAILED，不计费）。
-4. `usage()` 未测量的量返回 `None`。
-5. 会话可选：`open_channel` 返回的 `SessionChannel` 只被 `Session` 包装后交给 agent；凭据留在适配器内。
+1. `capabilities()` must be honest; the gateway rejects mismatches rather than adapting requests.
+2. `provision(ResolvedLease)` receives the merged result of `spec + policy`; the adapter must enforce every policy field it claims to support and must never add mounts, network access, or environment variables on its own.
+3. `copy_out` raises `FileNotFoundError` when a requested path is missing (an agent error; the lease remains `READY`); only infrastructure failures raise `BackendError` (transitioning the lease to `FAILED`, uncharged).
+4. `usage()` returns `None` for any unmeasured quantity.
+5. Interactive sessions are optional: a `SessionChannel` returned by `open_channel` is handed to the agent strictly after wrapping in `Session`; credentials never leave the adapter.
 
-已实现的后端见 `compute/backends/`（`local`、`docker`、`rjob_rlaunch`）；尚未实现的调度器族不提供占位类，计划编译对它们直接拒绝。
+Implemented backends live under `compute/backends/` (`local`, `docker`, `rjob_rlaunch`); unimplemented scheduler families provide no placeholder classes and are rejected outright during plan compilation.
 
-## 5. 与设计文档中"泄漏点"的对应
+## 5. Mapping to "leakage points" in the design document
 
-| 泄漏点 | 处理 |
+| Leakage point | Handling |
 |---|---|
-| GPU 型号影响结果 | `RolePolicySpec.gpu_types` 与 `Capabilities.gpu_types` 交集为空 → 拒绝 |
-| 网络隔离强度不一 | `NetworkMode` 三档，后端声明能提供哪些；策略要求的不在集合内 → 拒绝 |
-| 排队等待 | `may_queue` 声明；`QUEUED/PROVISIONING` 时间记录但不计费 |
-| 仅上传型存储 | `read_write_mounts=False` 声明；需要 rw 挂载的角色被拒 |
-| 无容器训练 API | `TrainingApiBackend` 只服务 TRAIN/INFER，`exec` 只接受动词集，`gpu_s=None` |
-| 抢占 | `status()` 返回 `PREEMPTED` → 网关转 `FAILED`，不计费 |
-| 交互式 worker 越权 | 会话黑名单 + 逐命令账本 + 出站 ssh/scp 拒绝 + GPU 空闲回收 + 制品经 `get()` 哈希入库 |
+| GPU model affects results | Empty intersection between `RolePolicySpec.gpu_types` and `Capabilities.gpu_types` -> rejected |
+| Uneven network isolation strength | Three-tier `NetworkMode`; backend declares supported modes, and any policy requirement outside that set -> rejected |
+| Queue wait time | Declared via `may_queue`; `QUEUED` / `PROVISIONING` durations are recorded but not charged |
+| Upload-only storage | Declared via `read_write_mounts=False`; roles requiring read-write mounts are rejected |
+| Containerless training API | `TrainingApiBackend` serves only `TRAIN` / `INFER`, `exec` accepts only the allowed verb set, and `gpu_s=None` |
+| Preemption | `status()` returning `PREEMPTED` -> gateway transitions lease to `FAILED`, uncharged |
+| Interactive worker privilege escalation | Session denylist + per-command ledger + outbound `ssh`/`scp` refusal + idle-GPU reclamation + artifacts hashed into store via `get()` |

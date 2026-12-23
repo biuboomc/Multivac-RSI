@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 316" width="1280" height="316" role="img" aria-labelledby="gen_t gen_d">
-<title id="gen_t">V · Generational Agent and Policy Evolution</title>
-<desc id="gen_d">Generation 0 collects diagnostic traces and rollouts; Generation 1 trains and validates LoRA/VLA checkpoints; Generation 2 inherits promoted weights.</desc>
+<title id="gen_t">IV · Generational Agent and Policy Evolution</title>
+<desc id="gen_d">Generation 0 collects diagnostic traces and rollouts; Generation 1 trains and validates model weight checkpoints; Generation 2 inherits promoted weights.</desc>
 <defs><clipPath id="gen_clip"><rect x="1" y="1" width="1278" height="314" rx="15"/></clipPath><marker id="gen_arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#64748B"/></marker><marker id="gen_arr_amb" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#B45309"/></marker><marker id="gen_arr_vio" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#6D28D9"/></marker><marker id="gen_arr_grn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#15803D"/></marker><marker id="gen_arr_teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#0F766E"/></marker></defs>
 <g clip-path="url(#gen_clip)">
 <rect x="1" y="1" width="1278" height="314" rx="15" fill="#FFFFFF"/>
@@ -9,7 +9,7 @@
 <rect x="857" y="1" width="422" height="4" fill="#B45309"/>
 </g>
 <rect x="1" y="1" width="1278" height="314" rx="15" fill="none" stroke="#CBD5E1" stroke-width="1.5"/>
-<text x="40" y="36" fill="#15803D" font-size="11.5" font-weight="700" font-family="'JetBrains Mono',SFMono-Regular,Menlo,Consolas,monospace" letter-spacing="2.0" dominant-baseline="middle">V · GENERATIONAL WEIGHT &amp; POLICY LINEAGE</text>
+<text x="40" y="36" fill="#15803D" font-size="11.5" font-weight="700" font-family="'JetBrains Mono',SFMono-Regular,Menlo,Consolas,monospace" letter-spacing="2.0" dominant-baseline="middle">IV · GENERATIONAL WEIGHT &amp; POLICY LINEAGE</text>
 <text x="40" y="66" fill="#0F172A" font-size="23" font-weight="800" font-family="-apple-system,BlinkMacSystemFont,'Inter','Segoe UI','Noto Sans SC','PingFang SC',Helvetica,Arial,sans-serif" dominant-baseline="middle">Agents and embodied policies evolve across verifiable checkpoint generations.</text>
 <rect x="40" y="96.0" width="368.0" height="166.0" rx="11" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.4"/>
 <rect x="40" y="96.0" width="5" height="166.0" rx="2.5" fill="#0F766E"/>
@@ -40,7 +40,7 @@
 <text x="926.0" y="183.0" fill="#0F172A" font-size="11" font-weight="800" font-family="'JetBrains Mono',SFMono-Regular,Menlo,Consolas,monospace" text-anchor="middle" dominant-baseline="middle">G2</text>
 <rect x="980.0" y="114.0" width="240.0" height="24.0" rx="12.0" fill="#F0FDF4" stroke="#15803D" stroke-width="1.2"/><text x="1100.0" y="126.5" fill="#15803D" font-size="10.5" font-weight="700" font-family="'JetBrains Mono',SFMono-Regular,Menlo,Consolas,monospace" text-anchor="middle" dominant-baseline="middle">Generation 2 · Upgraded Lineage</text>
 <text x="980" y="168.0" fill="#0F172A" font-size="12.8" font-weight="700" font-family="-apple-system,BlinkMacSystemFont,'Inter','Segoe UI','Noto Sans SC','PingFang SC',Helvetica,Arial,sans-serif" dominant-baseline="middle">Inherits verified checkpoint</text>
-<text x="980" y="194.0" fill="#475569" font-size="10.5" font-family="'JetBrains Mono',SFMono-Regular,Menlo,Consolas,monospace" dominant-baseline="middle">OSWorld 10% · RoboCasa 8.3%</text>
+<text x="980" y="194.0" fill="#475569" font-size="10.5" font-family="'JetBrains Mono',SFMono-Regular,Menlo,Consolas,monospace" dominant-baseline="middle">Desktop GUI 10% · 3D Robot 8.3%</text>
 <text x="980" y="228.0" fill="#64748B" font-size="10.8" font-family="-apple-system,BlinkMacSystemFont,'Inter','Segoe UI','Noto Sans SC','PingFang SC',Helvetica,Arial,sans-serif" dominant-baseline="middle">Snapshot pinned in Artifact Store</text>
 <text x="40" y="288" fill="#475569" font-size="13" font-weight="500" font-family="-apple-system,BlinkMacSystemFont,'Inter','Segoe UI','Noto Sans SC','PingFang SC',Helvetica,Arial,sans-serif" dominant-baseline="middle">Each generation binds an immutable weight or harness snapshot behind the Agent Gate, keeping multi-generation lineage auditable end to end.</text>
 </svg>

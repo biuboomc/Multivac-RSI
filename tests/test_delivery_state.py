@@ -43,11 +43,11 @@ def table_rows(heading: str) -> list[list[str]]:
 def test_the_adapted_count_per_contract_matches_the_catalog():
     by_role = counts()
     stated = {}
-    for cells in table_rows("## 一、各契约里适配的库的数量"):
+    for cells in table_rows("## 1. Adapted libraries per contract"):
         label, adapted, total = cells[0], cells[1], cells[2]
         stated[label] = (int(adapted), int(total))
-    names = {"train": "训练", "infer": "推理", "eval": "评测",
-             "perf": "性能（走评测契约）"}
+    names = {"train": "Training", "infer": "Inference", "eval": "Evaluation",
+             "perf": "Performance (via evaluation contract)"}
     expected_adapted = expected_total = 0
     for role in CONTRACTS:
         adapted = sum(count for status, count in by_role[role].items() if status in ADAPTED)
@@ -55,7 +55,7 @@ def test_the_adapted_count_per_contract_matches_the_catalog():
         assert stated[names[role]] == (adapted, total), (role, stated[names[role]], adapted, total)
         expected_adapted += adapted
         expected_total += total
-    assert stated["合计"] == (expected_adapted, expected_total), stated["合计"]
+    assert stated["Total"] == (expected_adapted, expected_total), stated["Total"]
 
 
 def test_the_locked_count_and_names_match_the_catalog():
@@ -63,12 +63,13 @@ def test_the_locked_count_and_names_match_the_catalog():
     for item in library_catalog.CATALOG:
         if item.status == "library_locked":
             by_role[item.role].add(item.id)
-    names = {"训练": "train", "推理": "infer", "评测": "eval", "性能": "perf", "基础组件": "base"}
+    names = {"Training": "train", "Inference": "infer", "Evaluation": "eval",
+             "Performance": "perf", "Base components": "base"}
     total = 0
-    locked_heading = "## 二、另外 %d 个库" % sum(
+    locked_heading = "## 2. Another %d libraries" % sum(
         1 for item in library_catalog.CATALOG if item.status == "library_locked")
     for cells in table_rows(locked_heading):
-        if cells[0] == "合计":
+        if cells[0] == "Total":
             assert int(cells[1]) == sum(len(ids) for ids in by_role.values()), cells
             continue
         role = names[cells[0]]

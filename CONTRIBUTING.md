@@ -122,7 +122,7 @@ Two things not to get wrong:
 It is in `.gitignore`, so never commit it. **The controller's snapshot needs the same metadata**, and there it is
 generated at startup from the snapshot's own `pyproject.toml` and recomputed and compared by `verify_snapshot` —
 before that existed, only one of 130 snapshots carried it by hand, and every recent successful run has run on that one
-tree. See [three kinds of registration](docs/REGISTRATIONS.md#快照里的发行版元数据是生成的不是写进去的).
+tree. See [three kinds of registration](docs/REGISTRATIONS.md#distribution-metadata-in-a-snapshot-is-generated-not-committed).
 
 ### Launching an example on your own site
 
@@ -185,4 +185,4 @@ See the [Agent Runner image](docs/AGENT_RUNNER_IMAGE.md).
 This repository **publishes no pre-built image**, and the digests in the example configurations point at this
 deployment's private registry. All build inputs are public; for the item-by-item list and the path by which external
 users obtain it, see
-[the "external acquisition path" section of the same document](docs/AGENT_RUNNER_IMAGE.md#外部获取路径本仓库不发布镜像).
+[the "external acquisition path" section of the same document](docs/AGENT_RUNNER_IMAGE.md#external-acquisition-path-this-repository-publishes-no-images).

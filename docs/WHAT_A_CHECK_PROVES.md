@@ -1,71 +1,89 @@
-# 一次检查到底证明了什么
+# What a Check Actually Proves
 
-平台里到处是「检查通过」：`--check` / `--check-plugins`、配置校验、各种 preflight、
-所有权判定。它们的价值全部取决于一件事：**通过意味着什么**。
-实测下来，「检查通过 = 这次运行能跑完」会以三种方式失效，而三种都长成同一个样子：
-**一个绿色的检查，加一次在一轮中间结束的运行。**
+"Check passed" appears everywhere across the platform: `--check` / `--check-plugins`,
+configuration validation, preflight checks, and ownership verdicts. Their entire value depends on
+one question: **what passing actually means**.
+In practice, the assumption that "check passed = this run can run to completion" fails in three
+distinct ways, and all three look identical from the outside:
+**a green check, followed by a run that terminates mid-round.**
 
-分开写，是因为发现它们要问的问题不一样。
+They are documented separately because catching each one requires asking a different question.
 
-## 一、条件太弱
+## 1. The Condition Is Too Weak
 
-检查的是必要条件的一个子集，而不是必要条件。
+The check verifies a subset of the necessary conditions rather than the necessary conditions
+themselves.
 
-* `--check-plugins` 证明了配置能解析、并发天花板（`concurrency ≤ 4`）、`max_concurrent_leases`；
-  **不**证明租约**总数**——代码里从不检查，那个数只活在一条测试里。
-  **天花板和总数是两个量**，查了前者不等于查了后者；
-* `_owner_lock` 从前只问「能不能拿到锁」，不问「多久之内」。
-  `flock(LOCK_EX)` 没有 `LOCK_NB` 时根本没有「不能」这个答案，只有「还没」。
+* `--check-plugins` proves that configuration parses, checks the concurrency ceiling
+  (`concurrency ≤ 4`), and validates `max_concurrent_leases`; it does **not** prove the **total**
+  number of leases—production code never checked it, and that bound existed only inside a single
+  test. **A concurrency ceiling and a total count are two different quantities**; checking the
+  former does not check the latter.
+* `_owner_lock` previously asked only "can the lock be acquired?", never "within how long?".
+  Calling `flock(LOCK_EX)` without `LOCK_NB` has no "cannot" outcome at all—only "not yet."
 
-**怎么发现**：问「这个检查失败的时候运行一定失败吗？反过来，运行失败的时候这个检查一定失败吗？」
-反过来不成立，条件就太弱。
+**How to spot it**: Ask, "Whenever this check fails, would the run necessarily fail? Conversely,
+whenever the run fails, would this check necessarily have failed?" If the converse fails, the
+condition is too weak.
 
-## 二、检查用的模型和运行时的行为不是一个模型
+## 2. The Check's Model Is Not the Runtime's Model
 
-检查算的是**一个**数，运行时按**另一个**算。**这一种最难发现，因为它看起来在算正确的东西。**
+The check computes **one** number while the runtime acts according to **another**. **This is the
+hardest failure mode to catch because the check looks like it is computing the right thing.**
 
-* `lease_wall_requirement` 每道题算一次 warmup 超时，而运行时是**每条 warmup 行**各一次、
-  pip 还带 3 次重试加退避——实际能到四倍以上。检查通过，租约还是会在一轮中间结束；
-* `owner_verdict` 用「有一个 pid 还存在」当「那个控制器还活着」。
-  pid 存在只证明这个 pid 没有被复用，**不证明任何进展**，于是
-  「在驱动一个 5 小时会话」和「卡在一把没有上界的锁上」是同一张图。
-  进展的唯一证据是这个进程**自己写下来的东西**——心跳。
+* `lease_wall_requirement` budgeted one warmup timeout per problem, whereas the runtime applies
+  one timeout **per warmup line** plus 3 `pip` retries with backoff—pushing actual wall time past
+  four times the estimate. The check passes, and the lease still expires mid-round.
+* `owner_verdict` treated "a PID still exists" as "that controller is still alive." PID existence
+  proves only that the PID has not been recycled; **it proves zero progress**, making "driving a
+  5-hour session" and "wedged forever on an unbounded lock" look identical. The only evidence of
+  progress is something the process **writes down itself**—a heartbeat.
 
-**结构性防线不是「保持同步」，是同一个函数**：检查和运行时必须调用同一个估计器、喂同样的输入。
-做不到的地方（估计器算不了插件代码里的循环），运行时必须把**实际消耗**记下来，
-让检查拿真实运行去校准——否则两个模型一定会漂。
+**The structural defense is not "keeping them in sync," it is sharing the exact same function**:
+the check and the runtime must call the same estimator with the same inputs. Where that is
+impossible (an estimator cannot evaluate loops inside plugin code), the runtime must record
+**actual consumption** so checks can calibrate against real runs—otherwise the two models will
+inevitably drift apart.
 
-**怎么发现**：问「运行时真正做这件事的那段代码，和检查里算它的那段，是同一段吗？」
+**How to spot it**: Ask, "Is the code that actually performs this at runtime the exact same code
+that estimates it during the check?"
 
-## 三、答案会过期
+## 3. The Answer Can Go Stale
 
-检查时为真，启动时为假。放进 check-only 的这类检查，会把「检查通过」变成一句**假承诺**，
-那比不检查更坏——不检查的时候没人以为自己被保护着。
+True at check time, false by launch time. Putting such checks into check-only mode turns "check
+passed" into a **false promise**, which is worse than not checking at all—without a check, nobody
+believes they are protected.
 
-* 设备配额：问的是集群，而检查到启动之间别人就把它用掉了；
-* registry 可达性、磁盘余量：同理。
+* Device quota: queries the cluster, where another user can consume the quota between check and
+  launch;
+* Registry reachability and free disk space: the exact same problem.
 
-所以 **check-only 里只许放答案不会在检查和启动之间改变的检查**。这一条同时给出了取舍：
+Therefore, **check-only mode may contain only checks whose answers cannot change between check
+time and launch time**. That rule directly settles the boundary:
 
-| | 放进 check-only | 为什么 |
+| Category | Put in check-only? | Why |
 |---|---|---|
-| 纯算术（租约总数、墙钟余量） | **放** | 配置 + 任务包就能算，不申请任何资源，答案不会变 |
-| 配置属性（镜像是否按 digest 钉住、申请量是否在所选 profile **声明的**能力内） | **放** | 配置对配置，不联网 |
-| 外部状态（配额、能不能拉镜像、磁盘） | **不放** | 答案会过期；归 placement 这类有名字的运行时结局（`placement_timeout`） |
+| Pure arithmetic (total leases, wall-clock headroom) | **Yes** | Computed from configuration + task package alone without acquiring resources; the answer cannot change |
+| Configuration properties (whether images are pinned by digest, whether requested resources fit within the selected profile's **declared** capabilities) | **Yes** | Config-against-config, zero network calls |
+| External state (quotas, whether an image can be pulled, free disk space) | **No** | Answers expire; belongs to named runtime outcomes such as placement (`placement_timeout`) |
 
-## 四、顺带一条：`required == wall_s` 不是「刚刚好」
+## 4. Corollary: `required == wall_s` Is Not "Just Enough"
 
-`required` 是模型算出来的**估计**，墙钟是**硬上限**。两者相等时，这个检查实际断言的是
-「我的模型精确无误」——任何方差都会越界。所以余量不是保险，是**承认 required 是个估计**；
-它必须在代码里、有名字、可配置。只活在测试里的余量等于没有余量，
-这和「测试钉住了代码该推导的东西」是同一个毛病（见第一节的租约总数）。
+`required` is a model-computed **estimate**; wall-clock limit is a **hard ceiling**. When the two
+are equal, the check is effectively asserting "my model has zero error"—any variance will breach
+the ceiling. Headroom is therefore not optional insurance; it is **acknowledging that `required`
+is an estimate**. It must live in production code, have a name, and be configurable. Headroom that
+exists only in a test is no headroom at all—the exact same defect as "a test pinning a quantity
+that production code ought to derive" (see total lease count in Section 1).
 
-## 五、这三种在所有权这一层各自的位置
+## 5. How All Three Map onto Ownership
 
-见 [CONTROLLER_TAKEOVER.md](CONTROLLER_TAKEOVER.md)：
+See [CONTROLLER_TAKEOVER.md](CONTROLLER_TAKEOVER.md):
 
-* 第一种：`_owner_lock` 从前没有上界（已修：有界、可配置、超时留证据）；
-* 第二种：`owner_verdict` 拿 pid 存在当活性（已修：pid 存在是必要不充分，
-  心跳过期 + 进程还在 → 默认拒绝、`force` 可接管）；
-* 第三种：所有权这一层刻意**不做**会过期的检查——判定读的全是盘上的记录和本进程的 `/proc`，
-  没有一样要问外部系统。
+* First kind: `_owner_lock` previously had no upper bound (fixed: bounded, configurable, and
+  records timeout evidence);
+* Second kind: `owner_verdict` treated PID existence as liveness (fixed: PID existence is
+  necessary but not sufficient; expired heartbeat + live process → reject by default, allow
+  takeover with `force`);
+* Third kind: the ownership layer deliberately performs **no** checks whose answers can go
+  stale—verdicts read exclusively on-disk records and local `/proc`, querying no external system.

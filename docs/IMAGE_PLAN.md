@@ -1,25 +1,24 @@
-# RSI 平台镜像规划
+# Multivac-RSI Image Plan
 
-本文规划 **需要哪些镜像、各自职责、构建/分发方式与落地顺序**。  
-依据：思想层共识、`COMPATIBILITY_PROTOCOL`、`PJLAB_ADAPTER_DESIGN`、Phase 1  
-「可插拔开源 harness」，以及已落地的 `multivac-rsi-agent-runner:dev`（stub）。
+This document specifies **which container images are needed, their respective responsibilities, how they are built and distributed, and their recommended rollout sequence**.  
+Basis: conceptual architecture consensus, `COMPATIBILITY_PROTOCOL`, `PJLAB_ADAPTER_DESIGN`, Phase 1 ("pluggable open-source harnesses"), and the already-landed `multivac-rsi-agent-runner:dev` (stub) image.
 
-原则（不可破）：
+Non-negotiable principles:
 
-1. **逻辑内核 ≠ 物理镜像**：镜像只服务角色（runner / builder / train / sandbox），不把 RSI 语义写死进某一层。
-2. **隔离优先**：不向 agent 暴露宿主机 Docker socket、真实 workspace、registry 凭据。
-3. **诚实能力**：某镜像不具备 GPU / 嵌套构建 / 会话时，适配器 `capabilities()` 必须如实声明并拒绝不匹配租约。
-4. **Harness 可插拔且开源**：DeepSeek Harness、Codex 等以 **变体或安装层** 接入，平台不绑定单一产品。
-5. **构建与运行分离**：agent 可写 Dockerfile；真正 `docker build` / push 在独立 builder 镜像或适配器侧完成。
+1. **Logical kernel != physical image**: images exist solely to serve execution roles (`runner` / `builder` / `train` / `sandbox`), without hardcoding RSI semantics into any container layer.
+2. **Isolation first**: never expose the host Docker socket, raw host workspaces, or registry credentials to the agent.
+3. **Honest capability reporting**: when an image lacks GPU access, nested image building, or persistent sessions, the backend adapter's `capabilities()` must declare those limits truthfully and refuse incompatible leases.
+4. **Pluggable, open-source harnesses**: DeepSeek Harness, Codex, and sibling engines integrate as **image variants or isolated install layers** so the platform is never locked to a single product.
+5. **Strict separation of build and runtime**: an agent may author a `Dockerfile`, whereas actual `docker build` and registry push operations execute inside an isolated builder image or on the adapter side.
 
 ---
 
-## 1. 镜像族总览
+## 1. Image Family Overview
 
 ```text
                     ┌─────────────────────────┐
-                    │  registry.example │
-                    │  (或 registry-v2 …)      │
+                    │  registry.example       │
+                    │  (or registry-v2 ...)   │
                     └───────────┬─────────────┘
                                 │ pull by digest
         ┌───────────────────────┼───────────────────────┐
@@ -30,203 +29,194 @@
 │  variants)    │     │  DinD-in-rjob)  │     │ heval / sandbox  │
 └───────┬───────┘     └────────┬────────┘     └────────┬─────────┘
         │                      │                       │
-        │    WorkContainer     │  build → digest       │  LeaseSpec.role
+        │    WorkContainer     │  build -> digest      │  LeaseSpec.role
         ▼                      ▼                       ▼
    Phase 1 Runner         CompatibilityLayer      ComputeBackend
-                          image.build feature     (rjob / local / …)
+                          image.build feature     (rjob / local / ...)
 ```
 
-| 镜像角色 | 建议仓库名 | 谁用 | 现状 |
+| Image Role | Recommended Repository Name | Consumer | Current Status |
 |---|---|---|---|
-| Agent Runner 底座 | `multivac-rsi-agent-runner` | WorkContainer / Phase 1 | **已有** `:dev`（lean）+ `:full`（多引擎） |
-| Runner + DSH | `multivac-rsi-agent-runner-dsh` 或同名 tag `:dsh` | 可选 harness | 未做 |
-| Runner + Codex | `multivac-rsi-agent-runner-codex` 或 `:codex` | 可选 harness | 未做 |
-| 隔离 Image Builder | `multivac-rsi-image-builder` | `image.build` 能力 | 未做 |
-| 通用 CPU Env | `multivac-rsi-env-cpu` | `Role.ENV` / 数据处理 | 可暂用公开 slim / 自建 |
-| 训练/推理 | 项目已有或 PJLab 现成（如 LlamaFactory 等） | `Role.TRAIN` / `INFER` | **复用集群镜像**，不重复造 |
-| HEVAL（外评测） | `multivac-rsi-heval` 或任务私有 | Host-only，agent 不可申请 | 按任务提供，不进 agent 目录 |
-| Sandbox 负载 | 由 Brainbox/OpenSandbox 镜像规范决定 | Harbor 适配器 | 跟 sandboxctl / registry-v2 |
+| Agent Runner base | `multivac-rsi-agent-runner` | `WorkContainer` / Phase 1 | **Available**: `:dev` (lean) + `:full` (multi-engine) |
+| Runner + DSH | `multivac-rsi-agent-runner-dsh` or tag `:dsh` | Optional single-harness slim variant | Not built |
+| Runner + Codex | `multivac-rsi-agent-runner-codex` or `:codex` | Optional single-harness slim variant | Not built |
+| Isolated Image Builder | `multivac-rsi-image-builder` | `image.build` capability | Not built |
+| General CPU Env | `multivac-rsi-env-cpu` | `Role.ENV` / data processing | Public `slim` usable provisionally, or custom-built |
+| Training / Inference | Existing project or PJLab cluster images (e.g., LLaMA-Factory) | `Role.TRAIN` / `INFER` | **Reuse existing cluster images** rather than rebuilding |
+| HEVAL (external evaluation) | `multivac-rsi-heval` or task-private image | Host-only; never requestable by agents | Provided per task; excluded from agent catalogs |
+| Sandbox workload | Governed by Brainbox / OpenSandbox image conventions | Harbor adapter | Managed via `sandboxctl` / `registry-v2` |
 
 ---
 
-## 2. 各镜像规格
+## 2. Per-Image Specifications
 
-### 2.1 `multivac-rsi-agent-runner`（底座，已落地）
+### 2.1 `multivac-rsi-agent-runner` (Base Image, Implemented)
 
-**目的**：隔离工作容器里跑「开源 harness 适配器 + multivac_rsi runner 契约」。
+**Purpose**: run open-source harness adapters plus the Python package `multivac_rsi` runner contract inside an isolated work container.
 
-| 项 | 规划 |
+| Attribute | Plan |
 |---|---|
-| Base | `python:3.12-slim`（或锁定 digest） |
-| 用户 | 非 root `rsi` uid 10001 |
-| 工作目录 | `/workspace` |
-| 必装 | `multivac_rsi`（含 `runner` 契约）、入口 `rsi-agent-runner` |
-| 默认 | `RSI_HARNESS=dsh` |
-| 禁止 | Docker socket、密钥、宿主机 bind mount |
-| 构建 | 预构建 wheel + 离线 `pip install`（control-host 常无外网 PyPI） |
-| 构建机 | 经 Mac → `control-host`（或其它有 Docker 的控制机） |
+| Base | `python:3.12-slim` (or digest-pinned equivalent) |
+| User | Non-root user `rsi` (`uid 10001`) |
+| Working directory | `/workspace` |
+| Required packages | Python package `multivac_rsi` (including the `runner` contract), entry point `rsi-agent-runner` |
+| Default harness | `RSI_HARNESS=dsh` |
+| Prohibited | Host Docker socket, baked-in secrets, raw host bind mounts |
+| Build method | Prebuilt wheels + offline `pip install` (`control-host` typically has no outbound PyPI access) |
+| Build host | Staged from Mac -> `control-host` (or another Docker-capable control machine) |
 
-**变体策略（已定：单镜像多 harness 共存）**：
+**Variant strategy (decided: single image with multiple coexisting harnesses)**:
 
-- **B. 单镜像同时打入全部五个 harness 运行时**（DeepSeek Harness + Codex + OpenCode + Pi +
-  Claude Code）：运行时用 `RSI_HARNESS=dsh|codex|opencode|pi|claude-code` 选择适配器；库与
-  CLI 共存于同一文件系统。`claude-code` 的二进制现在也在 `:full` 里，所以选引擎不再同时是选
-  镜像；但它**不是开源**，`require_open_source` 仍会拒绝它，除非
-  `RSI_ACCEPTED_PROPRIETARY_HARNESSES` 按精确 id 点名——**镜像里有它和允许用它是两件事**。
-  权威引擎清单由平台自己打印：`python -m multivac_rsi.harness_engine`。
-- **A. 多 tag 瘦身变体** 仍可作为可选优化（只拉某一 harness 的场景），不是默认。
+- **B. Bundle all five harness runtimes into a single image** (DeepSeek Harness + Codex + OpenCode + Pi + Claude Code): select the active adapter at runtime via `RSI_HARNESS=dsh|codex|opencode|pi|claude-code`, with libraries and CLIs coexisting in the same filesystem. The `claude-code` binary is now included in `:full` as well, so choosing an engine is no longer coupled to choosing an image; however, because it is **proprietary rather than open-source**, `require_open_source` still rejects it unless `RSI_ACCEPTED_PROPRIETARY_HARNESSES` explicitly names its exact ID—**shipping a binary in the image and permitting its use at runtime are two distinct things**. The authoritative engine catalog is printed directly by the platform via `python -m multivac_rsi.harness_engine`.
+- **A. Multi-tag slim variants** remain an optional optimization for environments that only want to pull a single harness, not the default.
 
-共存注意：依赖冲突时用分离前缀路径 / 独立 virtualenv 或独立目录（如 `/opt/harness/dsh`、`/opt/harness/codex`），
-由适配器拼 `PATH`/`PYTHONPATH`，避免强制同一全局 site-packages 硬挤。镜像会更大、构建更慢，换取「一份
-WorkContainerSpec.image 即可切换 harness」。
+Coexistence guidelines: whenever dependencies conflict, isolate prefixes, virtualenvs, or directories (for example `/opt/harness/dsh` and `/opt/harness/codex`) and let each adapter assemble its own `PATH` and `PYTHONPATH` rather than forcing everything into one global `site-packages`. The resulting image is larger and slower to build in exchange for switching harnesses without changing `WorkContainerSpec.image`.
 
 ### 2.2 `multivac-rsi-agent-runner:dsh` / `:codex`
 
-| 项 | 规划 |
+| Attribute | Plan |
 |---|---|
-| 继承 | `:base` 或 `:stub` |
-| 增装 | 对应 **开源** 发行物（DSH runtime/SDK 或 Codex CLI/源码构建物） |
-| 适配器 | `HARNESS_REGISTRY["dsh"|"codex"]` 实现 `AgentHarness` |
-| 密钥 | **不**烤进镜像；运行时由 Host `SecretStore` / 环境注入到允许的角色 |
-| 网络 | 默认无出站；需要拉模型时由 **策略角色** 显式放开，不得默认可 ssh/scp 出站 |
+| Inherits from | `:base` or `:stub` |
+| Additional payload | Corresponding **open-source** distribution (DSH runtime/SDK or Codex CLI / source build artifact) |
+| Adapter | `HARNESS_REGISTRY["dsh"|"codex"]` implementing `AgentHarness` |
+| Secrets | **Never** baked into the image; injected at runtime from Host `SecretStore` / environment variables only into authorized roles |
+| Networking | No outbound egress by default; model downloads must be explicitly opened by **policy role**, and outbound `ssh`/`scp` must never be enabled by default |
 
 ### 2.3 `multivac-rsi-image-builder`
 
-**目的**：兑现 `CompatibilityView.features` 中的 `image.build`（及可选 `image.push`），且不把 socket 给 agent。
+**Purpose**: fulfill `image.build` (and optionally `image.push`) in `CompatibilityView.features` without exposing a Docker socket to the agent.
 
-| 项 | 规划 |
+| Attribute | Plan |
 |---|---|
-| 能力 | rootless buildah/buildkit **或** 受控 DinD（仅 builder 租约可见） |
-| 输入 | 适配器放入的隔离 build context（agent 经 `put` 提交的文件） |
-| 输出 | image digest / 内部 tag；push 由适配器持凭据完成 |
-| 与 runner 关系 | **分镜像**；agent-runner **不**内嵌 Docker CLI 访问宿主机 |
+| Mechanism | Rootless `buildah` / `buildkit` **or** controlled DinD (visible exclusively inside builder leases) |
+| Input | Isolated build context staged by the adapter (files submitted by the agent via `put`) |
+| Output | Image digest / internal tag; registry pushes are performed by the credential-holding adapter |
+| Relationship to runner | **Separate image**; `agent-runner` **never** embeds a Docker CLI talking to the host daemon |
 
-落地顺序：先 rootless builder 单机验证 → 再 DinD-in-rjob（见 PJLab 文档 §实现顺序 5）。
+Rollout order: verify a single-node rootless builder first -> add DinD-in-rjob second (see `PJLAB_ADAPTER_DESIGN.md`, Implementation Order §5).
 
 ### 2.4 `multivac-rsi-env-cpu`
 
-**目的**：`Role.ENV` / 0-GPU 数据与脚本执行的默认镜像。
+**Purpose**: default image for `Role.ENV` and 0-GPU data-processing or script execution workloads.
 
-| 项 | 规划 |
+| Attribute | Plan |
 |---|---|
-| 内容 | Python 工具链、常用数据库（按任务裁剪） |
-| 不必 | LLM harness、CUDA |
-| 可先 | 继续用 `python:3.12-slim` 作过渡，能力声明写清楚 |
+| Contents | Python toolchain and common data/scientific libraries (tailored per task) |
+| Omitted | LLM harnesses, CUDA toolkits |
+| Transitional option | Continue using `python:3.12-slim` initially with explicit capability declarations |
 
-### 2.5 训练 / 推理镜像
+### 2.5 Training and Inference Images
 
-**不新造通用训练镜像**，优先：
+**Do not invent a monolithic generic training image**; prefer:
 
-- 集群已有：`registry.example/.../llamafactory:...` 等  
-- 任务 Task Spec 的 role→policy 里写死允许的 image 集合  
+- Existing cluster images: `registry.example/.../llamafactory:...`, etc.  
+- Hardcoded allowlists of permitted images inside each Task Spec's `role -> policy` mapping.  
 
-平台只保证：经 `LeaseSpec.image` + Capabilities 校验。
+The platform guarantees validation through `LeaseSpec.image` plus adapter `Capabilities` checks.
 
-### 2.6 HEVAL 镜像
+### 2.6 HEVAL Images
 
-Host 专用，**不在** `agent_requestable` 角色可用镜像列表中。内容由人类评测管线决定；与 runner 镜像严格分离，避免评测题泄漏进 agent 层。
+Reserved exclusively for the Host and **omitted** from `agent_requestable` role image allowlists. Image contents are owned by the human/external evaluation pipeline and kept strictly separate from runner images so benchmark items and grading logic never leak into the agent layer.
 
-### 2.7 Sandbox 镜像
+### 2.7 Sandbox Images
 
-跟 `pjlab-sandbox-ops` / Brainbox：通常为 `registry-v2.example/...`。  
-由 sandbox 适配器 `provision`，不是 WorkContainer 默认镜像。若无嵌套 Docker，`image.build=false`。
+Aligned with `pjlab-sandbox-ops` / Brainbox conventions (typically `registry-v2.example/...`).  
+Provisioned by the sandbox adapter rather than used as the default `WorkContainer` image. When nested Docker is unavailable, `image.build=false`.
 
 ---
 
-## 3. 标签与仓库约定
+## 3. Tag and Repository Conventions
 
 ```text
-multivac-rsi-agent-runner:dev          # 开发迭代（当前）
-multivac-rsi-agent-runner:stub         # 显式 stub（可与 dev 同内容）
-multivac-rsi-agent-runner:base         # 无 stub 业务逻辑以外的最小契约层（可选拆分）
-multivac-rsi-agent-runner:dsh-<ver>    # 钉 DSH 版本
-multivac-rsi-agent-runner:codex-<ver>  # 钉 Codex 版本
+multivac-rsi-agent-runner:dev          # Active development iteration (current)
+multivac-rsi-agent-runner:stub         # Explicit stub tag (may alias :dev)
+multivac-rsi-agent-runner:base         # Minimal contract layer without stub logic (optional split)
+multivac-rsi-agent-runner:dsh-<ver>    # Pinned DSH version
+multivac-rsi-agent-runner:codex-<ver>  # Pinned Codex version
 multivac-rsi-image-builder:dev
 multivac-rsi-env-cpu:dev
 ```
 
-推送到 PJLab 时建议：
+Recommended naming when pushing to a PJLab registry:
 
 ```text
 registry.example/<project>/multivac-rsi-agent-runner:<tag>
 ```
 
-**引用一律优先 digest**（运行与档案记录），tag 仅便人。
+**Always reference images by immutable digest** in active runs and archival records; human-readable tags are for operator convenience only.
 
 ---
 
-## 4. 与角色 / 租约的映射
+## 4. Role and Lease Mapping
 
-| Role | 典型镜像 | 备注 |
+| Role | Typical Image | Notes |
 |---|---|---|
-| `WORKER` / agent 工作容器 | `multivac-rsi-agent-runner:*` | Phase 1 Runner |
-| `ENV` | `multivac-rsi-env-cpu` 或 slim | 无 harness |
-| `TRAIN` / `INFER` | 集群训练镜像 | GPU；策略表限制型号 |
-| `HEVAL` | 任务私有 heval | agent 不可申请 |
-| `JUDGE` | 轻量 CPU | 无业务代码写权限 |
-| builder 租约（平台内部） | `multivac-rsi-image-builder` | 不直接暴露给 agent 为普通 role |
+| `WORKER` / agent work container | `multivac-rsi-agent-runner:*` | Phase 1 Runner |
+| `ENV` | `multivac-rsi-env-cpu` or `python:3.12-slim` | No agent harness installed |
+| `TRAIN` / `INFER` | Cluster training/inference images | GPU-backed; policy tables restrict GPU SKU/count |
+| `HEVAL` | Task-private `heval` image | Never requestable by the agent |
+| `JUDGE` | Lightweight CPU image | No write access to candidate/business code |
+| Builder lease (platform-internal) | `multivac-rsi-image-builder` | Not exposed to agents as a general compute role |
 
-`WorkContainerSpec.image` 默认已改为 `multivac-rsi-agent-runner:dev`；上线后改为带 digest 的不可变引用。
+`WorkContainerSpec.image` currently defaults to `multivac-rsi-agent-runner:dev`; production deployments replace it with an immutable `@sha256:...` digest reference.
 
 ---
 
-## 5. 构建与分发流水线
+## 5. Build and Distribution Pipeline
 
 ```text
-开发机（助手 /workspace 或 Mac）
-  ├─ pip wheel → docker/agent-runner/wheels/
-  ├─ docker build context 打包
-  └─ scp → control-host
-        ├─ sudo docker build -t …:dev
-        ├─ （可选）sudo docker tag + login + push registry
-        └─ 冒烟：docker run --rm … --health
+Developer workstation (assistant /workspace or Mac)
+  ├─ pip wheel -> docker/agent-runner/wheels/
+  ├─ Package Docker build context
+  └─ scp -> control-host
+        ├─ sudo docker build -t ...:dev
+        ├─ (optional) sudo docker tag + login + push registry
+        └─ Smoke check: docker run --rm ... --health
 ```
 
-约束：
+Operational constraints:
 
-- control-host 常无法访问 PyPI → **预构建 wheel / 缓存 base 层**  
-- Windows / Mac / 助手云电脑当前 **无 Docker** → 构建留在 control-host（或未来 builder 租约）  
-- CI（`.github/workflows`）可后续加：PR 构建 stub 镜像并跑 `--health`（若 GitHub runner 有 Docker）
+- `control-host` frequently has no direct access to PyPI -> **prebuild wheels and cache base layers offline**  
+- Developer laptops / cloud devboxes without local Docker daemons -> execute `docker build` on `control-host` (or a future isolated builder lease)  
+- CI (`.github/workflows`) can later build the stub image on pull requests and run `--health` checks on Docker-capable GitHub runners
 
 ---
 
-## 6. 落地顺序（建议）
+## 6. Recommended Rollout Sequence
 
-| 阶段 | 交付 | 依赖 |
+| Milestone | Deliverable | Dependency |
 |---|---|---|
-| **M0（已完成）** | `multivac-rsi-agent-runner:dev` + stub + 离线 Dockerfile | — |
-| **M1** | 钉 base digest；文档化 tag；`WorkContainer` 用不可变引用 | M0 |
-| **M2** | 在同一 `agent-runner` 镜像中打入 DSH / Codex / OpenCode / Pi + 真实 `run_turn` CLI 接线；`RSI_HARNESS` 切换 | **已完成**（control-host：`multivac-rsi-agent-runner:full` ≈1.74GB；离线 vendor） |
-| **M3** | `multivac-rsi-image-builder:dev`（rootless）+ 适配器 `image.build` | PJLab CommandTransport / 本地 backend |
-| **M4** | `multivac-rsi-env-cpu`（若 slim 不够） | 任务需求 |
-| **M5** | Push 到 PJLab registry；rjob/sandbox 只拉 digest | 凭据在适配器侧 |
-| **M6** | CI 构建 stub + conformance | M1 |
+| **M0 (Completed)** | `multivac-rsi-agent-runner:dev` + stub + offline `Dockerfile` | — |
+| **M1** | Pin base image digest; document tag policy; switch `WorkContainer` to immutable digest references | M0 |
+| **M2** | Bundle DSH / Codex / OpenCode / Pi into the shared `agent-runner` image + wire real `run_turn` CLIs; switch via `RSI_HARNESS` | **Completed** (`control-host`: `multivac-rsi-agent-runner:full` ~1.74 GB; offline vendored payloads) |
+| **M3** | `multivac-rsi-image-builder:dev` (rootless) + adapter `image.build` support | PJLab `CommandTransport` / local backend |
+| **M4** | `multivac-rsi-env-cpu` (when `python:3.12-slim` proves insufficient) | Task requirements |
+| **M5** | Push images to PJLab registry; enforce digest-only pulls in `rjob` and `sandbox` | Registry credentials kept on the adapter side |
+| **M6** | CI stub image build + conformance test gate | M1 |
 
-**刻意不做**：在 agent-runner 里挂 Docker socket「图省事」；把 HEVAL 与 runner 做进同一镜像；为每个实验复制一份巨型「全家桶」镜像。
+**Explicit non-goals**: mounting the host Docker socket inside `agent-runner` as a shortcut; bundling `HEVAL` and `agent-runner` into the same image; duplicating giant monolithic "kitchen-sink" images per experiment.
 
 ---
 
-## 6b. Host-side DockerSiblingBackend（Iteration 5）
+## 6b. Host-Side `DockerSiblingBackend` (Iteration 5)
 
-宿主机（或已持有 Docker 权限的编排进程）用 `DockerSiblingBackend` 拉起 **sibling**
-`multivac-rsi-agent-runner:*` 容器：`RSI_RUNNER_IMAGE` 默认 `:full`。Agent 容器内
-**不**挂 docker.sock；构建仍走独立 builder 镜像（见 §2.3）。薄实现：GPU 计量未做。
+The host machine (or an orchestrator process already holding Docker daemon privileges) uses `DockerSiblingBackend` to launch **sibling** `multivac-rsi-agent-runner:*` containers, with `RSI_RUNNER_IMAGE` defaulting to `:full`. `docker.sock` is **never** mounted inside agent containers; image builds still go through the separate builder image (see §2.3). Current thin implementation note: GPU accounting is not yet implemented on `DockerSiblingBackend`.
 
-## 7. 与现有文档关系
+## 7. Relationship to Existing Documents
 
-| 文档 | 关系 |
+| Document | Relationship |
 |---|---|
-| `AGENT_RUNNER_IMAGE.md` | M0 的构建/运行操作说明 |
-| `PJLAB_ADAPTER_DESIGN.md` | builder / rjob / sandbox 如何消费镜像 |
-| `IMPLEMENTATION_PLAN.md` Phase 1 / 6 | Runner 与物理适配器阶段 |
-| `HARNESS_SELF_IMPROVEMENT.md` | harness 配置面自改、适配器 overlay、引擎镜像重建 |
-| 本文 | **镜像族与里程碑的权威规划** |
+| `AGENT_RUNNER_IMAGE.md` | Build and runtime operational guide for M0/M2 runner images |
+| `PJLAB_ADAPTER_DESIGN.md` | How builder, `rjob`, and sandbox adapters consume images |
+| `IMPLEMENTATION_PLAN.md` (Phases 1 & 6) | Runner and physical compute adapter implementation phases |
+| `HARNESS_SELF_IMPROVEMENT.md` | Harness configuration self-modification, adapter overlays, and engine image rebuilds |
+| This document | **Authoritative plan for the image family and rollout milestones** |
 
 ---
 
-## 8. 开放决策（需产品拍板时）
+## 8. Open Decisions (Pending Product Sign-Off)
 
-1. ~~M2 优先 DSH 还是 Codex~~ → **已定：同一镜像共存，运行时切换**。  
-2. ~~变体策略 A/B~~ → **已定：默认 B（单镜像多 harness）**；A 仅作可选瘦身。  
-3. Builder 选 rootless buildah/buildkit 还是 DinD-in-rjob 优先。  
-4. 是否立刻申请 PJLab 项目路径用于 push `multivac_rsi-*`。
+1. ~~Prioritize DSH or Codex first in M2~~ -> **Decided: co-locate both in the same image and switch at runtime**.  
+2. ~~Variant strategy A vs. B~~ -> **Decided: default to B (single multi-harness image)**, keeping A only as an optional slim optimization.  
+3. Whether M3 builder prioritizes rootless `buildah`/`buildkit` or DinD-in-rjob first.  
+4. Whether to immediately request a dedicated PJLab registry project namespace for pushing `multivac_rsi-*` images.

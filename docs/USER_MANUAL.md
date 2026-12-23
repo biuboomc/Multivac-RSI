@@ -339,7 +339,7 @@ fragments above now do, and `tests/test_config_fragments.py` keeps the exact lis
 of the ones that still do not. Precedence is unit > run > site default, and the
 0-card target is inherited **as a block** — a unit that names any of those fields
 keeps all of them its own.
-[configured run entry](CONFIGURED_RUN_ENTRY.md#运行级-placement) has the whole
+[configured run entry](CONFIGURED_RUN_ENTRY.md#run-level-placement) has the whole
 field list and the layering rules; `src/multivac_rsi/placement.py` is the code.
 
 ### Writing a backend
@@ -1011,7 +1011,7 @@ shell reporting a bare token as an unknown command), and it is a kept trade,
 not an oversight: why a call failed is worth more on the screen than that line
 costs. So the default is a summary, not a safe screen. What the redaction pass
 does and does not catch in this text, with the four families it leaves verbatim,
-is in [activity](ACTIVITY.md) under 送上屏的输出和文字里，什么仍然可见.
+is in [activity](ACTIVITY.md#what-remains-visible-in-screen-output-and-text) under *What remains visible in screen output and text*.
 
 **Inferred blocks.** The `inferred` section says which of three blocks each tool call was doing —
 observe, change or experiment — as judged by a rule table (action-block v3), or `unknown` when the rules
@@ -1030,7 +1030,7 @@ bound to are byte for byte the ones checked: the rules, the file that says what 
 canary that holds the chain in front of them steady. Otherwise the summary says why it is off, naming
 the file when a file is what changed. How they were checked — on a sample of 750 calls in which 150
 could not be labelled — with the numbers and what they cannot tell, is in
-[activity](ACTIVITY.md#推断上线前核对了什么) under 推断上线前核对了什么.
+[activity](ACTIVITY.md#what-was-verified-before-inference-went-live) under *What was verified before inference went live*.
 
 Two measured behaviours worth knowing before you trust an empty result. A path
 that does not exist refuses — `python -m multivac_rsi.activity: error: not a

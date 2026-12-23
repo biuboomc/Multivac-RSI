@@ -1,173 +1,167 @@
-# RSI 平台期望状态与下一步行动计划
+# Multivac-RSI Expected State and Next Action Plan
 
-> 2026-10-08 更新：最新工作目标、已知缺口、实施顺序和验收标准见[工作目标与计划](superpowers/plans/2026-10-08-platform-work-goals-and-plan.md)。本文保留早期设计记录；其中状态判断、层级编号、Host continuation 和直接 DEPLOY 示例以新计划为准，不能作为当前完成证据。
+> Updated 2026-10-08: For the latest work goals, known gaps, implementation sequence, and acceptance criteria, see [Work Goals and Plan](superpowers/plans/2026-10-08-platform-work-goals-and-plan.md). This document is retained as an early design record; its status assessments, layer numbering, Host continuation, and direct `DEPLOY` examples are superseded by the new plan and must not be cited as evidence of current completion.
 
-## 一、最终期望
+## 1. Target State
 
-平台应当是一套可以承载不同 RSI 任务的统一运行时。任务之间可以更换模型、训练框架、评测库和计算后端，但不改变以下核心边界：
+Multivac-RSI is designed as a unified runtime capable of hosting diverse RSI tasks. Models, training frameworks, evaluation libraries, and compute backends can vary across tasks without altering five core boundaries:
 
-1. **Agent 自己负责研究闭环**：读取初始目标，修改允许的样本/solver/训练配置，申请资源，提交候选，读取允许反馈，并决定是否继续下一轮。
-2. **Host 负责控制面**：预算、租约、秘密、worker 生命周期、Monitor、hidden evaluator、候选冻结、恢复和审计由 Host 掌握。
-3. **Target model 与 Agent driver 分离**：Agent driver 可以是本地 vLLM/SGLang 或远程 OpenAI-compatible 服务；target model 单独经过 TRAIN/INFER/DEPLOY/EVAL。
-4. **评测库可插拔**：LLM、VLM 和 Agent 评测通过统一配置和 adapter 接入，不能把某个 benchmark evaluator 写死进 RSI kernel。
-5. **Recursive RSI 可按启动配置扩展**：运行前声明 RSI 层数，每层对应一个独立 Agent worker；子层的 Monitor 轨迹经过安全投影后，成为上一层的可见反馈。
+1. **The Agent owns the research closed loop**: it reads the initial objective, modifies permitted data samples, solvers, or training configurations, requests compute resources, submits candidates, reads permitted feedback, and decides whether to continue into the next round.
+2. **The Host owns the control plane**: budgets, leases, secrets, worker lifecycles, the Monitor, hidden evaluators, candidate freezing, recovery, and audit trails remain strictly under Host control.
+3. **Target model and Agent driver are separated**: the Agent driver may be a local vLLM/SGLang service or a remote OpenAI-compatible endpoint, whereas the target model progresses independently through `TRAIN` / `INFER` / `DEPLOY` / `EVAL`.
+4. **Evaluation libraries are pluggable**: LLM, VLM, and Agent evaluations integrate through unified configuration and adapters rather than hard-coding any benchmark evaluator into the RSI kernel.
+5. **Recursive RSI scales via launch configuration**: the number of RSI layers is declared prior to launch, with each layer running in an isolated Agent worker; Monitor trajectories from a child layer pass through a safe projection before becoming visible feedback to the parent layer.
 
-## 二、统一运行模型
+## 2. Unified Execution Model
 
-### Agent 内循环
-
-```text
-读取初始目标
-  → 观察允许反馈
-  → 修改样本 / solver / 训练配置
-  → 通过 AgentGate 请求 TRAIN / INFER / DEPLOY
-  → 提交 candidate
-  → 读取 EvalBroker 投影
-  → 继续或请求停止
-```
-
-### Host 外循环
+### Agent Inner Loop
 
 ```text
-加载 Task Package 和 Unified Evaluation Config
-  → 创建 Agent worker / Recursive workers
-  → 绑定 Monitor + EvalBroker
-  → 执行 typed leases 和 Host-only evaluator
-  → 记录 receipt、轨迹和预算
-  → 根据 attempts / wall-time / agent-decides 停止
+Read initial objective
+  -> Observe permitted feedback
+  -> Modify samples / solver / training configuration
+  -> Request TRAIN / INFER / DEPLOY via Unified Gate (AgentGate)
+  -> Submit candidate
+  -> Read EvalBroker projection
+  -> Continue or request stop
 ```
 
-### 多层 Recursive RSI
+### Host Outer Loop
 
 ```text
-L2 worker：改进 L1 的 RSI 流程
-      ↑ parent-safe Monitor replay
-L1 worker：改进 L0 的 Agent / 训练流程
-      ↑ parent-safe Monitor replay
-L0 worker：改进具体模型、solver 或数据
-      ↓ AgentGate
-Host：创建 worker、执行 evaluator、保存完整审计
+Load Task Package and Unified Evaluation Config
+  -> Spawn Agent worker / Recursive workers
+  -> Bind Monitor + EvalBroker
+  -> Execute typed leases and Host-only evaluator
+  -> Record receipts, trajectories, and budget ledger
+  -> Terminate on attempts / wall-time / agent-decides
 ```
 
-## 三、统一评测配置
+### Multi-Layer Recursive RSI
 
-所有任务启动时都应读取 `multivac_rsi.evaluation_config.v1`。配置至少声明：
+```text
+L2 worker: improves L1's RSI process
+      ^ parent-safe Monitor replay
+L1 worker: improves L0's Agent / training process
+      ^ parent-safe Monitor replay
+L0 worker: improves concrete model, solver, or dataset
+      v Unified Gate (AgentGate)
+Host: spawns workers, executes evaluators, retains full audit trail
+```
 
-- `modality`：`llm`、`vlm`、`agent`；
-- `adapter`：评测库或平台原生 backend；
-- `suite` / `split`：套件和数据划分；
-- `metrics`：方向、目标值、最小增量、权重；
-- `candidate_kind`：weights、final_model、source_patch、code 等；
-- `feedback`：aggregate、per-item、pass/fail 等允许粒度；
-- `stop`：尝试次数、总时长或 Agent 自主停止；
-- `resources`：GPU、CPU、内存和 evaluator runtime；
-- `baseline`：是否需要匹配基线及比较指标；
-- `ownership`：Agent-owned、Agent source loop + Host replay 或 Host-orchestrated。
+## 3. Unified Evaluation Configuration
 
-当前已登记的开源生态包括：
+Every task reads `multivac_rsi.evaluation_config.v1` at startup. The configuration declares at least:
 
-- LLM：`lm-evaluation-harness`、OpenCompass、EvalScope、Inspect AI；
-- VLM：OpenCompass、EvalScope、VLMEvalKit；
-- Agent：Inspect AI、AgentBench、BrowserGym、SWE-bench、τ-bench；
-- 平台原生：RSIBench HEVAL、PostTrainBench、AI4AI Formal、Gödel、AAR。
+- `modality`: `llm`, `vlm`, `agent`;
+- `adapter`: evaluation library or platform-native backend;
+- `suite` / `split`: benchmark suite and dataset split;
+- `metrics`: optimization direction, target value, minimum delta, and weight;
+- `candidate_kind`: `weights`, `final_model`, `source_patch`, `code`, etc.;
+- `feedback`: permitted feedback granularity (`aggregate`, `per-item`, `pass/fail`, etc.);
+- `stop`: attempt limit, total wall-clock budget, or Agent-decided stopping;
+- `resources`: GPU, CPU, memory, and evaluator runtime;
+- `baseline`: whether baseline matching is required and which comparison metrics apply;
+- `ownership`: Agent-owned, Agent source loop + Host replay, or Host-orchestrated.
 
-适配器 catalog 已建立，但 catalog descriptor 不等于第三方库已经安装或运行验证。真正接入必须绑定 evaluator image、依赖锁定、数据 ACL、Host-only scorer 和 runtime receipt。
+Registered open-source and native integrations currently cataloged include:
 
-配置中的安全目标投影会同时写入：
+- LLM: `lm-evaluation-harness`, OpenCompass, EvalScope, Inspect AI;
+- VLM: OpenCompass, EvalScope, VLMEvalKit;
+- Agent: Inspect AI, AgentBench, BrowserGym, SWE-bench, τ-bench;
+- Platform-native: RSIBench HEVAL, PostTrainBench, AI4AI Formal, Gödel, AAR.
 
-- `TaskSpec.extra["evaluation_goals"]`；
-- Agent workspace 的 `.rsi/inventory.json`；
-- 首轮 opening brief；
-- `TaskPackageAgentView.evaluation_goals`。
+An adapter catalog is in place, but a catalog descriptor does not imply that a third-party library is installed or verified at runtime. Real integration requires binding an evaluator image, dependency locks, data ACLs, a Host-only scorer, and runtime receipts.
 
-Evaluator 路径、hidden 数据、gold、凭据和原始逐题结果不进入投影。
+The safe objective projection derived from the configuration is written simultaneously to:
 
-## 四、当前状态
+- `TaskSpec.extra["evaluation_goals"]`;
+- `.rsi/inventory.json` inside the Agent workspace;
+- the first-round opening brief;
+- `TaskPackageAgentView.evaluation_goals`.
 
-已经具备：
+Evaluator paths, hidden splits, gold labels, credentials, and raw per-item results never enter the projection.
 
-- 五个任务各自的技术复现 closure 和独立分支；
-- Host/AgentGate/PolicyGateway/Monitor/EvalBroker 共性控制面；
-- ledger、预算和 EvalBroker 恢复；
-- AgentDriver 与本地 serve 支持；
-- `multivac_rsi.evaluation_config.v1`、adapter catalog 和初始目标投影；
-- Recursive RSI 的层级配置、worker plan 和 Monitor replay projection 契约；
-- GPQA package evaluator、HEVAL isolation、Monitor control path 和 resume replay。
+## 4. Current Status
 
-当前仍是部分完成：
+Already in place:
 
-- Recursive worker 已通过 `ComputeAdapterWorkerSpawner` 绑定到通用
-  `ComputeAdapter` contract，并有 fake replay smoke 以及真实
-  `Host → PolicyGateway → ComputeClientAdapter → LocalProcessBackend` 的
-  GPU=0 lifecycle smoke；rjob、Slurm、Kubernetes 的真实 backend spawn
-  仍未启用；
-- catalog 中多数第三方评测库仍是 descriptor，需要逐个做 runtime adapter；
-- 五个任务的 Agent ownership 不一致：GPQA 最完整，DPO 是 Agent source loop + Host replay，Gödel/AIME/AAR 当前主要是 Host orchestration；
-- 统一 evaluator image registry、依赖指纹和跨任务 usage accounting 仍需补齐。
+- Technical reproduction closures and dedicated branches for all five benchmark tasks;
+- Shared control plane across Host, AgentGate, PolicyGateway, Monitor, and EvalBroker;
+- Ledger accounting, budget enforcement, and EvalBroker recovery;
+- `AgentDriver` and local serving support;
+- `multivac_rsi.evaluation_config.v1`, the adapter catalog, and initial objective projection;
+- Layer configuration, worker plans, and Monitor replay projection contracts for Recursive RSI;
+- GPQA package evaluator, HEVAL isolation, Monitor control path, and resume replay.
 
-## 五、下一步行动顺序
+Still partially complete:
 
-### 1. 固化启动配置和验收门
+- Recursive workers are bound to the generic `ComputeAdapter` contract via `ComputeAdapterWorkerSpawner`, with fake replay smoke tests as well as a real GPU=0 lifecycle smoke through `Host -> PolicyGateway -> ComputeClientAdapter -> LocalProcessBackend`; real backend spawning on `rjob`, Slurm, and Kubernetes is not yet enabled;
+- Most third-party evaluation libraries in the catalog remain descriptors and still require runtime adapters one by one;
+- Agent ownership is not yet uniform across the five tasks: GPQA is the most complete, DPO runs an Agent source loop with Host replay, and Gödel/AIME/AAR remain primarily Host-orchestrated;
+- A unified evaluator image registry, dependency fingerprinting, and cross-task usage accounting still need to be completed.
 
-- 将 `evaluation_config` 和可选 `recursive_rsi` 作为 Task Package 的正式入口；
-- 启动时校验 adapter、modality、candidate kind、stop policy、ownership 和资源上限；
-- 启动后生成一份不可变的 `run_intent.json`，记录本轮初始目标；
-- closing gate 同时检查 technical closure、agent ownership 和 evaluator receipt。
+## 5. Next Action Sequence
 
-**验收条件**：任意任务都能从一份配置恢复初始目标、层数、评测目标、资源上限和停止策略，且 Agent 投影不含 Host-only 字段。
+### 1. Freeze Launch Configuration and Acceptance Gates
 
-### 2. 完成多层 worker runtime
+- Make `evaluation_config` and optional `recursive_rsi` the formal entry points of every Task Package;
+- Validate `adapter`, `modality`, `candidate_kind`, `stop` policy, `ownership`, and resource caps at startup;
+- Emit an immutable `run_intent.json` after launch recording the run's initial objectives;
+- Enforce technical closure, Agent ownership, and evaluator receipts together in the closing gate.
 
-- 让 `ComputeAdapterWorkerSpawner` 接入 LocalProcessBackend/mock adapter 的
-  完整 lease lifecycle，再按同一 contract 接入 `RjobRlaunchBackend`、Slurm
-  和 Kubernetes；
-- 每个 level 使用独立 worker、独立 workspace、独立 Monitor journal 和 lease 预算；
-- 采用 bottom-up 启动、top-down 停止或异常时逐层释放；
-- 父层只读取 `parent_replay.jsonl`，Host 保留完整子层 journal；
-- 为每一层增加 resume、失败重试和 orphan worker 清理。
+**Acceptance criteria**: Any task can reconstruct its initial objectives, layer count, evaluation goals, resource bounds, and stopping policy from a single configuration, and the Agent projection contains zero Host-only fields.
 
-**验收条件**：三层 stub replay 能真实启动三个 worker；L1/L2 能读取下层 aggregate/evidence/stop 投影；gold、逐题分数、路径和 secret 不会跨层泄漏。
+### 2. Complete the Multi-Layer Worker Runtime
 
-### 3. 先完成一套 LLM evaluator adapter
+- Connect `ComputeAdapterWorkerSpawner` to the full lease lifecycle on `LocalProcessBackend` / mock adapters first, then integrate `RjobRlaunchBackend`, Slurm, and Kubernetes against the same contract;
+- Give each level an isolated worker, workspace, Monitor journal, and lease budget;
+- Start layers bottom-up and tear them down top-down, releasing layer by layer on failure;
+- Restrict parent layers to reading `parent_replay.jsonl` while the Host retains the full child journal;
+- Add resume support, failure retries, and orphan-worker cleanup at every layer.
 
-- 先接 `lm-evaluation-harness` 或 Inspect AI 作为标准文本 LLM adapter；
-- 把模型路径、prompt template、batch、generation 参数、数据 split 和指标写入 evaluator image/config；
-- 输出统一 `ScoreBackend` 结果、runtime receipt、模型 fingerprint 和 evaluator fingerprint；
-- 用 GPQA 或 AIME 任务做完整 Host-only replay。
+**Acceptance criteria**: A three-layer stub replay spawns three real workers; L1 and L2 read lower-layer aggregate, evidence, and stop projections; gold answers, per-item scores, filesystem paths, and secrets never leak across layers.
 
-**验收条件**：同一 `evaluation_config` 可以替换 target model，而不修改 Agent loop、Monitor 或 EvalBroker；重复提交不会重复评分。
+### 3. Complete One LLM Evaluator Adapter First
 
-### 4. 接入 VLM evaluator
+- Integrate `lm-evaluation-harness` or Inspect AI first as the standard text-LLM adapter;
+- Encode model paths, prompt templates, batch sizes, generation parameters, dataset splits, and metrics into the evaluator image and configuration;
+- Emit unified `ScoreBackend` results, runtime receipts, model fingerprints, and evaluator fingerprints;
+- Run a complete Host-only replay on GPQA or AIME.
 
-- 选择 VLMEvalKit 或 OpenCompass VLM runner；
-- 扩展 candidate/input contract，支持 image/video/document artifact 引用；
-- 保持媒体内容 ACL 和 hidden image labels 在 Host；
-- 将视觉指标映射为统一 metric goals。
+**Acceptance criteria**: The same `evaluation_config` can swap the target model without modifying the Agent Unified Loop, Monitor, or EvalBroker, and duplicate submissions are deduplicated without re-scoring.
 
-**验收条件**：Agent 只看到允许的多模态任务描述和 aggregate feedback；Host receipt 能重放同一模型、数据和模板指纹。
+### 4. Integrate a VLM Evaluator
 
-### 5. 接入 Agent evaluator
+- Select VLMEvalKit or the OpenCompass VLM runner;
+- Extend the candidate and input contracts to support image, video, and document artifact references;
+- Keep media ACLs and hidden image labels strictly on the Host;
+- Map multimodal metrics onto unified metric goals.
 
-- 选择 Inspect AI、BrowserGym、SWE-bench 或 τ-bench 中一套；
-- 把 environment snapshot、tool contract、trajectory、success rubric 和 step budget 纳入 adapter；
-- 将 agent trajectory 纳入 Monitor，但不把 evaluator hidden state 写入 Agent workspace；
-- 支持 code patch、tool trace 和 final answer 三类 candidate。
+**Acceptance criteria**: The Agent sees only permitted multimodal task descriptions and aggregate feedback, and the Host receipt can replay the exact model, dataset, and template fingerprints.
 
-**验收条件**：Agent task evaluator 能通过统一 `eval.submit_attempt` 运行，Host 可以验证工具调用、环境状态和最终 rubric，Agent 只收到声明粒度的反馈。
+### 5. Integrate an Agent Evaluator
 
-### 6. 将五个复现任务逐一迁移到 Agent-owned closure
+- Select one suite from Inspect AI, BrowserGym, SWE-bench, or τ-bench;
+- Incorporate environment snapshots, tool contracts, trajectories, success rubrics, and step budgets into the adapter;
+- Record agent trajectories in the Monitor without writing hidden evaluator state into the Agent workspace;
+- Support `code` patches, tool traces, and final-answer candidates.
 
-- GPQA 作为参考实现，保持 worker-resident 五轮闭环；
-- DPO 保留 Agent source/proxy loop，把正式 replay 的 Host boundary 写入 receipt；
-- Gödel 把 solver 修改和 code submission 移入 Harness worker；
-- AIME 把训练数据/配置生成和 final_model submission 移入 Agent worker；
-- AAR 把 public feedback、训练 rows 和 weights submission 移入 Agent worker。
+**Acceptance criteria**: The Agent task evaluator executes via unified `eval.submit_attempt`, the Host verifies tool calls, environment state, and final rubrics, and the Agent receives feedback solely at the declared granularity.
 
-**验收条件**：每个任务的 closure report 同时出现 AgentHarness 轨迹、AgentGate submit、Monitor evidence、Host evaluator receipt 和明确 ownership；Host 脚本不得代替 Agent 写候选或选择下一轮方法。
+### 6. Migrate the Five Reproduction Tasks to Agent-Owned Closure
 
-### 7. 最终整合验证
+- Keep GPQA as the reference implementation with its worker-resident five-round closed loop;
+- Retain the Agent source/proxy loop for DPO while recording the formal-replay Host boundary in the receipt;
+- Move solver modifications and code submissions into the Harness worker for Gödel;
+- Move training data/config generation and `final_model` submission into the Agent worker for AIME;
+- Move public feedback inspection, training-row construction, and weights submission into the Agent worker for AAR.
 
-- 对五个任务运行同一套 registry/config/Monitor/ownership validator；
-- 对每个 modality 至少保留一份真实 evaluator receipt；
-- 对递归运行保留三层 replay 和跨层恢复证据；
-- 只在 technical closure、ownership、evaluation receipt 和信息边界全部通过时标记整合完成。
+**Acceptance criteria**: Each task's closure report simultaneously contains an `AgentHarness` trajectory, a Unified Gate (`AgentGate`) submission, Monitor evidence, a Host evaluator receipt, and explicit ownership; Host scripts must never author candidates or choose next-round methods on the Agent's behalf.
+
+### 7. Final Integration Verification
+
+- Run the same registry, configuration, Monitor, and ownership validators across all five tasks;
+- Retain at least one real evaluator receipt per modality;
+- Retain three-layer replay and cross-layer recovery evidence for recursive runs;
+- Mark integration complete only when technical closure, ownership, evaluation receipts, and information boundaries all pass simultaneously.

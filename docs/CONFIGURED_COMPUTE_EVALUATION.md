@@ -1,32 +1,32 @@
-# 配置算力评测执行
+# Configured-Compute Evaluation Execution
 
-状态：公共执行路径已实现，本地CPU端到端检查通过；未执行实际容器、GPU、
-lm_eval模型或三库组合。这不是五项复现验收。
+Status: The shared execution path is implemented and end-to-end local CPU checks pass; live containers, GPUs,
+`lm_eval` models, and the three-library combination have not been executed. This is not five-suite reproduction acceptance.
 
-## 分工与入口
+## Responsibilities and Entry Points
 
-`evaluation_runtime`装配时，内置command、lm_eval_harness和inspect_ai评分器
-可选择公共`ComputeEvaluationAdapter`。它通过Host注入的ComputeAdapter执行
-申请、等待、传输、评分、取回输出和释放；不导入调度器SDK、不持有集群连接。
-库插件继续负责自己的命令、依赖核验、结果解析与反馈投影。
+When `evaluation_runtime` is assembled, the built-in `command`, `lm_eval_harness`, and `inspect_ai` scorers
+can opt into the shared `ComputeEvaluationAdapter`. Through the Host-injected `ComputeAdapter`, it handles
+lease acquisition, readiness waiting, file staging, scoring execution, output retrieval, and lease release; it neither imports scheduler SDKs nor holds cluster connections directly.
+Each library plugin remains responsible for its own command construction, dependency verification, result parsing, and feedback projection.
 
-Agent仍然提交候选和自主决定迭代；Host不因这个transport新增训练或研究循环。
-固定评测只能申请HEVAL角色，网络、挂载和隔离由TaskSpec及算力后端落实。
-不会把Host runtime_context传入worker。资源申请、释放和预算记账沿用当前Gateway。
+The Agent continues to submit candidates and decide its own iterations autonomously; the Host does not introduce any new training or research loop on account of this transport.
+Fixed evaluation may request only the `HEVAL` role, while networking, mounts, and isolation are enforced by `TaskSpec` and the compute backend.
+The Host `runtime_context` is never passed into the worker. Resource acquisition, release, and budget accounting continue to go through the existing Gateway.
 
-用户插件可在可信Host factory中调用
-`configured_scoring_adapter(MyAdapter.from_target, target, runtime_context)`复用执行层。
-评分器应能在worker环境中由已安装的evaluation factory装配；需要Host依赖的
-原生后端不自动转换为worker评分器。原生异步后端仍可自行使用RuntimeContext。
+User plugins can reuse the execution layer inside a trusted Host factory by calling
+`configured_scoring_adapter(MyAdapter.from_target, target, runtime_context)`.
+A scorer must be assemblable inside the worker environment from an installed evaluation factory; native backends that require Host-side dependencies
+are not automatically converted into worker scorers. Native asynchronous backends remain free to consume `RuntimeContext` directly.
 
-## 配置片段
+## Configuration Snippet
 
-下面是lm-eval target的evaluator_runtime片段，需要填写真实镜像、依赖版本和
-平台源码摘要；占位符不是可用环境。不选execution时维持明确的本地解释器执行。
+Below is an `evaluator_runtime` snippet for an `lm-eval` target. You must supply a real container image digest, dependency versions, and
+platform source SHA256 digest; placeholders do not form a runnable environment. Omitting `execution` preserves explicit local-interpreter execution.
 
 ```json
 {
-  "fingerprint": "fixed-evaluator@sha256:<固定协议身份>",
+  "fingerprint": "fixed-evaluator@sha256:<fixed-protocol-identity>",
   "python": "python3",
   "model": "hf",
   "model_args": {"device": "cuda"},
@@ -36,10 +36,10 @@ Agent仍然提交候选和自主决定迭代；Host不因这个transport新增�
   "execution": {
     "transport": "compute",
     "python": "python3",
-    "runtime_source_sha256": "<平台源码的64位SHA256>",
+    "runtime_source_sha256": "<64-hex-char-sha256-of-platform-source>",
     "ready_timeout_s": 7200,
     "lease": {
-      "image": "registry.example/evaluator@sha256:<真实镜像摘要>",
+      "image": "registry.example/evaluator@sha256:<real-image-digest>",
       "timeout_s": 7800,
       "gpu": 1,
       "cpu": 8,
@@ -52,67 +52,67 @@ Agent仍然提交候选和自主决定迭代；Host不因这个transport新增�
 }
 ```
 
-`execution.python`是worker引导解释器，runtime.python是库命令解释器；均为
-worker环境中的路径，不能填写Host虚拟环境路径。若省略runtime.python，库插件
-会在worker装配时使用其解释器。lease超时不得短于评分器超时；ready_timeout_s
-是配置的资源就绪总等待期限。内部每次最多观察30秒，观察超时或临时观察失败
-继续等待同一租约；只有配置期限耗尽才停止等待并释放，不另建评分或资源。
+`execution.python` is the worker bootstrap interpreter and `runtime.python` is the library command interpreter; both are paths
+inside the worker environment and must not point to a Host virtual environment. If `runtime.python` is omitted, the library plugin
+uses the worker's bootstrap interpreter during worker assembly. The lease timeout must not be shorter than the scorer timeout; `ready_timeout_s`
+is the configured total deadline for resource readiness. Internally, each readiness observation polls for at most 30 seconds, and on an observation timeout or transient observation failure
+it continues waiting on the same lease; only when the configured deadline expires does it stop waiting and release the lease, without spawning fallback scoring runs or replacement leases.
 
-`runtime_source_sha256`绑定本次传输的平台package源文件，包括数据文件，排除
-bytecode缓存。配置前在实际使用的Host安装中读取：
+`runtime_source_sha256` binds the platform package source files staged for this execution, including package data files and excluding
+bytecode caches. Read it from the active Host installation before writing the configuration:
 
 ```python
 from multivac_rsi.evaluation_execution import runtime_source_identity
 print(runtime_source_identity())
 ```
 
-启动时及传输后核验源码身份。更新平台源码后应显式更新配置，不能静默沿用旧
-摘要。平台只传源码，不安装训练/推理/评测库；镜像必须已提供Python>=3.10及
-库和依赖。真实环境需选择兼容的版本组合，而非把示例依赖当作任何MiniCPM的认证。
+Source identity is verified both at startup and after staging transfer. Whenever platform source code is updated, update the configuration explicitly rather than silently carrying forward an older
+digest. The platform transfers only its own source files and does not install training, inference, or evaluation libraries; the image must already provide Python >= 3.10 along with
+the target libraries and their dependencies. Production deployments must select compatible version combinations rather than treating the example dependencies above as a certified configuration for any MiniCPM setup.
 
-## 固定资产与候选
+## Fixed Assets and Candidates
 
-候选自动传输并在评分前后核验摘要。其他输入由assets声明，source为Host路径，
-sha256使用`payload_digest(kind="code", answers={}, path=Path(source))`计算。
-每项source须为不含链接的文件或目录。
+Candidates are staged automatically and their digests are verified before and after scoring. Additional fixed inputs are declared under `assets`, where `source` is a Host path and
+`sha256` is computed via `payload_digest(kind="code", answers={}, path=Path(source))`.
+Every `source` must be a regular file or directory containing no symbolic links.
 
-评分器配置中使用`{asset:名称}`绑定传输后的worker路径。例如：
+Use `{asset:<name>}` in scorer configuration fields to bind the staged worker path after transfer. For example:
 
 ```json
 {
   "include_path": "{asset:tasks}",
-  "include_path_sha256": "<任务目录摘要>",
+  "include_path_sha256": "<tasks-directory-sha256>",
   "execution": {
     "assets": {
-      "tasks": {"source": "/host/fixed_tasks", "sha256": "<任务目录摘要>"}
+      "tasks": {"source": "/host/fixed_tasks", "sha256": "<tasks-directory-sha256>"}
     }
   }
 }
 ```
 
-这是对完整execution配置的补充。可使用`{asset:目录}/subfile`或
-`{asset:任务文件}@入口名`；路径后缀不能越出资产。固定资产在Host与worker评分
-前后都核验。资产源码、原始数据和具体评测协议的绑定分别由用户配置提供。
+This snippet supplements a full `execution` configuration. Forms such as `{asset:<dir>}/subfile` or
+`{asset:<task_file>}@<entry_name>` are supported; path suffixes must not traverse outside the asset root. Fixed assets are verified on both the Host and the worker, before and
+after scoring. Bindings for asset source code, raw datasets, and the concrete evaluation protocol are supplied separately by user configuration.
 
-外部评分插件须预先安装在镜像中，plugins显式列出其
-`multivac_rsi.adapters`入口名，如`evaluation/my-scorer`。不允许任意模块路径，
-不会自动安装或加载未选择的entry points。插件代码/依赖的身份仍应由镜像digest
-及固定协议绑定。worker插件没有Host runtime_context；它应完成所申请环境内
-的评分，不自行调用集群管理接口。
+External scoring plugins must be pre-installed in the container image, and `plugins` must explicitly list their
+`multivac_rsi.adapters` entry-point names, such as `evaluation/my-scorer`. Arbitrary module paths are disallowed,
+and unselected entry points are neither installed nor loaded automatically. The identity of plugin code and dependencies must still be bound by the image digest
+and fixed protocol. A worker plugin receives no Host `runtime_context`; it must complete scoring within the leased environment
+without calling cluster management interfaces on its own.
 
-## 回执、用量与限制
+## Receipts, Usage, and Limitations
 
-每次评分独立申请资源，输出存入Host评测目录的compute_output。Host重新核验
-候选身份、协议和指标；worker失败、输入被修改或资源释放失败均不能发布分数。
-compute_execution.json保留Host诊断，compute_usage.json与Monitor记录租约、
-请求的image、源码摘要和实测用量。请求image不等于实际镜像内容已被独立认证。
+Each scoring invocation acquires dedicated resources independently and stores retrieved outputs under `compute_output` inside the Host evaluation directory. The Host re-verifies
+candidate identity, protocol, and metrics; scores cannot be published if the worker fails, if staged inputs are modified, or if resource release fails.
+`compute_execution.json` retains Host diagnostics, while `compute_usage.json` and Monitor record the lease,
+the requested image reference, the source digest, and measured resource usage. Recording the requested image reference does not mean actual image contents have been independently attested.
 
-线程桥记录评分器可选usage()返回的实测用量，并在恢复已完成回执时保留。
-失败评分已取得的资源用量也保留；未知值为null，Gateway负责累计预算，
-不会根据这份回执再次扣费。当前持久状态要求measured_usage字段，不做旧格式
-兼容。线程桥仍只支持排队取消和已完成回执恢复，不支持Host重启后重接正在运行
-的worker评分或中断已开始的评分。
+The thread bridge records measured usage returned by the scorer's optional `usage()` method and preserves it when recovering completed receipts.
+Resource usage already incurred by a failed scoring run is also preserved; unknown fields are recorded as `null`, and the Gateway remains responsible for cumulative budget accounting
+without double-charging from this receipt. The current persisted state schema requires the `measured_usage` field with no backward-compatibility fallback for legacy formats.
+The thread bridge still supports only queued cancellation and recovery of already-completed receipts; it does not reattach to an in-flight
+worker scoring run after a Host restart or interrupt a scoring run once execution has started.
 
-LocalProcessBackend只验证传输与真实CPU进程执行，会忽略镜像标签且没有隔离。
-严格任务必须依据后端能力拒绝不合格环境。当前本地测试中的CLI fixture仅模拟
-原生参数/结果格式；真实库加载、镜像能力与五项协议还需单独验收。
+`LocalProcessBackend` validates only file staging and real local CPU process execution; it ignores container image tags and provides no isolation.
+Strict tasks must reject unqualified environments based on backend capabilities. CLI fixtures in the current local test suite simulate only
+native argument and result formats; real library loading, container image capabilities, and the five evaluation protocols still require separate acceptance verification.

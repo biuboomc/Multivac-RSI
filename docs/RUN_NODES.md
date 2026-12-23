@@ -1,66 +1,54 @@
-# 运行节点（run nodes）：从已跑过的运行的节点开始
+# Run Nodes: Resuming from Recorded Nodes of Prior Runs
 
-日期：2026-10-22。代码：`src/multivac_rsi/run_nodes.py`。
+Date: 2026-10-22. Code: `src/multivac_rsi/run_nodes.py`.
 
-## 目标
+## Goal
 
-新运行不必从头准备：如果另一个运行已经跑过同一份配置，新运行可以从它记录的
-节点继续。要求是结果等价：从节点继续的运行，与一开始就跑完的运行，在节点之后
-看到的状态相同（reference 评测结果、已计入的用量、已用的墙钟时间）。
+A new run does not need to repeat preparation from scratch: if an earlier run has already executed the same configuration, the new run can continue from a node recorded by that prior run. The requirement is outcome equivalence: after the node, a run resumed from a node observes the exact same state as a run executed straight through from the beginning (reference evaluation results, accounted usage, and elapsed wall-clock time).
 
-不支持“任意时刻停下再续”。只在少数方便的节点上记录，节点处所有后续依赖的
-东西都已是封存证据。
+Arbitrary pause-and-resume at any point in time is not supported. Recording occurs only at a small number of well-defined checkpoints where everything downstream depends on is already sealed evidence.
 
-## 阶段 A：启动节点 `startup`
+## Phase A: The `startup` Node
 
-位置：worker 已绑定、`baseline_before_agent` 的 reference 评测已完成、Agent
-尚未启动。这是一次运行中最贵的准备步骤（例如 AIME26 基线：serve 一个模型、
-跑满 Harbor 评测）完成后的第一个点。
+Position: the worker is bound, the `baseline_before_agent` reference evaluation has completed, and the Agent has not yet started. This is the first checkpoint immediately following the most expensive preparation steps in a run (for example, the AIME26 baseline: serving a model and executing a full Harbor evaluation).
 
-记录内容（`<run_dir>/control/nodes/startup/`）：
+Recorded contents (`<run_dir>/control/nodes/startup/`):
 
-| 文件 | 内容 |
+| File | Contents |
 | --- | --- |
-| `node.json` | 身份（配置、task authority、评测指纹、Agent 起始材料、平台快照）、reference 的 attempt 与候选摘要、阶段墙钟、阶段内计入的用量行、证据文件摘要、父节点；整体有 sha256 封印 |
-| `references/<rid>/backend_state.json`、`receipt.json` | 完成的 reference 评测的后端状态与回执 |
+| `node.json` | Identity (configuration, task authority, evaluation fingerprint, Agent starting materials, platform snapshot), reference attempt and candidate digests, phase wall-clock duration, usage rows accounted within the phase, evidence file digests, and parent node; sealed as a whole with a SHA-256 digest |
+| `references/<rid>/backend_state.json`, `receipt.json` | Backend state and receipt for each completed reference evaluation |
 
-以下情况不记录，只在轨迹中写一条 `run_node_skipped`（运行本身照常继续）：
+A node is not recorded—and only a `run_node_skipped` entry is written to the trajectory while the run itself continues normally—under any of the following conditions:
 
-- 评测插件不能采纳 reference（`evaluation_cannot_adopt`）；
-- 没有已完成的 reference（`no_completed_reference`）；
-- 除 Agent worker 外还有租约未释放（`leases_held`）；
-- 卷可用空间低于 `storage.min_free_bytes`（`storage_floor`）；
-- 仍有未结束的 token 请求（`open_token_requests`）；
-- 节点证据超过 `nodes.max_node_bytes`（`node_bytes_cap`）。
+- The evaluation plugin cannot adopt references (`evaluation_cannot_adopt`);
+- No completed reference evaluation exists (`no_completed_reference`);
+- Leases other than the Agent worker remain held (`leases_held`);
+- Available volume space is below `storage.min_free_bytes` (`storage_floor`);
+- Unfinished token requests remain open (`open_token_requests`);
+- Node evidence exceeds `nodes.max_node_bytes` (`node_bytes_cap`).
 
-## 从节点开始（fork）
+## Starting from a Node (`fork`)
 
-新运行重放启动中确定性的部分（布置 Agent 材料、绑定 worker、冻结 reference），
-采纳节点中昂贵的部分：
+The new run replays the deterministic parts of startup (staging Agent materials, binding the worker, freezing the reference) and adopts the expensive parts recorded in the node:
 
-1. 采纳完成的 reference 评测：attempt id、指标、回执与原运行一致，Agent 查询
-   reference 得到的响应与直跑相同；
-2. 继承阶段内计入的用量（租约、LLM、子运行），以 `inherited:` 引用写入本运行
-   账本，预算剩余与直跑相同；
-3. 继承阶段墙钟：预算起点、评测 broker 的已用时间、Agent 会话截止时间都按节点
-   阶段时长前移。
+1. Adopts the completed reference evaluation: the attempt ID, metrics, and receipt match the original run, so Agent queries against the reference receive the exact same responses as in a straight-through run;
+2. Inherits usage accounted during the phase (leases, LLM calls, child runs), writing `inherited:` references into the new run's ledger so that remaining budget matches a straight-through run;
+3. Inherits phase wall-clock time: the budget start timestamp, evaluation broker elapsed time, and Agent session deadline are all advanced by the node's phase duration.
 
-采纳前逐项核验，任一不符即拒绝，且不创建任何算力：
+Before adoption, every item below is verified; any mismatch rejects adoption before allocating any compute resources:
 
-- 节点封印与证据文件摘要；
-- 源运行不是本运行，不是 self-iteration / 子运行；
-- 规范化后的配置相同（只允许 `run_dir`、`agent.session_id`、
-  `worker.runtime_source_root`、`nodes`、`fork`、`storage` 不同，值中出现的运行
-  目录与运行 id 视为占位符）；节点记录后源运行的配置也不得改变；
-- 平台快照相同（同一提交的快照路径相同），除非 `fork.allow_platform_change`；
-- task authority 指纹相同；
-- Agent 起始材料（`agent_stage`）摘要相同；
-- reference 冻结候选摘要相同，评测目标相同，回执通过评测后端校验。
+- Node seal and evidence file digests;
+- The source run is neither the current run itself nor a self-iteration / child run;
+- Normalized configurations match (only `run_dir`, `agent.session_id`, `worker.runtime_source_root`, `nodes`, `fork`, and `storage` may differ, with occurrences of the run directory and run ID inside values treated as placeholders); furthermore, the source run's configuration must not have changed after the node was recorded;
+- Platform snapshots match (identical snapshot path for the same commit), unless `fork.allow_platform_change` is enabled;
+- Task authority fingerprints match;
+- Agent starting material (`agent_stage`) digests match;
+- Reference frozen-candidate digests match, evaluation targets match, and receipts pass evaluation backend validation.
 
-fork 自身也记录 `startup` 节点（`parent` 指向源节点，用量与阶段时长一并带上），
-因此可以从 fork 再 fork。
+A forked run also records its own `startup` node (with `parent` pointing to the source node, carrying forward inherited usage and phase duration), allowing subsequent runs to fork from a fork.
 
-## 配置
+## Configuration
 
 ```json
 "task_setup": {"options": {"baseline_before_agent": true}},
@@ -68,32 +56,27 @@ fork 自身也记录 `startup` 节点（`parent` 指向源节点，用量与阶�
 "fork": {"source_run": "../rsibench-aime26-a", "node": "startup", "allow_platform_change": false}
 ```
 
-- `nodes` 与 `fork` 只用于 `compute_worker` 运行；fork 要求任务启动支持
-  `before_agent`、评测插件声明 `supports_reference_adoption`（当前：Harbor）。
-- `examples/config_fragments/startup_node.json` 打开 `baseline_before_agent` 并
-  记录启动节点。源运行与 fork 都要使用这个 fragment（配置必须相同）。
-- `nodes.keep`：保留启动节点和最近 `latest` 个其他节点；被 pin 的节点不会被清理
-  （`python -m multivac_rsi.storage pin RUN --node startup`）。
+- `nodes` and `fork` apply only to `compute_worker` runs; `fork` requires task startup to support `before_agent` and the evaluation plugin to declare `supports_reference_adoption` (currently: Harbor).
+- `examples/config_fragments/startup_node.json` enables `baseline_before_agent` and records the `startup` node. Both the source run and the fork must apply this fragment (since configurations must match).
+- `nodes.keep`: retains the `startup` node plus the `latest` most recent other nodes; pinned nodes are never pruned (`python -m multivac_rsi.storage pin RUN --node startup`).
 
-启动命令：
+Launch commands:
 
 ```bash
-# 源运行：记录启动节点
+# Source run: record the startup node
 python scripts/launch_example.py \
     rsibench_aime26_configured RUN_A --patch startup_node
-# 新运行：从 RUN_A 的启动节点开始
+# New run: start from RUN_A's startup node
 python scripts/launch_example.py \
     rsibench_aime26_configured RUN_B --patch startup_node --from-node RUN_A
 ```
 
-## 行为变化
+## Behavioral Changes
 
-`agent_cpu` 的 Agent 会话时长从 worker READY 开始计算：READY 之后的启动工作
-（包括 `baseline_before_agent` 的评测，或 fork 继承的阶段时长）计入
-`agent.timeout_s`。`RSI_SESSION_DEADLINE_AT` 与会话 exec 超时用同一个剩余值。
+Agent session duration for `agent_cpu` is measured starting from worker `READY`: post-`READY` startup work (including the `baseline_before_agent` evaluation, or the phase duration inherited via `fork`) counts toward `agent.timeout_s`. Both `RSI_SESSION_DEADLINE_AT` and the session `exec` timeout use the same remaining value.
 
-## 未实现
+## Not Yet Implemented
 
-- 阶段 B：Agent 轮次边界节点（需要 worker 本地状态打包、token 请求静止点）；
-- worker 本地打包大小上限（只在阶段 B 需要）；
-- 真实环境验证启动（需占用 GPU 与沙箱配额，待确认后进行）。
+- Phase B: Agent turn-boundary nodes (requires packaging worker-local state and enforcing a token-request quiescence point);
+- Size cap on worker-local state archives (needed only in Phase B);
+- Live-environment launch validation (requires GPU and sandbox quota; pending confirmation before execution).

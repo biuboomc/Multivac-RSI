@@ -1,156 +1,157 @@
-# CPU 求解器任务（solver-checker 评测插件）
+# CPU Solver Tasks (`solver-checker` Evaluation Plugin)
 
-日期：2026-10-25。状态：插件、五个任务包、五个 run config 与五个镜像 Dockerfile 已写好；
-插件与一条完整 configured 生命周期（reference → attempt → final test）在本地后端用合成实例
-测试通过。官方数据尚未准备，任务镜像尚未构建，没有启动 run。
+Date: 2026-10-25. Status: the plugin, five task packages, five run configs, and five image Dockerfiles are written;
+the plugin and a complete configured lifecycle (`reference → attempt → final test`) have passed local-backend testing on synthetic instances.
+Official datasets have not yet been prepared, task images have not yet been built, and no runs have been launched.
 
-## 一个插件，五个任务
+## One Plugin, Five Tasks
 
-五个任务都是"Agent 改一个求解程序，官方 checker 给解打分"：
+All five tasks follow the same pattern — "the Agent modifies a solver program, and the official checker scores its output":
 
-| 任务包 | 问题 | 主指标（越低越好） | 单实例时限 | 分片 |
+| Task package | Problem | Primary metric (lower is better) | Per-instance time limit | Shards |
 |---|---|---|---|---|
-| `roadef2020_rte_maintenance` | RTE 电网检修排程 | `mean_gap`：相对参考目标的 gap | 300 s | 5 |
-| `epfl_lut6_synthesis` | EPFL 电路 LUT-6 工艺映射 | `mean_lut_ratio`：LUT 数 / 已知最优 | 600 s | 4 |
-| `roadef2026_segment_routing` | Orange 段路由流量工程 | `mean_mlu_gap`：最大链路利用率 gap | 300 s | 4 |
-| `miplib2017_primal` | MIP 原始启发式 | `mean_primal_gap`：MIPLIB primal gap | 120 s | 8 |
-| `iea37_wind_layout` | 风电场布局（Borssele） | `mean_aep_gap`：AEP 相对差距 | 300 s | 3 |
+| `roadef2020_rte_maintenance` | RTE power-grid maintenance scheduling | `mean_gap`: gap relative to reference objective | 300 s | 5 |
+| `epfl_lut6_synthesis` | EPFL circuit LUT-6 technology mapping | `mean_lut_ratio`: LUT count / best known | 600 s | 4 |
+| `roadef2026_segment_routing` | Orange segment-routing traffic engineering | `mean_mlu_gap`: maximum link utilization gap | 300 s | 4 |
+| `miplib2017_primal` | MIP primal heuristics | `mean_primal_gap`: MIPLIB primal gap | 120 s | 8 |
+| `iea37_wind_layout` | Wind farm layout optimization (Borssele) | `mean_aep_gap`: relative AEP gap | 300 s | 3 |
 
-它们共用 `solver-checker` 插件（`multivac_rsi_evals_solvers.solver_checker`，评测后端
-`multivac_rsi_evals_solvers.solver_checker_backend`），任务之间只差 run config 与 source 数据：
+They share the `solver-checker` plugin (`multivac_rsi_evals_solvers.solver_checker`, evaluation backend
+`multivac_rsi_evals_solvers.solver_checker_backend`) and differ across tasks only in their run configs and source datasets:
 
-- **候选**：目录 `solver/`，入口 `run.sh`，`candidate_kind=solver_program`，不得含链接，
-  默认不超过 64 MB。摘要用 Broker 的 `payload_digest`，与回执的 `candidate_sha256` 一致。
-- **评测**：每次评测为每个分片开一个新的 `heval` 租约（要求 `protected_runtime` 与
-  `network=none`），放入候选，再逐个放入本分片的实例：同一时刻租约里只有一个实例；可信启动器
-  随每个实例内联下发，把自己设为子进程收养者，求解程序退出（或到 `time_limit_s + grace_s`
-  被终止）后，它启动的所有进程（包括 setsid、两次 fork 脱离的）都被冻结并杀掉；输出随即取回
-  并从租约删除，再放下一个实例。用时超过 `time_limit_s + overrun_s`（默认 2 秒）即记超时，
-  `grace_s` 只决定最多等多久；再开一个新租约只放 checker、实例和输出，运行 checker。候选代码与 checker
-  从不在同一个单元里。Host 把 checker 的 `{"feasible", "objective"}` 和固定参考值
-  变成单实例分数，只把平均分和 `feasible_rate` 交给 Agent。
-- **分数**：`relative_gap`、`primal_gap`、`ratio` 三种，统一越低越好；不可行、超时、
-  无输出、checker 失败都记 `infeasible_score`。
-- **数据**：source 目录含 `instances/<id>/`、`checker/`、`references.json`、`splits.json`
-  和 `SHA256SUMS`。run config 只 pin `SHA256SUMS`，插件在 prepare 时逐个核对它列出的文件
-  （实例、checker、参考值、划分），未列出或不一致即拒绝。
-- **可见性**：Agent 只看到 `dev` 划分（`dev/instances`、`dev/checker`、
-  `dev/references.json`）；validation（反馈）与 test（final）冻结在
-  `control/task/solver_checker/` 下，Host 私有。
-- **镜像**：同一任务镜像服务 Agent worker、Agent 申请的 worker 租约和评测租约。run config
-  里是 `…@sha256:REPLACE_WITH_<TASK>_DIGEST` 占位；未换成 64 位十六进制 digest 时插件在
-  prepare 阶段拒绝，不会开任何租约。
-- **网络**：所有角色除 `agent`（需连回 Gate/Driver）外为 `none`；不叠加 `agent_web_access`
-  片段，避免 Agent 上网查已知最优解。
+- **Candidate**: directory `solver/` with entry point `run.sh`, `candidate_kind=solver_program`, containing no symlinks and
+  defaulting to a 64 MB cap. Its digest uses the Broker's `payload_digest`, matching `candidate_sha256` on the evaluation receipt.
+- **Evaluation**: each evaluation opens a fresh `heval` lease per shard (requiring `protected_runtime` and
+  `network=none`), stages the candidate, and then stages the shard's instances one at a time so that at most one instance resides in the lease at any moment. A trusted launcher
+  is shipped inline with each instance and registers itself as subreaper for child processes; once the solver exits (or is terminated upon reaching `time_limit_s + grace_s`),
+  every process it spawned — including processes detached via `setsid` or double-`fork` — is frozen and killed. The output is immediately retrieved
+  and deleted from the lease before the next instance is staged. Any run exceeding `time_limit_s + overrun_s` (default 2 s) is recorded as a timeout,
+  while `grace_s` only bounds the maximum wait window. A separate fresh lease is then opened containing only the checker, the instance, and the solver output to run the checker. Candidate code and checker
+  never coexist inside the same execution unit. The Host converts the checker's `{"feasible", "objective"}` together with the pinned reference value
+  into per-instance scores, returning only the mean score and `feasible_rate` to the Agent.
+- **Scoring**: three modes — `relative_gap`, `primal_gap`, and `ratio` — all lower-is-better; infeasible solutions, timeouts,
+  missing outputs, and checker failures are all assigned `infeasible_score`.
+- **Data**: the source directory contains `instances/<id>/`, `checker/`, `references.json`, `splits.json`,
+  and `SHA256SUMS`. The run config pins only `SHA256SUMS`; during `prepare`, the plugin verifies every file listed in `SHA256SUMS`
+  (instances, checker, reference values, splits) one by one, rejecting unlisted or mismatched files.
+- **Visibility**: the Agent sees only the `dev` split (`dev/instances`, `dev/checker`,
+  `dev/references.json`); `validation` (feedback) and `test` (final) remain frozen under
+  `control/task/solver_checker/`, private to the Host.
+- **Images**: a single task image serves the Agent worker, worker leases requested by the Agent, and evaluation leases. Run configs
+  carry a `…@sha256:REPLACE_WITH_<TASK>_DIGEST` placeholder; until replaced with a 64-character hexadecimal digest, the plugin rejects the config during
+  `prepare` before any lease is opened.
+- **Network**: `none` for all roles except `agent` (which must connect back to `AgentGate` / Driver); the `agent_web_access`
+  fragment is deliberately omitted so the Agent cannot look up published best-known solutions online.
 
-## 准备与启动
+## Preparation and Launch
 
-每个任务包的 `README.md` 列出官方文件、大小和命令。通用流程：
+Each task package's `README.md` lists the official files, sizes, and commands. The general workflow is:
 
-1. 下载并核验官方文件（包内脚本不下载任何东西）。
-2. `python3 examples/task_packages/<task>/prepare_source.py … --out <source>` 生成实例、checker、划分。
-3. 参考值：EPFL 与 MIPLIB 由 `prepare_source.py` 写入公开最优值；其余任务在任务镜像里用
-   baseline 求解：`python -m multivac_rsi_evals_solvers.solver_checker references --config … --source … --solver … --work …`。
-4. `python -m multivac_rsi_evals_solvers.solver_checker finalize <source> --references refs.json`
-   （`multivac_rsi_evals_solvers` 是评测插件发行包 `multivac-rsi-evals-solvers` 的包：装了它，或在 checkout 里用
-   `PYTHONPATH=src:plugins/multivac-rsi-evals-solvers/src`。）
-   写 `references.json` 与 `SHA256SUMS` 并打印 digest，填进 run config 的
-   `sources.data.files.SHA256SUMS`。
-5. 构建 `docker/cpu_tasks/<short>.Dockerfile`，推送，替换 run config 中的镜像 digest。
-   - 默认走网络装包，这是所有人该用的路径。只有在构建主机取不到 apt 包时才用 tasr26 的
-     `--build-arg OFFLINE=1`：它从 `docker/cpu_tasks/offline-packages` 装 `g++`/`make`，不跑 apt。
-     那个目录在仓库里是空的（只有 README，说明怎么填），因为 docker 的 `COPY` 不能有条件；
-     不传 `OFFLINE` 的构建与加这条分支之前完全一样。
-   - 这条分支只管 apt。numpy/networkx 两条路都还是走 pip 联网装：被实测到的故障在 apt 的
-     归档下载里，pip 穿那个代理会怎样**没有测过**，在这里要求离线提供 wheel 等于修一个没人见过的故障。
-   - **怎么把那个目录填上**：站点内网有自己的 Debian 源时，先从内网源取包，不要穿出口代理——
-     出口代理上大包会失败并被 apt 重取，而重取会把构建的内存撑爆（见 Dockerfile 头部）。取完
-     按 apt 索引里的大小和 SHA256 逐个核过再用。地址属于站点，不写在仓库里。
-6. `python scripts/launch_example.py <task>_configured <run_id> --check-only`，
-   通过后去掉 `--check-only` 启动。
+1. Download and verify the official files (in-package scripts never download anything over the network).
+2. Run `python3 examples/task_packages/<task>/prepare_source.py … --out <source>` to generate instances, checker files, and splits.
+3. Reference values: for EPFL and MIPLIB, `prepare_source.py` writes published best-known values directly; for the remaining tasks, compute references inside the task image using
+   the baseline solver: `python -m multivac_rsi_evals_solvers.solver_checker references --config … --source … --solver … --work …`.
+4. Run `python -m multivac_rsi_evals_solvers.solver_checker finalize <source> --references refs.json`
+   (Python package `multivac_rsi_evals_solvers` is provided by the evaluation plugin distribution `multivac-rsi-evals-solvers`: either install that distribution, or set
+   `PYTHONPATH=src:plugins/multivac-rsi-evals-solvers/src` inside a repository checkout).
+   This writes `references.json` and `SHA256SUMS` and prints the digest to paste into
+   `sources.data.files.SHA256SUMS` in the run config.
+5. Build `docker/cpu_tasks/<short>.Dockerfile`, push the image, and replace the image digest placeholder in the run config.
+   - Networked package installation is the default path that everyone should use. Pass `--build-arg OFFLINE=1` (for `tasr26`) only when the build host cannot fetch `apt` packages:
+     it installs `g++` and `make` from `docker/cpu_tasks/offline-packages` without running `apt`.
+     That directory is empty in the repository (containing only a `README` explaining how to populate it) because Docker's `COPY` instruction cannot be conditional;
+     builds without `OFFLINE` behave identically to how they did before this branch was added.
+   - This offline branch applies only to `apt`. Both paths still install `numpy` and `networkx` over the network via `pip`: the observed failure occurred during `apt`
+     archive downloads, whereas `pip` behavior through that proxy **has not been tested**, and requiring offline wheels here would mean fixing a failure nobody has observed.
+   - **How to populate that directory**: when the site intranet hosts its own internal Debian mirror, fetch `.deb` packages from the internal mirror rather than traversing the egress proxy —
+     large packages fail across the egress proxy and trigger `apt` retries that exhaust build memory (see the Dockerfile header comment). After downloading,
+     verify every package's byte size and SHA256 digest against the `apt` index before use. Mirror URLs belong to the site and are never committed to the repository.
+6. Run `python scripts/launch_example.py <task>_configured <run_id> --check-only`;
+   once preflight passes, drop `--check-only` to launch the run.
 
-## 与 SCP-Lab 设备的关系
+## Relationship to SCP-Lab Devices
 
-按 `docs/SCP_LAB_COMPUTE_PROFILE.md`，一个算力后端实例就是一台 SCP-Lab 设备。五个任务都只需要
-0-GPU、断网、受保护运行时的 CPU 租约，现有 `rjob` 设备已具备这些能力
-（Gödel 的求解租约已在用），因此**不需要注册新设备**。只有想把评测或 Agent 租约放到 Brainbox
-CPU 配额上时，才需要新增一个 Brainbox `ComputeBackend` 并作为新设备登记；这部分尚未实现。
-IEA37 的 AEP 计算器虽然最接近上游 SCP-Lab 的"官方仿真器"设备，但它是纯 Python 库，放在
-checker 里由 Host 调用即可；把它做成 Agent 可调用设备反而多一条泄露参考值的通道。
+Under `docs/SCP_LAB_COMPUTE_PROFILE.md`, each compute backend instance is modeled as an SCP-Lab device. All five tasks require only
+0-GPU, offline, protected-runtime CPU leases — capabilities already provided by the existing `rjob` device
+(already used for Gödel solver leases) — so **no new device registration is needed**. Registering a new Brainbox `ComputeBackend` device would be necessary only if evaluation or Agent leases were to be scheduled onto Brainbox
+CPU quotas; that backend has not yet been implemented.
+Although IEA37's AEP calculator is conceptually closest to an upstream SCP-Lab "official simulator" device, it is a pure Python library that can simply be invoked by the Host inside
+the checker; exposing it as an Agent-callable device would only introduce an unnecessary side channel for leaking reference values.
 
-## 待核实
+## Items Pending Verification
 
-- ROADEF 2026：官方按排序后的负载向量做字典序比较（资格赛日志），这里只取第一项（全时段最大
-  链路利用率）；Subject PDF 未读，标量化方式需对照。
-- IEA37：最小间距按 2 倍转子直径；需对照 case study 公告 PDF。仓库无许可证文件。
-- MIPLIB：checker 是自写的（容差 1e-6 按界缩放），未使用官方 testscript；实例许可证逐个不同。
-- EPFL：本 checker 只计两个及以上输入的节点，常量、缓冲和反相器不计，与官方表的口径一致（官方最优解
-  文件在每个输出上加了缓冲或反相器）；仍有差异时 `prepare_source.py` 会打印出来。
-- RTE：`prepare_source.py` 假设解压后的实例名为 `A_01.json` 这种形式。
+- ROADEF 2026: the official ranking compares sorted load vectors lexicographically (per qualification logs), whereas our checker takes only the first component (maximum
+  link utilization across all time steps); the Subject PDF has not yet been cross-checked to confirm scalarization fidelity.
+- IEA37: minimum turbine spacing is enforced at 2 rotor diameters; verify against the case-study announcement PDF. The upstream repository carries no license file.
+- MIPLIB: the checker is custom-written (`1e-6` tolerance scaled by bounds) rather than using the official `testscript`; licenses vary instance by instance.
+- EPFL: our checker counts only nodes with two or more inputs, excluding constants, buffers, and inverters to match the official leaderboard convention (official best-known
+  files append buffers or inverters on outputs); `prepare_source.py` prints any remaining discrepancies.
+- RTE: `prepare_source.py` assumes extracted instance filenames follow the form `A_01.json`.
 
-## 接入新任务前的预检清单（2026-10-27 新增）
+## Pre-flight Checklist Before Onboarding a New Task (Added 2026-10-27)
 
-按顺序做完再谈启动。第 2 步是 2026-10-27 一次事故的直接教训：MIPLIB 的 checker 让 HiGHS 读
-`.mps.gz`，而镜像里的 HiGHS 没编 zlib，于是**所有实例判为不可读、参考分与候选分一律 gap 1.0**——
-在控制机上单测 checker 看不出来，因为控制机的 HiGHS 是另一个。
+Complete every item in order before attempting a launch. Step 2 is a direct lesson from a 2026-10-27 incident: the MIPLIB checker invoked HiGHS on
+`.mps.gz` files, while the HiGHS binary inside the task image had been compiled without `zlib`, causing **every instance to be marked unreadable and both reference and candidate scores to collapse uniformly to a gap of `1.0`** —
+unit-testing the checker on the control host missed this completely because the control host had a different HiGHS binary installed.
 
-1. **参考值来源写清楚**：是公开最优/纪录，还是 baseline 跑出来的。前者要记下快照日期与出处，
-   因为它会变（Few Shots p008 的纪录在接入当天就被别人推进了一格）。
-2. **用真实任务镜像离线复现一遍参考值**，不要只在控制机上跑通：
+1. **Document the provenance of reference values explicitly**: state whether each reference comes from a published optimum/record or from running a baseline solver. For published records, record both the snapshot date and source,
+   because records move (the record on Few Shots `p008` advanced on the very day the task was onboarded).
+2. **Reproduce reference values offline inside the real task image**, never solely on the control host:
 
    ```bash
-   sudo docker run --rm --network none -v $SRC:/job/src:ro <任务镜像>      sh -c 'python3 /job/src/checker/score.py /job/src/instances/<id> /job/out/<id>/<输出文件>'
+   sudo docker run --rm --network none -v $SRC:/job/src:ro <task_image> \
+     sh -c 'python3 /job/src/checker/score.py /job/src/instances/<id> /job/out/<id>/<output_file>'
    ```
 
-   每个实例都要跑，而且**分数要和权威来源逐个核对**（官方表、`.solu`、`problem.toml`）。
-   对不上就停，别往下走。`--network none` 同时验证了断网租约里不缺东西。
-3. **解释器与依赖按镜像算，不按控制机算**。例如 Few Shots 的官方验证器需要 Python 3.12
-   （`tomllib`、`fractions`），而 control-host 的系统 Python 是 3.10；`prepare_source.py` 这类
-   准备脚本要显式用 `python3.12` 跑。
-4. **baseline 必须可行**。不可行的 baseline 会让参考分退化成惩罚分，整个 gap 失去意义
-   （RTE 就因此改用公开最优值而不是 greedy 的结果）。
-5. **第三方内容不进 source**：其他参与者写的说明、题解、评论不要复制进实例目录——它们会被放进
-   一个会执行代码的自主 Agent 的租约里，是注入面。加一条测试断言它们不在 source 里。
-6. **站点值不进仓库**：配置里用 `{site:NAME}`，真实路径、registry 前缀、代理地址只放在
-   git-ignored 的站点配置里。README 用 `$RSI_ROOT` 这类占位。
+   Run every instance and **cross-check each score individually against the authoritative source** (official tables, `.solu`, `problem.toml`).
+   Stop immediately on any discrepancy. Passing `--network none` simultaneously verifies that offline leases are self-contained.
+3. **Evaluate interpreters and dependencies against the container image, not the control host**. For example, the official Few Shots verifier requires Python 3.12
+   (`tomllib`, `fractions`), whereas the control host's system Python is 3.10; preparation scripts such as `prepare_source.py`
+   must be invoked explicitly with `python3.12`.
+4. **The baseline must be feasible**. An infeasible baseline degrades the reference score into a penalty value and renders the entire gap metric meaningless
+   (RTE switched to published best-known values instead of greedy baseline outputs for this exact reason).
+5. **Keep third-party commentary out of `source`**: never copy participant write-ups, solution notes, or comments into instance directories — those files enter
+   leases belonging to an autonomous code-executing Agent and constitute a prompt-injection surface. Add a test asserting their absence from `source`.
+6. **Keep site-specific values out of the repository**: use `{site:NAME}` placeholders in configs, storing real filesystem paths, registry prefixes, and proxy URLs exclusively in
+   git-ignored site configuration files. Use placeholders such as `$RSI_ROOT` in `README` files.
 
-   判据是**"配置里不该出现任何具体的主机名 / IP / registry 路径"**，而不是"不出现站点配置里的
-   那几个值"。按后者扫描有盲区：一个硬编码的第三方地址，只要它不在本地站点配置里，就扫不出来。
-   2026-10-27 就漏过一次——七个 fragment 里硬编码了厂商网关地址，而站点配置里的
-   `llm_gateway` 是另一个地址，于是按"profile 里的真实值"匹配的扫描全部放过（已在 344c711 修正）。
-   所以除了扫已知值，还要扫形如 `https?://…`、点分 IP 和 `registry.*/` 的模式，
-   只放过 `0.0.0.0`、`127.0.0.1`、`localhost` 这类非站点相关的地址。
+   The criterion is **"no concrete hostnames, IP addresses, or registry paths should appear in tracked configs"**, not merely "none of the values from my local site config appear".
+   Scanning only for the latter leaves a blind spot: any hardcoded third-party URL absent from the local site config slips right through.
+   Such a leak occurred on 2026-10-27 — seven config fragments hardcoded a vendor gateway URL while `llm_gateway` in the site config pointed to a different endpoint,
+   so scans matching against "live values in the local profile" missed all seven (fixed in `344c711`).
+   Always scan for general patterns matching `https?://…`, dotted IPv4 literals, and `registry.*/` in addition to known site values,
+   exempting only non-site literals such as `0.0.0.0`, `127.0.0.1`, and `localhost`.
 
-   **范围也要全：扫整棵树，不要只扫本次改动。** 这是另一种独立的漏法——判据不严会漏掉第三方
-   地址，范围不全会漏掉存量地址。2026-10-27 两种都各发生了一次：后者是
-   `examples/minimal_agent_loop/api_driver_gemini.json` 把本部署自己的网关地址硬编码在仓库里，
-   它既不在当次新增的行里、也不在改动过的文件里，所以按"只扫本次改动"的做法放过了，
-   而它的值其实就在站点配置里、旧判据本该抓到（已在 a858430 修正）。
+   **Scan the entire repository tree, not just your diff.** That is a second, independent failure mode — a weak criterion misses third-party
+   endpoints, whereas a narrow scope misses pre-existing endpoints. Both occurred independently on 2026-10-27: in the second case,
+   `examples/minimal_agent_loop/api_driver_gemini.json` had hardcoded this deployment's own gateway URL in the repository;
+   because it sat outside both newly added lines and modified files, diff-only scanning missed a value that was present in the site config all along
+   and would have been caught by a full-tree scan (fixed in `a858430`).
 
-   有意保留的值要能说清理由，别一律清掉：`examples/sites/example.json` 里的假值模板、
-   `managed-driver.invalid` 这类哨兵值、以及 `best_known.json` 里 `roadef.org` 这种
-   **数据出处标注**（按第 1 步，参考值的来源应该留着）都不是站点值。
-7. 最后才是 `launch_example.py --check-only`，并确认除站点绑定外没有残留占位符。
+   Intentional exceptions must have a clear rationale rather than being stripped blindly: dummy template values in `examples/sites/example.json`,
+   sentinel hostnames such as `managed-driver.invalid`, and **data provenance citations** such as `roadef.org` inside `best_known.json`
+   (which Step 1 explicitly requires preserving) are not site values.
+7. Finally, run `launch_example.py --check-only` and verify that no unresolved placeholders remain aside from `{site:*}` bindings.
 
-## Few Shots 开放题：十个独立任务（2026-10-27 新增）
+## Few Shots Open Problems: Ten Independent Tasks (Added 2026-10-27)
 
-[few-shots/few-shots](https://github.com/few-shots/few-shots) 的十道开放题
-（p001–p010，跳过沙盒题 p000）各自是一个独立任务包与一次独立 run：
-`fewshots_p001_kissing_number_11d` … `fewshots_p010_mona_lisa_tsp`。候选交出
-`certificate.json`，由该题自带的官方验证器（Python 3.12 标准库）重算分数。主指标就是**该题自己
-的数**（`score: "objective"`，如 `vertices` / `gates` / `tour_length`），不是对纪录的 gap：
-纪录会动，而把我们复制的那份纪录写进打分里，就等于让它成为结果的一部分——p008 的那份过期了十一
-个月，它的 Agent 两次做出同样 106 门的电路，始终不知道 104 已经发表。另外三道题被显示成 gap
-恰好 0.0，读起来像"没差距了"。现在不设纪录、也不把纪录交给 Agent，而是**给 Agent 联网**，让它
-自己去查这道题现在到哪了；Host 跑的 solver 仍然离线。无效/超时的证书拿该题自己尺度上的
-`infeasible_score`（max 向为 0，min 向远大于任何合法值），不是 1.0。
+The ten open problems from [few-shots/few-shots](https://github.com/few-shots/few-shots)
+(`p001`–`p010`, skipping sandbox problem `p000`) are packaged as ten independent task packages and ten independent runs:
+`fewshots_p001_kissing_number_11d` … `fewshots_p010_mona_lisa_tsp`. Candidates emit
+`certificate.json`, and the problem's bundled official verifier (Python 3.12 standard library only) recomputes the score. The primary metric is **the problem's native objective
+value** (`score: "objective"`, e.g. `vertices`, `gates`, or `tour_length`) rather than a gap against a record:
+records move over time, and baking a copied record snapshot into scoring makes stale metadata part of the experimental result — our copy of `p008`'s record was eleven
+months out of date, so its Agent independently rediscovered a 106-gate circuit twice without ever knowing a 104-gate construction had already been published. Three other problems displayed a gap of
+exactly `0.0`, misleadingly reading as "zero room left for improvement". We now omit static records from both scoring and task staging, and instead **grant network access to the Agent** so it can
+look up the current state of the art for itself, while Host-executed solver evaluations remain strictly offline. Invalid or timed-out certificates receive an `infeasible_score` scaled to the problem's native domain
+(`0` for maximization problems; far larger than any valid objective for minimization problems) rather than `1.0`.
 
-- 一题一个包，所以方向是任务自己的（6 个 `minimize` / 4 个 `maximize`），分片恒为 1。
-- 预算按题给：900–1800 s、2–4 核、8–16 GiB，都在 `max_cpu_per_lease: 4` 之内。
-- **十个任务共用一个镜像** `docker/cpu_tasks/fsrec.Dockerfile`（agent runner 本身就是
-  `python:3.12-slim`，正是验证器要的），所以"一任务一镜像"的断言对这十个不适用。
-- 三个划分装的是同一道题（id 只差 `-f`/`-t` 后缀），因为一道 Few Shots 题就是一个公开实例、
-  而且就是目标，没有可留出的东西。**final 分数只回答"有没有打破纪录"，不是泛化结论。**
-- 候选的主要改进路径是把搜到的证书放进 `solver/certificates/<题号>.json`，由评测重放并用官方
-  验证器复核——Few Shots 提交的本来就是数据而不是程序，所以长时间搜索放在 Agent 自己的开发
-  时间里是预期做法，不受评测单题时限的限制。
+- One problem per package, so optimization direction is native to each task (6 `minimize` / 4 `maximize`), and shard count is always `1`.
+- Per-problem resource budgets: `900`–`1800 s`, `2`–`4` CPU cores, and `8`–`16 GiB` RAM, all within `max_cpu_per_lease: 4`.
+- **All ten tasks share a single container image**, `docker/cpu_tasks/fsrec.Dockerfile` (the agent runner base image is already
+  `python:3.12-slim`, matching what the verifiers require), so any "one image per task" assertion does not apply to these ten packages.
+- All three splits stage the exact same problem instance (differing only by `-f` / `-t` ID suffixes), because each Few Shots open problem consists of a single public target instance
+  with nothing to hold out. **The final score answers only "did the candidate beat the record?", not a generalization claim.**
+- The primary improvement workflow for candidates is to store discovered certificates under `solver/certificates/<problem_id>.json` for evaluation replay and verification by the official
+  verifier — Few Shots submissions are fundamentally mathematical certificates (data) rather than general-purpose solvers, so spending extended compute searching during the Agent's own development
+  leases is the expected workflow and is not constrained by the per-instance evaluation timeout.

@@ -29,7 +29,8 @@ CONFIG_HOME = re.compile(r"(?:\$XDG_CONFIG_HOME|\$\{XDG_CONFIG_HOME[^}]*\}|~/\.c
 CACHE_HOME = re.compile(r"(?:\$XDG_CACHE_HOME|\$\{XDG_CACHE_HOME[^}]*\}|~/\.cache|/\.cache)/([A-Za-z0-9_.\-]+)")
 #: Records of what was true when they were written, and the page whose job is to show both names.
 HISTORY = ("docs/evidence/", "docs/progress/", "docs/development_records/", "docs/superpowers/", "artifacts/")
-ALLOWED_OLD = ("docs/MIGRATION_MULTIVAC_RSI.md", "docs/RELEASE_NOTES.md")
+ALLOWED_OLD = ("docs/MIGRATION_MULTIVAC_RSI.md", "docs/RELEASE_NOTES.md",
+               "docs/zh/MIGRATION_MULTIVAC_RSI.md", "docs/zh/RELEASE_NOTES.md")
 #: Directories that belong to another program, named here so that they are an answer and not a gap.
 OTHER_PROGRAMS = {
     "matplotlib",       # its font cache, which a Dockerfile pre-warms

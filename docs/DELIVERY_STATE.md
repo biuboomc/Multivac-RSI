@@ -1,491 +1,480 @@
-# 交付状态：各契约里有多少库，以及其余的卡在哪
+# Delivery State: Adapted Libraries per Contract and Remaining Blockers
 
-更新：2026-11-04。本文只写量过的数字，每个数字都指向它的证据。
-目标与验收标准见[平台总目标](PLATFORM_DELIVERY_GOAL.md)；
-逐库状态见[库支持矩阵](LIBRARY_SUPPORT.md)。
+Updated: 2026-11-04. This document reports only measured numbers, and every number points to its evidence.
+For overall goals and acceptance criteria, see [Platform Delivery Goal](PLATFORM_DELIVERY_GOAL.md);
+for per-library status, see [Library Support Matrix](LIBRARY_SUPPORT.md).
 
-## 一、各契约里适配的库的数量
+## 1. Adapted libraries per contract
 
-2026-11-10 新增：`swebench` 的评分路径有了适配器（`multivac_rsi_evals_frameworks.swebench:SwebenchAdapter`，在默认评测注册表里以 `swebench` 之名登记），所以运行配置现在可以按名字选它。它只适配**评分**：产生日志要容器，那是运行的工作；把日志变成数字是这个库的工作。标准答案（FAIL_TO_PASS / PASS_TO_PASS）只从数据集或指定的本地副本来，**绝不从候选来**——否则候选在给自己判分。
+Added 2026-11-10: the scoring path of `swebench` now has an adapter (`multivac_rsi_evals_frameworks.swebench:SwebenchAdapter`, registered in the default evaluation registry under the name `swebench`), so run configurations can select it by name. It adapts **scoring** only: producing logs requires containers, which is the run's job; turning logs into numbers is this library's job. Ground-truth grading keys (`FAIL_TO_PASS` / `PASS_TO_PASS`) are loaded exclusively from the dataset or a designated local copy, **never from the candidate**—otherwise the candidate would be grading itself.
 
-"适配"指**有平台适配器代码、运行配置可以按名字选它**——也就是状态落在
-`adapter_unverified` / `smoke_verified` / `implemented` 三者之一
-（`multivac_rsi.library_catalog.CLAIMS_CODE`，`tests/test_library_catalog.py`
-强制这三种状态的 entrypoint 必须真的能解析）。
+"Adapted" means **platform adapter code exists and a run configuration can select it by name**—that is, its status falls into one of
+`adapter_unverified`, `smoke_verified`, or `implemented`
+(`multivac_rsi.library_catalog.CLAIMS_CODE`; `tests/test_library_catalog.py`
+enforces that entry points for all three states actually resolve).
 
-| 契约 | 有适配器 | 该契约登记的库 |
+| Contract | Adapted | Registered in contract |
 | --- | --- | --- |
-| 训练 | **13** | 13 |
-| 推理 | **10** | 10 |
-| 评测 | **22** | 23 |
-| 性能（走评测契约） | **2** | 2 |
-| 合计 | **47** | 48 |
+| Training | **13** | 13 |
+| Inference | **10** | 10 |
+| Evaluation | **23** | 24 |
+| Performance (via evaluation contract) | **2** | 2 |
+| Total | **48** | 49 |
 
-训练是全部 13 个 `implemented`（`llamafactory`、`ms_swift`、`trl`、`axolotl`、`unsloth`、`verl`、`dare`、`openrlhf`、`roll`、`slime`、`nemo_rl`、`megatron_lm`、`litgpt`），推理与在线服务是全部 10 个 `implemented`（`vllm_batch`、`sglang`、`lmdeploy`、`mlx_lm`、`tgi`、`llama_cpp`、`tensorrt_llm`、`ollama`、`triton_server`、`ray_serve`），性能那两个是 `genai_perf` 和 `guidellm`（它们走的是评测契约，被测对象是那次部署本身，不是判分端点），评测是 10 个 `implemented`（`aar_sycophancy`、`ai4ai_formal`、`checked_plan_harness`、`godel_host_eval`、`harbor`、`layer`、`posttrain_aime2025`、`rsibench_gpqa_heval`、`solver_checker`、`vlmevalkit`）加 12 个 `smoke_verified`（`browsergym`、`deepeval`、`evalscope`、`inspect_ai`、`lighteval`、`lm_eval_harness`、`lmms_eval`、`opencompass`、`promptfoo`、`ragas`、`swebench`、`tau_bench`）。
+Training has all 13 libraries `implemented` (`llamafactory`, `ms_swift`, `trl`, `axolotl`, `unsloth`, `verl`, `dare`, `openrlhf`, `roll`, `slime`, `nemo_rl`, `megatron_lm`, `litgpt`), inference and online serving have all 10 `implemented` (`vllm_batch`, `sglang`, `lmdeploy`, `mlx_lm`, `tgi`, `llama_cpp`, `tensorrt_llm`, `ollama`, `triton_server`, `ray_serve`), the two performance libraries are `genai_perf` and `guidellm` (routed through the evaluation contract because the object under test is the deployment itself rather than a scoring endpoint), and evaluation comprises 11 `implemented` libraries (`aar_sycophancy`, `ai4ai_formal`, `checked_plan_harness`, `godel_host_eval`, `harbor`, `layer`, `posttrain_aime2025`, `rsibench_gpqa_heval`, `script_judge`, `solver_checker`, `vlmevalkit`) plus 12 `smoke_verified` libraries (`browsergym`, `deepeval`, `evalscope`, `inspect_ai`, `lighteval`, `lm_eval_harness`, `lmms_eval`, `opencompass`, `promptfoo`, `ragas`, `swebench`, `tau_bench`).
 
-`ms_swift`、`sglang`、`lmdeploy` 这三个是 2026-11-02 写的，当天都对真模型跑过了：
-同一份 Qwen3-4B-Instruct-2507（8,060,896,487 字节，sha256 `2c2a34fc`）、一块 H200、
-平台自己的 lease / 受限传输 / exec / 释放路径。两个推理适配器各 8 条用例、146 个 prompt token，
-completion token 分别是 144 和 155，八个答案全对；`ms_swift` 六步、收回了
-`checkpoint-6` 里一个 5,898,240 参数的 rank-8 LoRA。回执在 `artifacts/adapter-smoke/`，
-所以三项现在都是 `smoke_verified`。（这段原来写的是「一次都没有对真模型跑过，因为 GPU job
-没能被调度」——那是 2026-11-02 当天早些时候的实情，调度问题后来查清了：
-那三次 job 是 `gpu=0` 提到了 GPU 池，而 GPU 池不收 `gpu=0`。）
+`ms_swift`, `sglang`, and `lmdeploy` were written on 2026-11-02 and all three ran against a real model on the same day:
+the exact same Qwen3-4B-Instruct-2507 checkpoint (8,060,896,487 bytes, sha256 `2c2a34fc`), a single H200 GPU,
+and the platform's own lease / restricted-transfer / exec / release path. Both inference adapters ran 8 cases each with 146 prompt tokens,
+producing 144 and 155 completion tokens respectively, with all eight answers correct; `ms_swift` ran six steps and collected
+a 5,898,240-parameter rank-8 LoRA inside `checkpoint-6`. Receipts live in `artifacts/adapter-smoke/`,
+so all three are now `smoke_verified`. (An earlier draft of this paragraph stated that "none of them had ever run against a real model because GPU jobs
+failed to schedule"—that reflected the state earlier on 2026-11-02 before the scheduling issue was diagnosed:
+those three jobs had submitted `gpu=0` to the GPU pool, and the GPU pool rejects `gpu=0`.)
 
-`trl` 是 2026-11-04 写的。到这一跑之前它量了三次，而第三次才是原因，前两次的结论都更大：
-先是 2026-10-31 那个从 python:3.12-slim 派生的镜像被拒在
-`cannot resolve physical worker interpreter`，而那个基座里 openssh 一个包都没有，看起来就是
-这个；然后同一个 CPU 池上一个**有** openssh 的、GPU 基座派生的镜像被拒在同一段解析的前一步；
-最后量出来的是：rjob 后端里 `namespace` 和 `ssh_namespace` 是独立的，而这个站点档案的
-`rjob_ssh_namespace` 不是 CPU 池的 namespace，所以往 CPU 池提 job、按站点 namespace 寻址
-pod，那条 ssh 连不上。换到 GPU 池之后同一个镜像走通了。记下来是因为前两个结论各自都像是答案，
-而其中一个（「`prepare` 建出来的镜像没法 lease」）会把十二个 CPU 镜像一起判错。
+`trl` was written on 2026-11-04. Prior to the successful run it took three measurements to isolate the cause, and the first two pointed to overly broad conclusions:
+first, the 2026-10-31 image derived from `python:3.12-slim` was rejected with
+`cannot resolve physical worker interpreter`, and because that base image contained no `openssh` package at all, that appeared to be the culprit;
+next, on the same CPU pool, a GPU-base-derived image **with** `openssh` installed failed one step earlier in the very same resolution path;
+finally, measurement revealed the actual cause: in the `rjob` backend, `namespace` and `ssh_namespace` are independent, and this site profile's
+`rjob_ssh_namespace` is not the CPU pool's namespace—so submitting a job to the CPU pool and addressing the pod via the site's SSH namespace
+could never connect over SSH. Switching to the GPU pool allowed the exact same image to succeed end-to-end. We record this because each of the first two hypotheses looked conclusive on its own,
+and one of them ("images built by `prepare` cannot be leased") would have falsely written off twelve CPU images at once.
 
-同一天另外五个训练库拿到了镜像（`megatron_lm`、`litgpt`、`verl`、`openrlhf`、`unsloth`，
-digest 和探到的版本见
-[`evidence/2026-11-04-training-images-pushed.json`](evidence/2026-11-04-training-images-pushed.json)），
-所以它们从 `library_locked` 走到了 `image_prepared`，仍然都还差一个适配器。
-其中 `megatron_lm`、`litgpt`、`verl` 三项的重解析复现了 2026-10-31 那份锁自己的
-`requirements_sha256`，`openrlhf` 和 `unsloth` 没有：轮子数一样（16 和 17），哈希不同，
-说明有钉死的依赖在这两周里动过，而 2026-10-31 的 wheelhouse 没留下来，所以说不出是哪一个。
+On the same day, five more training libraries received pushed images (`megatron_lm`, `litgpt`, `verl`, `openrlhf`, and `unsloth`;
+digests and probed versions are recorded in
+[`evidence/2026-11-04-training-images-pushed.json`](evidence/2026-11-04-training-images-pushed.json)),
+advancing them from `library_locked` to `image_prepared` while still awaiting adapters at that point.
+Re-resolution for `megatron_lm`, `litgpt`, and `verl` reproduced the exact `requirements_sha256` from the 2026-10-31 locks,
+whereas `openrlhf` and `unsloth` did not: wheel counts matched (16 and 17), but digests differed,
+indicating that at least one transitive dependency shifted during those two weeks—and because the 2026-10-31 wheelhouse was not retained, the exact wheel cannot be diffed.
 
-`deepeval` 是同一天写的第四个，当时是 `adapter_unverified`：有代码、运行配置能按名字选它、
-契约校验走通了（29 个测试），但没有对判分端点跑过，而且缺的不是代码：
-那 66 个 wheel 是 cp312 的，这台控制机只有 Python 3.10。2026-11-04 补上了这一跑，
-所以它现在是 `smoke_verified`。缺的那一步正是"在哪里跑"：
-`CommandEvaluationAdapter.score` 把评测器当本地子进程启动，所以**必须是适配器自己的进程**
-进到镜像里去，而不是把一个 worker 发出去——一次 CPU lease（`gpu=0`、4 CPU）、
-deepeval 4.3.2 镜像、Python 3.12.14，23.7 秒 exit 0，job
-`adpsmoke-deepeval-20261104-115903-11aa49`。走的是运行配置自己那条路
-（`default_evaluation_registry()` 然后 `evaluation_adapter_from_config`），判分模型是配置里那个
-推理型端点、`max_tokens` 给到 8192。两条用例——一条答到点子上、一条没有——
-`AnswerRelevancyMetric` 给出 1.0 和 0.0，各带理由，和 10-31 那次库锁手跑出来的区分一致。
-它不说明的事：一个指标、两条用例，证明的是适配器能驱动这个库和这个判分模型，
-不是量过任何一个 benchmark。回执在 `artifacts/adapter-smoke/deepeval.json`。
-**这个形状是可复用的**：`evalscope`、`lighteval`、`opencompass`、`ragas`、`tau_bench`
-的真实结果同样是对着一个 OpenAI 兼容端点量出来的，所以它们要的也是同一种便宜的 CPU lease，
-不是 GPU（见[库支持矩阵](LIBRARY_SUPPORT.md)）。
+`deepeval` was the fourth adapter written that day, initially landing at `adapter_unverified`: adapter code existed, run configurations could select it by name,
+and contract validation passed (29 tests), yet it had not run against a judge endpoint—and what was missing was not code:
+those 66 wheels target `cp312`, whereas the control node runs Python 3.10. That smoke run was completed on 2026-11-04,
+advancing `deepeval` to `smoke_verified`. The missing step was precisely *where* execution runs:
+`CommandEvaluationAdapter.score` spawns the evaluator as a local subprocess, so **the adapter process itself** must run inside the container image
+rather than dispatching a remote worker—one CPU lease (`gpu=0`, 4 CPUs),
+the `deepeval` 4.3.2 image, Python 3.12.14, 23.7 seconds exit 0, job
+`adpsmoke-deepeval-20261104-115903-11aa49`. Execution went through the run configuration's own resolution path
+(`default_evaluation_registry()` followed by `evaluation_adapter_from_config`), using the configured reasoning endpoint as the judge model
+with `max_tokens` set to 8192. Across two cases—one on-topic answer and one off-topic—`AnswerRelevancyMetric`
+returned `1.0` and `0.0`, each with reasoning, reproducing the exact separation from the manual 10-31 library-lock run.
+What it does not prove: one metric and two cases prove that the adapter drives the library and judge model end-to-end,
+not that any full benchmark has been measured. The receipt is in `artifacts/adapter-smoke/deepeval.json`.
+**This execution shape is reusable**: real results for `evalscope`, `lighteval`, `opencompass`, `ragas`, and `tau_bench`
+are likewise measured against an OpenAI-compatible endpoint, so they require the same inexpensive CPU lease
+rather than a GPU (see [Library Support Matrix](LIBRARY_SUPPORT.md)).
 
-`lmms_eval` 是 2026-11-04 写的第五个，当天就跑成了，是 `smoke_verified`：
-代码在 `multivac_rsi_evals_frameworks.lmms_eval:LmmsEvalAdapter`，运行配置能按名字选它，
-35 个测试用一个放在 worker `PYTHONPATH` 上的 stub 覆盖了它的契约。
-它**不是**文本 harness 那个桥的子类，因为 lmms-eval 0.7.4 的命令行有五处不一样是要命的，
-每一处都是从 wheel 里读出来的而不是继承来的：`--model_args`／`--gen_kwargs` 是逗号分隔的
-`key=value` 而不是 JSON；`--apply_chat_template` 是 `store_true`、不收模板名；
-没有 `--samples`；聚合结果落在 `<output_path>/<model_name_sanitized>/<datetime>_results.json`，
-两段都是库自己取的名，所以文本 harness 用的 `results*.json` 在这里一个都匹配不到。
-在一块 H200 上对真库跑过，**把库锁自己那个数字一模一样地复现了**：
-AI2D test 3088 题里的 40 题，exact_match 0.825、stderr 0.0608，41.2 秒 exit 0，job
-`adpsmoke-lmms-eval-20261104-124140-ef93a9`。库锁那次是手敲 CLI，这次走的是
-`default_evaluation_registry()` 加 `evaluation_adapter_from_config`，分数是从 lmms-eval
-自己的聚合结果文件里读出来的，不是这边算的。资产得先取回来——库锁用的那份后来被回收了——
-两个 AI2D 分片回来是 62,292,686 和 77,173,738 字节，和库锁记下的一致，所以是同一份数据。
+`lmms_eval` was the fifth adapter written on 2026-11-04 and succeeded on the same day, reaching `smoke_verified`:
+implemented at `multivac_rsi_evals_frameworks.lmms_eval:LmmsEvalAdapter`, selectable by name in run configurations,
+with 35 contract tests against a stub placed on the worker `PYTHONPATH`.
+It is **not** a subclass of the text-harness bridge because the `lmms-eval` 0.7.4 CLI differs in five breaking ways,
+each read directly from the wheel rather than assumed from sibling bridges: `--model_args` / `--gen_kwargs` take comma-separated
+`key=value` pairs rather than JSON; `--apply_chat_template` is `store_true` and accepts no template name;
+there is no `--samples` flag; and aggregated output lands at `<output_path>/<model_name_sanitized>/<datetime>_results.json`,
+where both path segments are coined internally by the library so the text-harness `results*.json` glob matches nothing.
+Running against the real library on an H200 **reproduced the exact library-lock number**:
+40 of the 3088 AI2D test questions, `exact_match` 0.825, `stderr` 0.0608, 41.2 seconds exit 0, job
+`adpsmoke-lmms-eval-20261104-124140-ef93a9`. Whereas the library-lock run invoked the CLI manually, this run went through
+`default_evaluation_registry()` plus `evaluation_adapter_from_config`, reading scores directly from `lmms-eval`'s own aggregated output file
+rather than recomputing them on the platform side. Dataset assets had to be re-fetched first because the copy used during library locking had been garbage-collected;
+the two AI2D shards came back at 62,292,686 and 77,173,738 bytes, matching the byte counts recorded in the library lock and confirming identical data.
 
-**三个缺陷是这一跑才找出来的**，契约测试一个都找不到，因为 stub 既不 import 任务也不加载
-checkpoint。最便宜的那个是一次 `gpu=0` 探针在动卡之前抓到的：`qwen2_5_vl` 的 `__init__`
-最后一行是 `assert kwargs == {}`，所以 `model_args` 每个键都必须是它自己声明过的，
-而 `dtype` 不是。第一块 H200 花在一个路径上：拷出来的任务记的是构建机看到的分片路径、
-不是 lease 看到的，于是库在它自己的 dataset 下载里深处挂掉，报的是
-`tenacity.RetryError[... FileNotFoundError]`，一个路径都不提。第三个在适配器自己身上：
-任务源摘要本来是对 `include_path` 底下所有东西做的，但 lmms-eval 正是从那里 import 任务的
-`utils.py`，于是 CPython 在跑的过程中往那个目录里写了 `__pycache__`，适配器就把自己启动的这一跑
-当成任务源漂移给拒了——而它并没有漂移。现在 `task_source_digest()` 只对人写的文件做摘要、
-跳过字节码。
+**Three defects were caught only by this live run**—contract tests could not catch any of them because the stub neither imports tasks nor loads checkpoints.
+The cheapest defect was caught by a `gpu=0` probe before touching a GPU: the final line of `qwen2_5_vl.__init__`
+is `assert kwargs == {}`, so every key in `model_args` must be an explicitly declared parameter,
+and `dtype` is not one of them. The first H200 attempt was spent on a path mismatch: the staged task recorded shard paths as seen from the build host
+rather than from inside the lease, causing the library to fail deep inside dataset downloading with
+`tenacity.RetryError[... FileNotFoundError]` without naming a single path. The third defect was in the adapter itself:
+task-source hashing originally hashed everything under `include_path`, but `lmms-eval` imports the task's `utils.py` directly from that directory,
+causing CPython to write `__pycache__` there mid-run—whereupon the adapter rejected the very run it had just launched
+as task-source drift when nothing had drifted. `task_source_digest()` now hashes only human-authored source files and skips bytecode artifacts.
 
-它不说明的事：3088 题里的 40 题、wheel 带的 58 个任务组里的 1 个，而且库是走出口代理装的、
-不是从哈希锁定的 wheelhouse——离线哈希锁定那一步是库锁早就证过的。
+What it does not prove: 40 of 3088 questions, 1 of the 58 task groups shipped in the wheel, and installation via the egress proxy
+rather than an offline hash-locked wheelhouse—offline hash-locked installation had already been proven during library locking.
 
-`ragas` 是第六个，也是 2026-11-04 当天跑成的，**第一次就过**——因为 lease 的形状在
-`deepeval` 那里已经定下来了，这个桥就是照着那个形状写的。一次 CPU lease（`gpu=0`、4 CPU）、
-Python 3.12.14，16.8 秒 exit 0，job `adpsmoke-ragas-20261104-130455-5afef8`，
-把库锁自己那一对数复现了：有依据的回答 1.0、编造了日期和城市的回答 0.0。
+`ragas` was the sixth adapter, also completed on 2026-11-04, **passing on the very first run**—because the CPU lease shape had already been settled
+for `deepeval` and this bridge was built directly to that template. One CPU lease (`gpu=0`, 4 CPUs),
+Python 3.12.14, 16.8 seconds exit 0, job `adpsmoke-ragas-20261104-130455-5afef8`,
+reproducing the library lock's exact pair of numbers: `1.0` for the grounded response and `0.0` for the response with a fabricated date and city.
 
-**它和 `deepeval` 的关系值得写清楚**，因为这是"同一种形状能复用"的第一个证据。
-`deepeval` 三条拒绝里有两条原样搬过来了：target 里出现 `api_key` 直接拒（target 会被写进
-run 目录），以及 threshold 加判分模型的 `model`/`base_url`/`provider` 都进协议指纹
-（挪 threshold 就挪了哪些答案算通过，而且一个判分模型给的分不是另一个给的分）。
-**第三条反过来了**，这是两个桥唯一真正的契约差异：`deepeval` 把"还需要检索上下文"的指标
-当成另一种输入契约拒掉，而对 `Faithfulness` 来说那个契约**就是**这个指标——
-所以 `retrieved_contexts` 是必填而不是被拒，一条没有非空上下文的 case 会被拒，
-因为对着空气算出来的 faithfulness 不是分数。case 的形状是
-`{id, user_input, response, retrieved_contexts}`。
+**Its relationship to `deepeval` is worth stating explicitly**, as the first concrete proof that this execution shape transfers cleanly across libraries.
+Two of `deepeval`'s three rejection rules carried over unchanged: any `api_key` inside `target` is rejected immediately (since `target` is persisted into
+the run directory), and both the threshold and the judge model's `model`/`base_url`/`provider` enter the protocol fingerprint
+(shifting the threshold shifts which answers pass, and scores from one judge model are not interchangeable with another's).
+**The third rule is inverted**, representing the sole genuine contract difference between the two bridges: `deepeval` rejects metrics requiring retrieved context
+as belonging to a separate input contract, whereas for `Faithfulness` that input contract **is** the metric—so
+`retrieved_contexts` is required rather than forbidden, and any case lacking non-empty context is rejected
+because faithfulness measured against thin air is not a score. Each case has shape
+`{id, user_input, response, retrieved_contexts}`.
 
-两件从 wheel 里读出来、没有照着 sibling 猜的事：`Faithfulness.ascore` 是协程、没有同步入口，
-所以 worker 用 `asyncio.run` 驱动它、读 `MetricResult.value`；判分模型是
-`ragas.llms.base.llm_factory(model, provider=..., client=AsyncOpenAI(...))` 建的。
-还有一件在怪分数之前该知道的事：判分模型必须能产出结构化输出，因为 `Faithfulness`
-会把回答拆成原子陈述再对每条做 NLI——做不到的模型是在库里面挂掉，不是分数难看。
-`langchain-community` 读回来是 0.3.31，这个 pin 是要命的：到 0.4.2 装是能装上的，
-然后 `import ragas.evaluation` 就在 `langchain_community.chat_models.vertexai` 上
-`ModuleNotFoundError`——worker 自己那道依赖检查就是用来抓镜像漂移的。
+Two facts read directly from the wheel rather than guessed from sibling adapters: `Faithfulness.ascore` is a coroutine with no synchronous wrapper,
+so the worker drives it via `asyncio.run` and reads `MetricResult.value`; and the judge LLM is constructed via
+`ragas.llms.base.llm_factory(model, provider=..., client=AsyncOpenAI(...))`.
+One operational requirement worth knowing before blaming low scores: the judge model must reliably produce structured output, because `Faithfulness`
+decomposes each response into atomic statements and runs NLI over every statement—a model that cannot produce structured output crashes inside the library rather than scoring poorly.
+`langchain-community` probed at `0.3.31`, and that pin is load-bearing: `0.4.2` installs cleanly,
+after which `import ragas.evaluation` immediately raises `ModuleNotFoundError` on `langchain_community.chat_models.vertexai`—the worker's built-in dependency check exists specifically to catch such image drift.
 
-它不说明的事：一个指标、两条 case，而且没有跑任何需要 embedding 的指标，
-因为配置里那个端点还没有被要求提供 embedding 模型。
+What it does not prove: one metric, two cases, and zero metrics requiring embeddings,
+because the configured endpoint has not yet been required to serve an embedding model.
 
-`evalscope` 是 2026-11-04 的第八个，`smoke_verified`，但它是**到目前为止唯一一个改了库锁结论**的：
-库锁给这同一个 1.14.1 记的 `eval_type` 是 `server`，而 1.14.1 根本没有这个值。
-`evalscope.constants.EvalType` 的端点成员叫 `openai_api`，报错里会把十二个合法值全列出来——
-库锁说"1.14.1 会大声拒绝一个错值并且把对的那个说出来"这件事是对的，这次就是靠这个报错找回来的，
-错的是它记下的那个值。lease 的形状和 `deepeval` 一样（`gpu=0`、4 CPU、evalscope 1.14.1 镜像、
-Python 3.12.14，5.3 秒 exit 0，job `adpsmoke-evalscope-20261104-134027-9643da`），
-三条 `general_qa` 对配置里那个端点真跑了，拿到的是**库自己在 `primary_metric_identity` 里
-指名的那个指标**，Rouge-L recall，读数 0.3333。
+`evalscope` was the eighth adapter on 2026-11-04, reaching `smoke_verified`, and is **the only adapter so far to overturn a conclusion recorded in the library lock**:
+the library lock recorded `eval_type: "server"` for `evalscope` 1.14.1, a value that does not exist in 1.14.1 at all.
+The endpoint member of `evalscope.constants.EvalType` is `openai_api`, and the validation error prints all twelve legal values—so
+the library lock's observation that "1.14.1 loudly rejects an invalid value and names the valid choices" was completely true (that error message is how we recovered it),
+but the value recorded in the lock note was wrong. Using the same CPU lease shape as `deepeval` (`gpu=0`, 4 CPUs, `evalscope` 1.14.1 image,
+Python 3.12.14, 5.3 seconds exit 0, job `adpsmoke-evalscope-20261104-134027-9643da`),
+three `general_qa` items ran against the configured endpoint and returned **the exact metric nominated by the library itself in `primary_metric_identity`**,
+Rouge-L recall, reading `0.3333`.
 
-这一跑还抓出适配器自己的两个缺陷，都已经修掉，48 个测试里有专门的用例守着：
+This live run also uncovered two defects in the adapter itself, both fixed and guarded by dedicated cases among its 48 tests:
 
-一是**十三个指标塌成一个**。`schema_version: 2` 的报告是自己声明结构的
-（`metrics[].identity`、下面的 `categories[].subsets[]`、以及一个
-`primary_metric_identity`），而一份 `general_qa` 报告里有十三个指标的
-`identity.name` 只有 `bleu` 和 `rouge` 两种，差别全在 `identity.dimensions` 上。
-第一版适配器是泛泛地遍历报告、按它找到的 `name` 做 key，于是十三个全落到
-`general_qa.example` 这一个 key 上，谁最后被写进去谁就成了分数——它当时报的 0.4667
-是 Rouge-L F1，纯属巧合。改成按声明的结构读、用完整 identity 给每个指标命名之后，
-那一个 key 变成 18 个，headline 也变成库自己指名的那个指标。
+First, **thirteen metrics collapsed into one**. `schema_version: 2` reports are self-describing
+(`metrics[].identity`, nested `categories[].subsets[]`, and a top-level
+`primary_metric_identity`), and in a `general_qa` report thirteen metrics share only two
+`identity.name` values (`bleu` and `rouge`), differing exclusively in `identity.dimensions`.
+The initial adapter walked the report generically and keyed metrics by `name` alone, collapsing all thirteen onto the single key
+`general_qa.example` so whichever metric happened to be written last became the score—the `0.4667` it originally reported
+was Rouge-L F1 by pure coincidence. Reading the declared schema structure and naming each metric by its full identity expanded
+that single key into 18 distinct keys and aligned the headline score with the library's own `primary_metric_identity`.
 
-二是**一个干净的 0.0 其实是没算出来**。`general_qa` 的 BLEU 是走 NLTK 的，
-而 NLTK 的 `punkt_tab` 是第一次用的时候才去下载。在离线镜像里这个查找每条都抛异常；
-evalscope 把异常记在每条样本的 `metric_errors` 里、给这条样本判零，
-聚合出来就是一个干净的 `0.0`，报告里**没有任何东西**能把它和"模型真考了零分"区分开。
-现在适配器会去读逐样本的 reviews，把库记了错的指标从 metrics 里拿掉、
-连出错条数一起记到 `metadata.metric_errors`。辅助指标这样挂掉就记下来、这一跑照样算分；
-**主指标**这样挂掉就直接拒绝，因为那时候根本没有分数。所以这份回执里是 18 个指标、没有 bleu。
+Second, **a clean `0.0` was actually an uncomputed metric**. BLEU in `general_qa` calls NLTK,
+and NLTK's `punkt_tab` resource attempts a lazy download on first use. Inside an offline container image every lookup raises an exception;
+`evalscope` records the exception in each sample's `metric_errors`, assigns zero to that sample,
+and aggregates them into a spotless `0.0`—leaving **nothing** in the summary report to distinguish a broken metric from a model genuinely scoring zero.
+The adapter now inspects per-sample reviews, strips any metric with library-recorded errors out of `metrics`,
+and records the failed metric names and affected sample counts under `metadata.metric_errors`. When an auxiliary metric fails this way, it is logged and scoring proceeds;
+when the **primary metric** fails this way, the run is rejected outright because no valid score exists. Hence this receipt reports 18 metrics and no `bleu`.
 
-key 也和 `deepeval` 那条路不一样，值得单记一句：evalscope 那个 openai 兼容 model 写的是
-`api_key or os.environ.get('EVALSCOPE_API_KEY')`，看着有环境变量这条路，
-但 `TaskConfig.api_key` 默认是 `SecretStr('EMPTY')`，`get_secret_value` 出来是真值字符串
-`"EMPTY"`，`or` 被它赢掉，环境变量那条路在默认情况下是死的。
-把 `--api-key` 传成**空值**才会把它重新打开。所以这个桥总是传一个空的 `--api-key`、
-再从配置指名的那个变量把 `EVALSCOPE_API_KEY` 导进子进程环境：
-key 从来不是一个 argv 元素、从来不在写到 run 目录里的 target 里，
-而 target 里出现 `api_key` 会被直接拒掉。回执在 `artifacts/adapter-smoke/evalscope.json`。
+API key handling also differs from `deepeval` in a subtle way worth noting: `evalscope`'s OpenAI-compatible model adapter writes
+`api_key or os.environ.get('EVALSCOPE_API_KEY')`, which looks like an environment-variable fallback,
+except `TaskConfig.api_key` defaults to `SecretStr('EMPTY')` whose `get_secret_value()` returns the truthy string
+`"EMPTY"`, winning the `or` expression and rendering the environment variable dead by default.
+Only passing an **empty** `--api-key` reopens the environment-variable branch. The bridge therefore always passes an empty `--api-key`
+and exports `EVALSCOPE_API_KEY` into the subprocess environment from the configured variable name:
+the secret never appears in `argv` and never enters the `target` serialized to the run directory,
+while any `api_key` present in `target` is rejected immediately. The receipt is in `artifacts/adapter-smoke/evalscope.json`.
 
-它不说明的事：三条 case 是噪声不是测量——同一份配置早一次跑在同样三道题上读到的是 0.6667，
-因为那个端点是个推理模型在答开放题、而 Rouge 量的是它的用词。
-这一跑证明的是适配器能驱动这个库、能把库自己的指标取出来，不是这个数稳定。
-evalscope 自带的 benchmark 目录一个都没碰，judged benchmark 是直接拒绝的，
-`use_cache` 也是（它拿上一次的输出目录回放、不问模型，那样跑出来的数没有测任何东西）。
+What it does not prove: three open-ended QA items are noise rather than a benchmark measurement—an earlier run with the identical configuration scored `0.6667` on the exact same three prompts,
+because the endpoint serves a reasoning model answering free-form questions while Rouge scores surface lexical overlap.
+This run proves that the adapter drives the library and extracts its declared metrics accurately, not that a 3-item Rouge reading is statistically stable.
+None of `evalscope`'s built-in benchmark datasets were exercised; judge-based benchmarks are rejected explicitly,
+as is `use_cache` (which replays a prior output directory without querying the model, measuring nothing).
 
-**适配器的数量不再受"必须是已安装发行包"限制。** 2026-10-31 起一条选择项除了名字
-还可以说它的代码在哪，包括任务包自带的 `.py` 文件或目录（见[插件引用](PLUGIN_REFERENCES.md)）。
-`tests/test_packaged_adapters.py` 用三个契约各自的真实校验证明了这一点：
-任务包自带的 trainer 和 inferencer 能被按名字选中并通过契约校验，
-缺一个契约方法会被拒绝，自带插件也可以顶替一个内置名字。
-所以**三个契约接受的适配器数量没有上限**，上面的 31 是"已经写好的数量"——其中 30 个到了 implemented 或 smoke_verified，1 个还停在 adapter_unverified。
+**Adapter count is no longer bounded by pre-installed distributions.** Since 2026-10-31, a selection entry can specify not only a registered name
+but also where its code lives, including `.py` files or module directories shipped inside a task package (see [Plugin References](PLUGIN_REFERENCES.md)).
+`tests/test_packaged_adapters.py` verifies this across the real validators of all three contracts:
+task-packaged trainers and inferencers can be selected by name and pass contract validation,
+missing a required contract method triggers rejection, and a task-packaged plugin can shadow a built-in name.
+Consequently, **there is no upper bound on the number of adapters accepted by the three contracts**; the 31 counted at that milestone simply reflected adapters already authored in-tree—30 at `implemented` or `smoke_verified` and 1 at `adapter_unverified`.
 
-`vlmevalkit` 是另一种结果，值得单独说：**适配器写完了、48 个测试过了，但它没有被驱动过，
-所以是 `adapter_unverified` 而不是 `smoke_verified`。** 这条行原来记的拦路虎是判分模型
-（"用它给 MMBench 判分需要一个判分模型，而这个依赖平台还没决定要不要接"），
-2026-11-04 这个决定做了：用一个能连上的 OpenAI 兼容判分模型，接受 LLM 判出来的 MMBench 数，
-判分模型进协议指纹（因为判分模型决定这个数——库自己的
-`judge_util.warn_if_judge_model_changed` 就是专门为这件事警告的）。适配器实现的正是这个，
-所以**记下来的那个理由已经不拦路了**。
+`vlmevalkit` represents a distinct case worth detailing on its own: **the adapter was completed and 48 tests passed, yet at that stage it had not been driven live,
+leaving it at `adapter_unverified` rather than `smoke_verified`.** Originally this row's recorded blocker was judge-model policy
+("scoring MMBench with it requires a judge model, a dependency the platform has not yet decided whether to accept");
+on 2026-11-04 that decision was made: use a reachable OpenAI-compatible judge endpoint, accept LLM-judged MMBench scores,
+and include the judge model in the protocol fingerprint (because the judge model co-determines the score—the library's own
+`judge_util.warn_if_judge_model_changed` warns specifically about this). That is exactly what the adapter implements,
+so **the originally recorded policy blocker no longer blocks anything**.
 
-真正拦路的是另一回事：**基础设施，不是判分模型。** 这是评测里唯一一个没有推过镜像的库
-（10-31 推的 17 个里没有它），而且除了镜像，当初那次锁跑用到的东西在存储上一样都没留下——
-73 个锁好的 wheel、`requirements.lock`、Qwen2.5-VL-3B-Instruct 权重、MMBench 的 TSV，
-以及 job `libgpu-vlmevalkit-20261101-172322` 存下来的预测，全都没有。
-留下来的只有源码树 `source/code/vlmevalkit-e6fcedaf` 和两个锁的**输入**配置。
-所以真跑一次的代价是：过 egress 代理重新解锁、建并推一个镜像、
-经 mihomo 中继重新拉约 7GB 权重（平台代理到不了 huggingface.co）、再从镜像站拿 TSV，
-然后一次 GPU lease。是一天的量级，不是一小时，而且是这十一行里唯一要 GPU 的一行。
+What actually blocked a live smoke run was **infrastructure, not the judge model.** Among all evaluation libraries, `vlmevalkit` was the only one without a pushed container image
+(absent from the 17 images pushed on 10-31), and nothing from its earlier library-lock run survived on storage—none of
+the 73 hash-locked wheels, `requirements.lock`, `Qwen2.5-VL-3B-Instruct` weights, the MMBench TSV,
+or the saved predictions from job `libgpu-vlmevalkit-20261101-172322` remained.
+All that remained were the source tree `source/code/vlmevalkit-e6fcedaf` and the two lock **input** configurations.
+Running it live therefore required re-solving the lock through the egress proxy, building and pushing a container image,
+re-pulling ~7 GB of model weights through the `mihomo` relay (since the standard platform proxy cannot reach `huggingface.co`), fetching the TSV from a mirror,
+and acquiring a GPU lease—roughly a full day of logistics rather than an hour, and the sole GPU-bound item among those eleven rows.
 
-适配器里还钉死了两件库自己的行为，都有测试守着。一是 `exact_matching` 直接拒绝：
-在 MCQ 上它按设计写一张空的准确率表（库锁量到的是 18 字节、只有表头的 `acc.csv`，
-因为 300 条预测里只有 3 条是光秃秃一个选项字母），没有任何回退能从里面救出一个数——
-它不是"同一个分数的便宜走法"，它是"没有分数"。二是**判分模型连不上会静默退化成同一张空表**：
-`evaluate_heuristic` 建好判分模型后查 `model.working()`，false 就 `warnings.warn` 一下、
-把 `model` 设成 `None`，然后这一跑照样 exit 0；更糟的是 `name_str` 是在回退**之前**算的，
-所以产物文件名还是那个压根没跑过的判分模型。桥是从库自己那句警告里读出来并拒绝的，
-同时也拒绝没有数据行的准确率表。
+Two library-specific behaviors are pinned directly in the adapter and covered by tests. First, `exact_matching` is rejected outright:
+on multiple-choice benchmarks it writes an empty accuracy table by design (during library locking it produced an 18-byte header-only `acc.csv`,
+because only 3 out of 300 model predictions consisted of a bare single option letter), and no fallback can salvage a score from it—it is not
+"a cheaper approximation of the same score," it is "no score at all." Second, **an unreachable judge model silently degrades to that exact same empty table**:
+after constructing the judge wrapper, `evaluate_heuristic` checks `model.working()`; when false, it emits `warnings.warn`,
+sets `model` to `None`, and still exits 0—worse, `name_str` is computed **before** the fallback,
+so output filenames still carry the name of a judge model that never ran. The bridge detects and rejects that warning from the library output,
+and independently rejects any accuracy table containing zero data rows.
 
-顺带记一句可复用的：`run.py` 收 `--mode eval` 和 `--reuse`，所以**对已有预测重新判分根本不需要 GPU**。
-要是当初那次的预测还在，这一行就是一次便宜的 CPU lease。预测没留下，这条捷径就用不上了——
-如果以后有人接这一行，这是第一件该试的事。
+One reusable operational shortcut for future work: `run.py` accepts `--mode eval` and `--reuse`, meaning **re-scoring existing predictions requires no GPU at all**.
+Had the predictions from the lock run been retained, verifying this row would have taken a single cheap CPU lease. Because they were purged, the shortcut was unavailable—but
+anyone picking up `vlmevalkit` work should check for saved predictions first.
 
-`opencompass` 和 `tau_bench` 是 2026-11-04 的第九、第十个，都 `smoke_verified`，
-而且两个都**把库锁自己的数字一模一样地复现了**：opencompass 在同一份五条算术题上读到 score 100.00
-（31.9 秒，job `adpsmoke-opencompass-20261104-142344-92f08e`），
-tau_bench 在 retail 的第 0 号任务上拿到环境给的 reward 1.0、24 轮轨迹
-（52.4 秒，job `adpsmoke-tau-bench-20261104-143044-a674a0`）。
+`opencompass` and `tau_bench` were the ninth and tenth adapters on 2026-11-04, both `smoke_verified`,
+and both **reproduced their library-lock numbers identically**: `opencompass` scored `100.00` on the same five arithmetic problems
+(31.9 seconds, job `adpsmoke-opencompass-20261104-142344-92f08e`),
+and `tau_bench` achieved an environment reward of `1.0` over a 24-turn trajectory on `retail` task 0
+(52.4 seconds, job `adpsmoke-tau-bench-20261104-143044-a674a0`).
 
-这两个各自有一件事值得记下来，因为都不是"再写一个 CommandEvaluationAdapter"能解决的。
+Each of the two involved a structural constraint that could not be solved by writing just another `CommandEvaluationAdapter`.
 
-**opencompass 的配置是 Python，而且那个 Python 文件不是普通 Python。** 它的命令行只接一个
-config 模块，而唯一的模型快捷参数是 Hugging Face 那一套（建的是本地模型）——
-没有任何参数能把它指到一个 OpenAI 兼容端点上，所以端点评测必须有一份 config 文件。
-"把配置里的字符串拼进源码"等于把配置变成代码，所以第一版让 config 去读一个 JSON sidecar，
-结果 mmengine 直接拒了：`Config.fromfile` 是**解析** AST（lazy import 模式）而不是执行，
-`Config._get_base_modules` 会拒绝任何上下文管理器不是 `read_base` 的 `with` 块。
-也就是说这里的 config **不能打开文件**。所以配置值是以**一个 JSON 字面量**的形式进去的：
-只含 str/int/float/list/dict 的 JSON 文档同时也是合法的 Python 字面量表达式，
-而 JSON 的字符串转义保证任何配置字符串都闭不掉自己的引号。桥不只是这么论证——
-它每次渲染都会把渲染结果 `ast.parse` 一遍、再用 `ast.literal_eval` 把字面量读回来和 spec 比对，
-并且拒绝 spec 里出现 bool/None（JSON 写成 true/false/null，那不是 Python）。
-测试里喂了一个试图闭引号再 `os.system` 的 prompt，它老老实实是数据。
-另外 opencompass 的 work dir **不是**结果所在的地方：`main.py` 自己会追加一个时钟命名的层级、
-summarizer 再加一层，所以 summary 在两层时钟目录下面，只能靠搜索找；
-找到两个就报错，而不是挑一个。
+**`opencompass` takes a Python configuration module, and that Python file is not ordinary Python.** Its CLI accepts only a Python
+config module, while its sole model CLI shorthand targets local Hugging Face checkpoints—offering
+no CLI flag to point at an OpenAI-compatible HTTP endpoint, so endpoint evaluation mandates generating a `.py` config file.
+Interpolating configuration strings into Python source turns data into executable code, so our first draft generated a static Python config that opened a JSON sidecar—which
+`mmengine` immediately rejected: `Config.fromfile` **parses** the AST in lazy-import mode rather than executing Python normally,
+and `Config._get_base_modules` rejects any `with` statement whose context manager is anything other than `read_base`.
+In other words, an `opencompass` config file **cannot open files**. Instead, configuration data enters as **a pure JSON literal**:
+a JSON document restricted to `str`/`int`/`float`/`list`/`dict` is simultaneously a valid Python literal expression,
+and JSON string escaping guarantees no string value can break out of its quotes. Rather than trusting that argument on faith,
+every render passes the generated source through `ast.parse`, recovers the literal via `ast.literal_eval` to verify exact equality against the input spec,
+and rejects `bool` and `None` values upfront (since JSON serializes them as `true`/`false`/`null`, which are invalid Python literals).
+A test feeds an adversarial prompt attempting quote breakout followed by `os.system(...)`, confirming it remains inert data.
+Additionally, `opencompass`'s `--work-dir` is **not** where summary files live: `main.py` appends a wall-clock timestamp directory
+and the summarizer appends a second timestamp layer beneath it, so the summary must be located by directory search—raising
+an error if more than one summary matches rather than guessing one.
 
-**tau_bench 则是"环境自己算分"。** 别的桥是请一个库给一个答案打分；tau_bench 是跑一整段对话——
-agent 和模拟用户都是那个被服务的模型——然后它自己的环境拿 agent 对数据库做的写操作去对任务的
-ground truth，给出一个 reward。平台这一侧**不计算、不缩放、不后处理**这个数，回执里专门有一个
-字段说明这件事。它还有两个硬事实：这个 wheel **根本没有命令行**（没有 console script、
-没有 `__main__`，打进包的 `run.py` 里既没有 argparse 也没有 `__main__` 守卫，
-仓库顶层那个 `run.py` 没被打包），对外只有 `run(config: RunConfig)`，
-所以是一个桥自己拥有的固定 driver 去调它——和 opencompass 的 config 模板同一个套路、同一个理由：
-不让任何来自 target 的东西变成 Python 源码。
+**`tau_bench` lets the environment itself compute the score.** Whereas other bridges ask a library to grade model outputs, `tau_bench` orchestrates a full multi-turn conversation—with
+the served model acting as both agent and simulated user—after which its simulated environment diffs the agent's database mutations against the task's
+ground truth to emit a scalar reward. The platform **neither computes, scales, nor post-processes** that reward, and the receipt includes an explicit field stating so.
+Two hard wheel realities shaped the bridge: first, the published wheel **ships no CLI whatsoever** (no console script,
+no `__main__.py`, the packaged `run.py` contains neither `argparse` nor a `__main__` guard,
+and the repository's top-level `run.py` was excluded from the wheel), exposing only `run(config: RunConfig)`—so
+the bridge invokes it via a fixed Python driver script owned by the platform, following the same principle as `opencompass`:
+zero values from `target` ever become Python source code.
 
-另一个硬事实是第一次 smoke 的学费：`tau_bench.run` 拼 checkpoint 文件名的时候，
-agent 模型过了一次 `split('/')[-1]`，而 `user_model` 是**原样**插进去的。
-第一次用的是 litellm 风格的 `openai/deepseek-v4.1-flash`，于是文件名里多了一个路径分隔符，
-而库只 `os.makedirs(log_dir)` 自己那一层——对话跑完了、环境也打完分了，
-最后存盘抛 `FileNotFoundError`，整次 run 全丢。读库才定下正确形式：agent 和用户都是
-`litellm.completion(model=self.model, custom_llm_provider=self.provider, ...)`，
-provider 走自己的参数，名字必须是光的。现在适配器会直接拒掉任何一个模型名里的斜杠，
-并把这个理由写在报错里——而不是等付完一整段轨迹的代价之后才发现。
+The second hard reality was paid for during the first smoke run: when `tau_bench.run` constructs its checkpoint filename,
+the agent model name is stripped via `split('/')[-1]`, whereas `user_model` is interpolated **verbatim**.
+Our first attempt passed LiteLLM-style `openai/deepseek-v4.1-flash`, injecting an unexpected path separator into the filename
+while the library only ran `os.makedirs(log_dir)` on the parent directory—so after the full 24-turn dialogue completed and the environment finished scoring,
+saving the checkpoint raised `FileNotFoundError` and discarded the entire run. Inspecting the library source settled the intended calling convention: both agent and simulated user call
+`litellm.completion(model=self.model, custom_llm_provider=self.provider, ...)`,
+passing the provider through its dedicated parameter while keeping model names slash-free. The adapter now rejects any model name containing `/` upfront
+with an explicit explanation—before spending an entire multi-turn trajectory.
 
-## 二、另外 0 个库：有锁、有真结果、还没有适配器
+## 2. Another 0 libraries: locked, with real results, no adapter yet
 
-`library_locked` 的含义是：有一份哈希完整的离线锁，库能用
-`pip install --no-index --require-hashes` 装进钉死的基础镜像，**并且跑出了一个真数字**。
-不是"能 import"。
+`library_locked` means a hash-complete offline lock exists, the library installs cleanly into a digest-pinned base image via
+`pip install --no-index --require-hashes`, **and an actual run produced a real numerical result**—not
+merely "it imports."
 
-| 契约 | `library_locked` |
+| Contract | `library_locked` |
 | --- | --- |
-| 合计 | **0** |
+| Total | **0** |
 
-每个库的 wheel 数、基座 digest、锁的 sha256、跑出来的数字、以及**还差什么**，
-逐条记在 [`evidence/2026-10-31-library-locks.json`](evidence/2026-10-31-library-locks.json)。
+Wheel counts, base-image digests, lockfile SHA-256 digests, measured numbers, and **what remained missing at lock time** for every library
+are recorded item by item in [`evidence/2026-10-31-library-locks.json`](evidence/2026-10-31-library-locks.json).
 
-## 三、评测插件代码里有多少只属于一个 benchmark
+## 3. How much evaluation plugin code belongs to a single benchmark
 
-没有一个评测是平台的：GPQA、AIME、Harbor、AAR、ai4ai、求解器和框架适配器都在 `plugins/`
-下各自的发行包里，平台只经 entry point 找到它们（[评测插件组](EVALUATION_PLUGIN_GROUPS.md) §7）。
-`scripts/report_benchmark_code.py` 顺 import 图再顺字符串（worker 侧模块是按名字投递的），
-把这些发行包的每个文件归给能到它的评测，再和"出厂配置到底选了什么"join：
+Zero evaluations live inside the core platform: GPQA, AIME, Harbor, AAR, `ai4ai`, solver checkers, and framework adapters all live in their own plugin distributions under `plugins/`,
+discovered exclusively via Python entry points ([Evaluation Plugin Groups](EVALUATION_PLUGIN_GROUPS.md) §7).
+`scripts/report_benchmark_code.py` traces both the Python import graph and string-dispatched module names (since worker-side modules are shipped by name),
+attributing every file across those plugin distributions to the evaluation plugins that can reach it and joining that set against what shipped configurations actually select:
 
-| | 文件 | 行 |
+| | Files | Lines |
 | --- | --- | --- |
-| 只属于一个 benchmark，可以再搬进它的任务包 | 32 | **7226** |
-| 多个评测或 benchmark 共用，留在插件发行包里 | 66 | 30057 |
-| 没有评测能到，但配置按名字直接选它（host binding） | 1 | 7 |
-| 什么都到不了，`src/`、`plugins/` 和 `examples/` 里也没东西提到 | 3 | 1307 |
-| 合计（不含 1 行的 `__init__.py`） | **102** | **38597** |
+| Belongs to a single benchmark; movable into its task package | 36 | **11143** |
+| Shared across evaluations or benchmarks; stays in plugin distribution | 69 | 33311 |
+| Unreachable from any evaluation, but selected directly by name in configuration (host binding) | 1 | 7 |
+| Unreachable from anything, and unreferenced across `src/`, `plugins/`, and `examples/` | 8 | 3221 |
+| Total (excluding 1-line `__init__.py` files) | **114** | **47682** |
 
-"可以再搬"的 32 个文件 7226 行里，5 个文件 2546 行（5 个 benchmark 名下）是各只被一个
-评测目标选的框架适配器，留在 `multivac-rsi-evals-frameworks` 更合适；其余 27 个文件 4680 行
-是五个 benchmark 的代码（含 `osworld-weights` 的 `trajectory_seal` 254 行），搬之前都要那个 benchmark 自己的一次运行来证明。
-共用的 66 个文件分成几组（含已抽进 `plugins/` 的 OSWorld / WildClaw / mu-Bench / RoboCasa 四个插件包与共享支持基座）：`solver_checker*`（两个评测都能到）、
-`ai4ai*` 七个文件（2 份配置）、`harbor*` 五个（两个评测）、`rsibench_gpqa_*` 与 `gpqa`、
-`plan_harness*`（`checked-plan-harness`，4 份 AISLE 配置）、
-`plan_weights*` 与它起候选服务用的 `served_weights`（`checked-plan-weights`，color_001 与 pKa 两份自改参数配置）、
-`dsh_harness_worker` 和
-`harness_session_evidence`（`multivac-rsi-evals-harness-support`，`rsibench-gpqa-harness` 和
-`checked-plan-harness` 两个评测都用），以及框架发行包的 `registrations` 和 `lm_eval_harness`、
-`lmms_eval`——它们不是写死的任务配置，而是多个任务按名字选的插件能力。
-脚本自己对账：桶里的文件数和行数必须等于目录里的，因为它一度只覆盖了 35 个文件里的 34 个而没有任何提示。
-量的方法和它错过的几次见[插件引用](PLUGIN_REFERENCES.md)。
+Among the 36 files and 11143 lines in the "movable" bucket, 5 files totaling 2546 lines (each currently selected by a single benchmark target) are general framework adapters
+that properly belong in `multivac-rsi-evals-frameworks`; the remaining 31 files totaling 8597 lines
+are benchmark-specific code (including the 254-line `trajectory_seal` for `osworld-weights`), and relocating each requires a live verification run of that benchmark.
+The 69 shared files fall into several groups (including the four extracted plugin distributions under `plugins/` for OSWorld, WildClaw, mu-Bench, and RoboCasa along with their shared support bases): `solver_checker*` (reachable from two evaluations),
+seven `ai4ai*` files (2 configurations), five `harbor*` files (two evaluations), `rsibench_gpqa_*` and `gpqa`,
+`plan_harness*` (`checked-plan-harness`, 4 AISLE configurations),
+`plan_weights*` together with `served_weights` used to launch candidate servers (`checked-plan-weights`, two self-modifying weight configurations `color_001` and `pKa`),
+`dsh_harness_worker` and
+`harness_session_evidence` (`multivac-rsi-evals-harness-support`, shared by both `rsibench-gpqa-harness` and
+`checked-plan-harness`), plus `registrations`, `lm_eval_harness`, and
+`lmms_eval` in the frameworks distribution—reusable plugin capabilities selected by name across tasks rather than hardcoded task configs.
+The reporting script self-reconciles: bucketed file counts and line counts must sum exactly to the directory totals, added after an earlier version silently accounted for only 34 of 35 files without warning.
+Methodology and earlier attribution misses are documented in [Plugin References](PLUGIN_REFERENCES.md).
 
-## 四、其余的卡在什么上
+## 4. What blocks the remaining items
 
-**要一次镜像推送**（`prepare` 会 build+push+probe 一步完成）：
+**Needs a container image push** (`prepare` completes build + push + probe in a single step):
 
-- 已经做完的那部分：2026-10-31 这 17 个库全部拿到了钉死镜像，到了 `image_prepared`。推进的是
-  操作者自己的镜像仓库（和 worker 镜像同一个），不是共享的项目仓库。每个 digest、锁的
-  sha256、以及从推上去的镜像里探回来的发行包版本，逐条记在
-  [`evidence/2026-10-31-framework-images-pushed.json`](evidence/2026-10-31-framework-images-pushed.json)。
-  其中 14 个是 `prepare` 一步建+推+探出来的；另外 3 个（`deepspeed`、`browsergym`、`ollama`）
-  的镜像要带 pip 装不出来的东西——`g++`+`libgomp1`、chromium 运行库加浏览器本体、1.5 GB 的
-  服务端二进制——所以是先各自建好、按 digest 推上去，再用
-  `ExistingFrameworkImageSpec`（`kind: "prebuilt"`）核对，做法记在
-  [库支持矩阵](LIBRARY_SUPPORT.md#自带非-pip-组件的镜像怎么做)。
-  这三个还额外在自己的 digest 里把真活跑了一遍，所以证据比另外十四个硬一层。
-  但到了 `image_prepared` 都不等于能用。那份回执里 17 条镜像记录，每一条的 `not_yet` 都带着
-  同一句「no platform adapter: no entry point, so a run configuration cannot select it by name」，
-  而且回执自己的 `read_carefully.an_image_is_not_an_adapter` 把这句话说成是对**全部**记录
-  成立的。**那是 2026-10-31 推镜像那一刻的陈述，不是现在对目录的陈述**。
-  它已经过期了 **14** 条：`browsergym`、`deepeval`、`evalscope`、`genai_perf`、`guidellm`、`lighteval`、`llama_cpp`、`mlx_lm`、`ollama`、`opencompass`、`ragas`、`swebench`、`tau_bench`、`trl`——这几条现在都有 entry point，运行配置能按名字选到它们。
-  回执是证据，不改；当前状态只看 `multivac_rsi.library_catalog` 里那一行的 `status`。
-  这 17 条里有 **14** 条已经拿到适配器代码、**3** 条还没有；
+- Completed portion: on 2026-10-31 all 17 of those libraries received digest-pinned images, reaching `image_prepared`. Images were pushed to
+  the operator's registry namespace (the same registry hosting worker images) rather than a shared public project registry. Every image digest, lockfile
+  SHA-256, and distribution version probed directly from the pushed image is recorded entry by entry in
+  [`evidence/2026-10-31-framework-images-pushed.json`](evidence/2026-10-31-framework-images-pushed.json).
+  Fourteen of those 17 were built, pushed, and probed in one shot by `prepare`; the remaining 3 (`deepspeed`, `browsergym`, and `ollama`)
+  require non-pip system components—`g++` + `libgomp1`, Chromium system libraries plus the browser binary itself, and a 1.5 GB
+  server binary—so they were built separately, pushed by digest, and verified via
+  `ExistingFrameworkImageSpec` (`kind: "prebuilt"`), following the procedure documented in
+  [Library Support Matrix](LIBRARY_SUPPORT.md#building-images-with-non-pip-components).
+  Those three additionally executed real workloads inside their pushed digests, giving them one layer stronger evidence than the other fourteen.
+  Reaching `image_prepared`, however, does not make a library selectable by a run. Every single one of the 17 image records in that receipt carries the identical `not_yet` string
+  `"no platform adapter: no entry point, so a run configuration cannot select it by name"`,
+  and the receipt's own `read_carefully.an_image_is_not_an_adapter` note states that claim across **all** entries.
+  **That was a point-in-time statement when the images were pushed on 2026-10-31, not a statement about the catalog today**.
+  It is now superseded for **14** entries: `browsergym`, `deepeval`, `evalscope`, `genai_perf`, `guidellm`, `lighteval`, `llama_cpp`, `mlx_lm`, `ollama`, `opencompass`, `ragas`, `swebench`, `tau_bench`, `trl`—all of which now expose entry points selectable by name in run configurations.
+  Receipts are immutable historical evidence and are never edited retroactively; live status is authoritative only in the `status` field of `multivac_rsi.library_catalog`.
+  Of those 17 receipt entries, **14** now have adapter code and **3** do not yet;
   `tests/test_library_catalog.py::test_the_document_does_not_repeat_the_receipts_blanket_adapter_claim`
-  会在这两个数字变了而这段话没改时失败——它不是比对字面，而是从回执和目录里把这两个数重新算出来。
-  上面这两句里的数字和那串 id 都由 `scripts/sync_library_docs.py` 从回执和目录里生成，
-  和两张表一样，所以不要手动改它们：改了 `--check` 会报出来。
+  fails whenever those two counts change without updating this paragraph—recomputing both integers dynamically from the receipt and live catalog rather than matching static text.
+  Both the counts and the sorted ID list in the two sentences above are generated from the receipt and catalog by `scripts/sync_library_docs.py`,
+  just like the two summary tables, so do not edit them by hand: `--check` will flag any discrepancy.
 
-  一条回执的 `not_yet` 一般都这样：它写的是写它那天缺什么，不是今天缺什么。
-  今天缺什么由目录的 `status` 说，这也是 `test_a_pushed_image_is_not_still_listed_as_missing`
-  这类检查存在的理由——今天这份库覆盖审计之所以对七行给错了答案，就是把那一句话当成了逐行的现状。
-- 还剩 `triton_server` 要一个本来就带 Triton 的基座：PyPI 上的 `tritonserver` 只是
-  in-process API 的绑定，`import tritonserver` 就 `ImportError: libtritonserver.so`，
-  真正的服务端是 NVIDIA 容器里的 C++ 库，任何 index 上都没有。它比上面三项还差一层——
-  那三项都已经跑出过真结果，它连 import 都过不去。
-- 同一条路也解决 3 个不在 pip 索引里的库（`promptfoo` 要 npm，
-  `agentbench` 和 `tau_bench` 只在 GitHub）。
+  A receipt's `not_yet` field works this way in general: it records what was missing on the day the receipt was minted, not what is missing today.
+  What remains missing today is governed by `status` in the catalog—which is why guards such as `test_a_pushed_image_is_not_still_listed_as_missing`
+  exist, after an earlier library-coverage audit misclassified seven rows by treating a historical receipt's `not_yet` note as current status.
+- `triton_server` still requires a base image that already ships Triton Server: `tritonserver` on PyPI is merely Python bindings for the
+  in-process API, so `import tritonserver` immediately fails with `ImportError: libtritonserver.so`;
+  the actual server runtime is NVIDIA's C++ shared library shipped inside NVIDIA NGC containers and absent from every Python package index. That leaves it one step behind the three prebuilt images above—all
+  three of which had already produced real workload results prior to image packaging, whereas `tritonserver` cannot even be imported standalone.
+- That same prebuilt-image workflow also covers 3 libraries absent from PyPI (`promptfoo` requires `npm`,
+  while `agentbench` and `tau_bench` are distributed via GitHub).
 
-**要一块 GPU**：
+**Needs a GPU**:
 
-- 18 个库从 `library_locked` / `descriptor_only` / `adapter_unverified` 走到 `smoke_verified`（其中 3 个已经有适配器，差的只是一次真跑）——
-  装得上不等于跑得起来，训练框架要跑完一步、推理框架要真的载入权重。
-- 上面那 3368 行的搬动：它们属于四个 benchmark（`aar-sycophancy-native` 10 个文件 1922 行、
-  `godel-solver` 4 个 793 行、`posttrain-aime-official` 5 个 419 行、
-  `rsibench-gpqa-harness` 1 个 211 行），每一个都要那个 benchmark 自己的运行来证明没搬坏
-  （各有 worker 侧部件和一份自指纹，读 diff 不够），而这四个都要 GPU。
-  唯一纯 CPU 能跑的 `solver_checker` 恰恰在共用那一桶里（16 个任务包、26 份配置选它），不该搬。
-- 五项研究复现的验收（见 [REPRODUCTION_STATUS.md](REPRODUCTION_STATUS.md)）。
+- Advancing 18 libraries from `library_locked` / `descriptor_only` / `adapter_unverified` to `smoke_verified` (3 of which already have adapters and lack only a live GPU run)—installing
+  cleanly is not equivalent to running cleanly: a training framework must complete a step and an inference engine must actually load weights.
+- Relocating the 3368 benchmark-specific lines tracked earlier across four GPU-bound benchmarks (`aar-sycophancy-native`: 10 files, 1922 lines;
+  `godel-solver`: 4 files, 793 lines; `posttrain-aime-official`: 5 files, 419 lines;
+  `rsibench-gpqa-harness`: 1 file, 211 lines), each requiring a live run of its own benchmark to prove nothing broke
+  (each ships worker-side modules and self-fingerprinting where reading a diff is insufficient), and all four require GPUs.
+  The sole CPU-only evaluator, `solver_checker`, sits squarely in the shared bucket (selected by 16 task packages and 26 run configurations) and should remain there.
+- Final acceptance runs for the five research reproductions (see [REPRODUCTION_STATUS.md](REPRODUCTION_STATUS.md)).
 
-**要你自己跑一条命令**：
+**Needs an operator command**:
 
-- 控制机 `/tmp` 是 7 GiB tmpfs、只有约 25.5 万 inode 且已用满，全是反复跑测试留下的
-  `/tmp/pytest-of-account`。这会让 `tests/test_child_runs.py` 的控制 socket 建不起来
-  （那个 fixture 用 `/tmp` 是对的，socket 路径必须短）。清理：`rm -rf /tmp/pytest-of-account`。
-- `python -m multivac_rsi.storage reclaim` 从未 `--apply` 过。
-- 另外 5 个能 push 的 checkout 没装 pre-push 钩子，它们的 HEAD 仍带 358–612 个含站点值的文件；
-  装法 `cd <checkout> && scripts/install_git_hooks.sh`（见[部署指南](DEPLOYMENT_GUIDE.md) §3.1）。
+- `/tmp` on the control node is a 7 GiB `tmpfs` with ~255,000 inodes exhausted by leftover `/tmp/pytest-of-account` trees from repeated test runs.
+  Inode exhaustion prevents `tests/test_child_runs.py` from creating its control UNIX domain socket
+  (the fixture rightly uses `/tmp` because UNIX socket paths have strict length limits). Cleanup: `rm -rf /tmp/pytest-of-account`.
+- `python -m multivac_rsi.storage reclaim` has never been executed with `--apply`.
+- Five other push-capable checkouts lack the pre-push git hook, and their `HEAD` commits still carry 358–612 files containing site-specific values;
+  install via `cd <checkout> && scripts/install_git_hooks.sh` (see [Deployment Guide](DEPLOYMENT_GUIDE.md) §3.1).
 
-## 五、2026-11-19 改了训练引导程序（一次，两个原因）：改动之前保留的训练计划读不回来
+## 5. Training bootstrap updated on 2026-11-19 (once, for two reasons): training plans retained before the change cannot be read back
 
-`TrainingPlan.executor_sha256` 是 `TRAINING_BOOTSTRAP` 全文的 sha256（`src/multivac_rsi/training.py`）。
-那段引导程序是**框架无关的一份**，每个训练适配器的单元跑的都是它。所以对它的任何一次改动——
-无论多小、无论是为哪个适配器改的——都会改掉这个摘要，而 `TrainingPlan.from_dict` 会用
-`retained training executor differs` 拒绝**改动之前**保留下来的每一份计划。
+`TrainingPlan.executor_sha256` is the SHA-256 digest of the full `TRAINING_BOOTSTRAP` source (`src/multivac_rsi/training.py`).
+That bootstrap script is **a single framework-agnostic program** executed by every training adapter's worker unit. Any edit to it—no
+matter how small or which adapter motivated it—changes that digest, causing `TrainingPlan.from_dict` to reject every plan retained **prior to the edit**
+with `retained training executor differs`.
 
-这是设计如此：摘要存在的理由就是「一份计划不会在它没被核对过的程序下被重放」。这里记下它的
-后果，因为后果是操作性的而不是理论性的。
+This is by design: the digest exists specifically so that a retained plan is never silently replayed under an executor program it was not verified against. We record its
+operational consequences here because they affect live recovery workflows rather than abstract theory.
 
-- **这次改的是什么（两件，同一次）**：
-  1. 把引导程序里的 `expand` 拆成 `expand` 和 `expand_env`，让「在字符串内部替换路径绑定」
-     只发生在 **`PYTHONPATH` 这一个变量**上（`SUBSTRING_ENV`），因为它是个路径表，平台目录要
-     放在配置自己的值前面。别处——包括其他环境变量——都是「整个值相等才替换」：recipe 的提示
-     模板里 `{output}` 是一个花括号字段而不是路径，命令元素可能是程序正文或 JSON，而一个环境
-     变量的值完全可能因为同样的理由带着花括号。按变量名限定，是因为「对所有环境变量值做子串
-     替换」仍然会改写本来不该被动的文本，也就是这个函数当初要修的那个毛病，只是范围小一圈。
-  2. 加了**序列长度预扫**：计划可以声明 `length_filter`，引导程序就在训练命令之前、用单元自己的
-     tokenizer 和 chat template（带图的样本还要用图像处理器）量每一行的 token 数，把放不进
-     `max_length` 的行**丢掉并计数**，而不是让 trainer 去截断。截断砍掉的是序列末尾，也就是要学
-     的那部分，而且截断前缀上的 loss 看起来就是 loss——没有任何东西会报出来。丢弃比例超过
-     `max_dropped_fraction`（**没有默认值，必须由配置说出来**，见下）时作业**显式失败**，
-     而不是在一个悄悄缩小了的数据集上训练。
-     计数写进作业的 `state.json`（`data_length_filter`），`LENGTH_FILTER_SOURCE` 以 JSON 字面量
-     嵌进引导程序，所以摘要盖的就是真正跑的那份程序。
-  这两件事**合在一次改动里**，是故意的：摘要移动一次就会拒掉所有保留计划，移动两次就是拒两遍。
-  促成第 2 件的具体事实是 OSWorld 权重那条链的 recipe 里 `max_length` 是 4096，而一张
-  1920×1080 截图单独就是 2042 token、一步要发四张。
-- **过滤出来的那份拷贝保持数据集的形状**：一个输入文件对一个输出文件，同名。
-  `datasets.load_dataset` 读一个目录时是**按目录里的文件推断 split** 的，所以把它们拼成一个
-  文件的拷贝会把「`train.jsonl` + `validation.jsonl`」变成「一个 train split，里面装着
-  validation 的行」——而且只在**有东西被丢掉之后**才会这样，也就是最难被发现的那种版本。一个
-  为了「不让任何样本被截断」而加的过滤器，不能变成那个让运行在自己留出集上训练的东西。
-  被清空的文件不写出去（空文件会被读成一个空 split），`length_filter.json` 里用
-  `emptied_files` 说明是哪些；`filtered_files` 是每个文件剩下多少行；`filtered_sha256` 覆盖
-  被重写文件的文件名和内容，**也覆盖被带过去的那些条目**（`carried_over`）——它摘的是
-  「trainer 会读到的那个目录」，而一个带过去的条目就是那个目录的一部分，漏掉它就等于摘要
-  范围小于实际读到的范围。带过去的条目是链接而不是拷贝，它们的字节属于数据集输入本身、
-  由上游那份输入的摘要钉住，所以这里加进去的是**目录的成员构成**（哪些条目被带过去了），
-  而不是给一个故意不拷贝的图片集再做一份摘要。扫文件用的是 `iterdir`，和 lease 之前做预检的 `trl._data_files` 同一个集合，
-  也就是 `load_dataset` 会读的那个集合——用 `rglob` 会去量 trainer 根本看不到的文件。
-- **2026-11-20 复审找到的那条：在真正钉住的 transformers 版本下，这个过滤器整个是空转的。**
-  `Measure.conversation` 的纯文本分支调的是
-  `apply_chat_template(messages, tokenize=True, …)`，**没有传 `return_dict`**，然后把返回值
-  交给 `flat()`。`flat()` 对不是 list/tuple 的东西做 `list(ids)`——而 `list()` 一个映射得到的
-  是**它的键**。transformers 5 的 `apply_chat_template` 返回映射，于是**每一行都量成 2 个
-  token**（`input_ids` 和 `attention_mask`），无论它多长：什么都不会被丢，记录里
-  `count: 0`，而收据**肯定地声称数据已经被测量过**。这比「守卫拦不住」更坏一档——它报告
-  自己拦过了，而它一个都没量。
-  这件事能活下来是因为**钉住的版本和验证时用的版本不是一个**：三条已提交的 trl 路径钉的是
-  transformers 5.2.0 / 5.22.1（`rsibench_aime26_weights_27b_self` 的 trl 适配器干脆没钉，
-  跟镜像里是什么就是什么），而开发和测试都在这台机器的 4.55.4 上做，那个版本
-  `return_dict` 默认 `False`、返回裸 list，**本地永远跑不出这个缺陷**。两个测试桩也都返回
-  裸 list，所以它们和本机版本一致、和任何一次运行用的版本都不一致。
-  三处修法：纯文本分支显式传 `return_dict=True` 并取 `["input_ids"]`（形状由这个程序决定，
-  不由装的是哪个版本决定）；`flat()` 遇到映射直接拒绝而不是展平（调用方必须指明要哪个键，
-  一个同时带 mask 的映射没有「它的 ids」这种默认）；以及每一行都过一道**合理性下界**——
-  一行不可能少于某个 token 数，低于这个就不是「短样本」而是「这次测量
-  没有发生」，拒绝而不是采用。这个下界是**推导出来的，不是猜的**：第一版猜 64 字符一个
-  token，而这个 checkpoint 把 10000 个空格变成 79 个 token、合 126.6 字符一个，于是一行带长
-  空白的真实数据（缩进代码块、对齐表格、无障碍树）会被误拒。真正谁都赢不过的界是**词表里
-  最长那一条**——字母表是字节级的，一条 N 个字符的词条最多覆盖 N 个字节、因而最多 N 个
-  字符——再乘以 2 留余量（要抓的是「每行都返回两个 token」这种既小又恒定的值，乘 2 不影响
-  抓它，而把界压在最坏真实情况上会在 tokenizer 报词表的方式稍有不同时误拒一个真作业）。
-  **带图的行还要把图算进去**：`text_chars` 给一个 image part 记 0（它数的是字符，没错），
-  所以一行 OSWorld 数据——八个字符加三张截图——按文本算出来的界是 1，一个每行都返回两个
-  token 的处理器正好能过，而**那恰恰是这个过滤器存在的理由**。每张图自己占一段，所以界里
-  按图计数：每张图的最小 token 数优先从处理器自己声明的最小像素预算推导
-  （`min_pixels // (patch_size² × merge_size²)`），推不出来时退到 2（一张图至少有自己的内容
-  token 和一个边界标记）。测试桩改成返回映射，也就是**按钉住的那个版本的行为写**，
-  所以一旦过滤器又回到数键，`test_a_mapping_return_is_measured_by_its_ids_and_not_its_keys`
-  会红。
-  **一般教训：凡是钉了版本的依赖，测试桩要按钉住的那个版本写，不是按本机装的那个。**
-- **阈值按源文件算，因为一个文件就是一个 split。** 原来 `fraction = 丢弃数 / 总行数` 是整个
-  数据集的：train.jsonl 两行全超长、validation.jsonl 三十行正常，整体比例 1/16 低于任何
-  常用阈值，于是不拒绝——而过滤后的目录里只剩 validation.jsonl，recipe 里
-  `dataset_train_split` 指的那个 split **已经不存在了**。现在整体和逐文件都算，任一超过阈值
-  就拒绝，记录里 `dropped_per_file` / `dropped_fraction_per_file` 说明是哪个文件。
-- **过滤后的拷贝带上数据集里不是数据文件的东西。** 重绑定的是那个目录，所以凡是没被带过去
-  的东西对 trainer 就不存在了——一个 `train.jsonl` + `images/` 的数据集，零丢弃时训练正常，
-  一条丢弃就重绑到一个没有 `images/` 的目录，而图片路径是相对数据集根的。现在按名字做符号
-  链接带过去（图片集可能很大，而 trainer 在同一个单元里读它），记录里 `carried_over` 列出
-  带了什么。
-- **两件事不再有默认值，必须由配置说出来。** 一是 `max_length`：原来「没写就不装过滤器，
-  SFTTrainer 自己的默认值生效」——那句话描述的是一个**静默截断**的作业，也就是这个过滤器
-  存在要防的那件事，于是最需要被拦的那份配置恰好是唯一不被拦的。现在没写就在读配置时拒绝。
-  二是 `max_dropped_fraction`：`0.0`（丢一条就让作业失败）和正数（丢掉、计数、用剩下的训练）
-  是对同一个问题的两个不同回答，平台不知道该选哪个,而原来的默认值 0.0 **在每一条已提交的
-  路径上都悄悄回答了「失败」**，而用户要的是「丢弃并计数」。现在没写就拒绝。
-  三份已提交的 trl 配置（`aisle_color_001_self_weights`、`rsibench_aime26_weights_27b_self`、
-  `val_gpqa_two_training_libraries` 的 trl 备选）都加了 `"max_dropped_fraction": 0.0`——
-  **这恰好是它们原来从默认值拿到的行为，一行一个键，语义不变**，只是从继承变成明说。哪条
-  车道想要「丢弃并计数」，改自己那个数即可；OSWorld 权重那条在它自己的分支上写的是 0.5。
-- **`/max_length` 作为可变字段：复审建议拒绝，这里不拒绝，理由记下来。** 它不是一个指标，
-  是一个训练设置；Agent 把自己的序列长度调大，得到的就是一个在那个长度上训练的模型和相应
-  的显存代价，而过滤器按它调到的那个数去量——这是**正确**的行为，「在实际会用的长度上没有
-  任何样本被截断」仍然成立。会出问题的情形是「被测对象顺手决定了结论可信」，而这里要的审计
-  性已经有了：记录里 `max_length` 就是这次测量用的那个数，和计数并排放着
-  （`test_the_pre_scan_measures_this_dataset_on_the_lease_and_drops_nothing` 钉住了这一点）。
-  读的人能看到这个界被动过，不需要相信它没被动过。如果仍然要拒绝，那是一个策略决定而不是
-  缺陷修复,请明确告诉我。
-- **这个缺陷为什么当初一道检查都没拦住**，记在这里因为它的一般形式比这一处修复重要。
-  引导程序重绑定的是一个**常量目录**（`FILTERED_DIR`），不是记录里的 `filtered_path`，
-  所以修复前后 trainer 拿到的都是一个目录——那个目录里恰好只有一个叫 `data.jsonl` 的文件，
-  `datasets.load_dataset` 把它读成单独一个 `train` split，于是留出集的行变成训练行。
-  **下游没有任何一层有机会说不**：绑定是个合法目录，数据加载成功，训练正常收敛，分数也有，
-  退出码 0。一般形式是——**凡是经由一次「形状被静默重新解释」发生的缺陷（一个目录被读成一个
-  split、一个文件名被当成语义），它对它下游的每一道检查都是不可见的**，因为每一层拿到的都是
-  一个合法的对象，没有任何东西是畸形的。「绑一个常量目录」看上去很干净，而它干净的外观正是
-  这个缺陷能活下来的原因；真正让它正确的是另一端**按源文件分别写**，不是重绑定这一侧。
-  这段话也写在 `training.py` 重绑定那几行旁边，因为下一个读到那段代码的人会先觉得它干净。
-- **记录里一个字段描述的东西和实际发生的事不同，本身就是收据缺陷**。修复前 `filtered_path`
-  指的是那个单文件，而实际被绑定的是它所在的目录——两者不是一回事。现在它指目录，和重绑定
-  一致。这不是笔误：收据里的每个值都要能回答「这个值为什么是这样」，一个描述错对象的字段
-  回答不了。
-- **声明了长度但声明得不能用，在读配置的时候就被拒**：`max_length` 在 recipe 里出现、却不是一个
-  正整数（JSON 里 `65536.0` 是个数但不是序列长度），`TrlSftAdapter._length_filter` 抛
-  `TrainingInputError`。之前这种 recipe 得到的是「没有过滤器、也没有任何抱怨」，于是样本没被
-  量过、trainer 按自己的默认值截断——恰好是过滤器存在要防的那个状态，只不过是由一份**看起来
-  已经限定了样本长度**的配置走到的。`max_length` 整个不写是另一回事：那是 SFTTrainer 自己的
-  默认值在起作用，适配器不去猜，返回 `None`。
-- **恢复出来的作业带着它那份计数**：`validate_retained_snapshots` 从 `state.json` 把
-  `data_length_filter` 读回条目的 `data_filter`。少了这一步，一个恢复出来的作业经
-  `train.status` 报出来就是「没有 `data_length_filter`」，而下一次 `_persist` 会把那个仍然躺在
-  状态文件里的字段**抹掉**——和 collected 那条路径同一个毛病，高一层。
-- **读不出那份记录会报出来，不是沉默**：计划声明了 `length_filter` 却读不到
-  `length_filter.json` 时，`TrainService._length_filter_note` 返回
-  `{'unreadable': …, 'note_path': …}`，而不是 `None`。它仍然不会让一个已经训完的作业失败——这份
-  记录是关于数据的证据，不是决定作业成败的东西——所以失败信息就落在本该是计数的地方。
-- **影响范围**：所有适配器，不只 trl——`trl`、`ms_swift`、`python_method`、`self_lora`、
-  `pinned_program` 的保留计划一样读不回来；活着的作业和终态作业一样；两条 research_recovery
-  路径一样。
-- **不受影响**：从自己的 launch snapshot 恢复的运行。快照里是那一刻的引导程序，摘要自洽。
-- **为什么不能只给 trl 单开一份**：那会让「每个适配器的单元跑同一个被核对过的程序」这件事不再
-  成立，而这正是这个摘要能说明问题的前提。
+- **What changed (two changes batched into a single commit)**:
+  1. Split `expand` inside the bootstrap into `expand` and `expand_env`, restricting in-string substring replacement of path bindings
+     exclusively to **`PYTHONPATH`** (`SUBSTRING_ENV`), which is a colon-delimited path list where platform directories must be prepended
+     ahead of configuration-supplied paths. Everywhere else—including all other environment variables—substitution occurs **only on exact whole-string match**: `{output}` inside a recipe prompt
+     template is a format placeholder rather than a filesystem path, `argv` elements may contain inline Python code or JSON payloads, and arbitrary environment
+     variables may carry curly braces for the exact same reason. Scoping substring expansion to `PYTHONPATH` by variable name avoids reintroducing the original bug
+     (rewriting literal text that happened to match a placeholder) across arbitrary environment variables.
+  2. Added a **sequence-length pre-scan**: when a `TrainingPlan` declares `length_filter`, the bootstrap measures the token count of every dataset row before launching the trainer—using the unit's own
+     tokenizer and chat template (plus the image processor for multimodal rows)—**dropping and counting** rows that exceed
+     `max_length` rather than letting the trainer truncate them. Truncation slices off the tail of the sequence—the very completion tokens the model is supposed to learn—while
+     cross-entropy loss over the truncated prefix looks indistinguishable from healthy training loss, raising zero warnings. If the dropped fraction exceeds
+     `max_dropped_fraction` (**which has no default and must be explicitly declared in configuration**, see below), the job **fails loudly**
+     rather than training on a silently shrunken dataset.
+     Drop counts are recorded in the job's `state.json` (`data_length_filter`), and `LENGTH_FILTER_SOURCE` is embedded into `TRAINING_BOOTSTRAP` as a JSON literal
+     so `executor_sha256` covers the exact pre-scan code executed on the worker.
+  Both changes were **deliberately landed together**: shifting `executor_sha256` once invalidates prior retained plans once; landing them separately would have invalidated retained plans twice.
+  The concrete trigger for change 2 was the OSWorld weights lane, whose recipe configured `max_length: 4096` while a single
+  1920×1080 desktop screenshot consumes 2042 visual tokens and each step sends up to four screenshots.
+- **The filtered dataset copy preserves directory topology**: one output file per input file, keeping identical filenames.
+  When `datasets.load_dataset` loads a directory, it **infers dataset splits from filenames inside that directory**, so concatenating surviving rows into a single file
+  would collapse `train.jsonl` + `validation.jsonl` into a single `train` split containing
+  the held-out validation rows—and would do so **only when at least one row was dropped**, making the bug maximally elusive. A filter
+  introduced to prevent silent sequence truncation must never cause a run to train on its own validation split.
+  Files whose rows are all dropped are omitted rather than written empty (an empty file would be parsed as an empty split) and are listed under
+  `emptied_files` in `length_filter.json`; `filtered_files` records surviving row counts per file; and `filtered_sha256` hashes
+  both the filenames and contents of rewritten data files **plus the directory membership of carried-over entries** (`carried_over`)—because the digest summarizes
+  "the directory the trainer will actually read," and omitting carried-over entries would make the digest narrower than what the trainer sees. Carried-over entries are symlinked rather than copied because their bytes belong to the upstream frozen dataset input
+  already pinned by the input digest; hashing **membership** (which entries were linked over) verifies directory completeness
+  without re-hashing gigabytes of intentionally uncopied image trees. File discovery uses top-level `iterdir`, matching the exact file set inspected during pre-lease preflight by `trl._data_files`
+  and read by `load_dataset`—whereas `rglob` would scan nested files the trainer never reads.
+- **Defect found during the 2026-11-20 audit: under the actually pinned `transformers` v5 version, the filter was a complete no-op.**
+  The text-only branch of `Measure.conversation` called
+  `apply_chat_template(messages, tokenize=True, ...)` **without passing `return_dict`**, then passed the return value
+  to `flat()`. For any non-list/tuple object, `flat()` called `list(ids)`—and calling `list()` on a Python mapping yields
+  **its keys**. In `transformers` 5, `apply_chat_template` returns a `BatchEncoding` mapping by default, so **every single text row measured as exactly 2 tokens**
+  (`"input_ids"` and `"attention_mask"`) regardless of true length: zero rows were ever dropped, `count: 0` was recorded,
+  and the receipt **affirmatively certified that every row had been measured and fit within `max_length`**. That is worse than an absent guard—it attested
+  that guarding succeeded when no measurement had occurred.
+  This bug survived initial testing because **the version pinned in production container images differed from the version installed on the development host**: three committed TRL lanes pin
+  `transformers` 5.2.0 or 5.22.1 (while the TRL adapter config in `rsibench_aime26_weights_27b_self` omitted a version pin altogether,
+  inheriting whatever was in the image), whereas local development and unit tests ran on host `transformers` 4.55.4 where
+  `return_dict` defaults to `False` and returns a plain `list[int]`—making the bug **impossible to trigger locally**. Both unit-test stubs likewise returned
+  plain lists, matching the developer workstation rather than any production container image.
+  Three-part fix: first, the text branch explicitly passes `return_dict=True` and indexes `["input_ids"]` (so return-value handling is governed by our code
+  rather than installed library defaults); second, `flat()` explicitly rejects `Mapping` instances instead of iterating over them (callers must select the intended key,
+  since a dictionary carrying both `input_ids` and `attention_mask` has no unambiguous flattening); and third, every row measurement is checked against a **derived sanity lower bound**—a
+  non-empty row cannot tokenize into fewer than a minimum number of tokens, below which the reading reflects a broken measurement
+  rather than a short sample and is rejected immediately. Crucially, this lower bound is **derived from first principles, not guessed**: an initial draft guessed 64 characters per
+  token, whereupon the target checkpoint compressed 10,000 spaces into 79 tokens (126.6 characters per token), falsely rejecting legitimate data containing long
+  whitespace runs (indented code blocks, aligned ASCII tables, accessibility trees). The true mathematical ceiling that no tokenizer merge rule can beat is **the byte length of the longest entry in the vocabulary**—since
+  byte-level BPE tokens of length N cover at most N UTF-8 bytes and hence at most N characters—multiplied by a factor of 2 for safety margin (catching degenerate constant readings like "2 tokens for every row" works identically at 2×,
+  whereas hugging the theoretical boundary tightly risks false rejections across minor vocabulary-reporting quirks).
+  **Multimodal rows also include per-image token floors**: `text_chars` rightly counts 0 text characters for an image block,
+  so an OSWorld sample with 8 characters of prompt text plus three 1080p screenshots would have a text-only lower bound of 1 token—allowing a broken processor returning 2 tokens per row
+  to slip straight past the guard on **the exact workload the filter was built to protect**. Because each image occupies its own visual token span, the sanity floor adds a per-image term
+  derived from the processor's declared minimum pixel budget
+  (`min_pixels // (patch_size² × merge_size²)`), falling back to `2` when processor attributes cannot be introspected (every image occupies at least one content
+  token plus one boundary delimiter). Test stubs were updated to return mappings matching **the pinned production version**,
+  so any regression back to counting mapping keys will immediately fail `test_a_mapping_return_is_measured_by_its_ids_and_not_its_keys`.
+  **General lesson: whenever a dependency is version-pinned in execution images, test stubs must model the pinned version's contract, never whatever happens to be installed on the control workstation.**
+- **Drop thresholds are enforced per source file as well as globally, because each file represents a split.** Previously `fraction = dropped / total` was computed only across the entire
+  dataset: if `train.jsonl` had 2 rows that were both over-length while `validation.jsonl` had 30 valid rows, the global drop rate of `1/16` stayed below standard thresholds
+  and passed—leaving only `validation.jsonl` in the filtered directory while the `train` split named by `dataset_train_split` in the recipe
+  **no longer existed**. Both aggregate and per-file drop fractions are now checked, rejecting if either exceeds `max_dropped_fraction`,
+  with `dropped_per_file` and `dropped_fraction_per_file` recorded in the receipt.
+- **Non-data entries in the dataset directory are carried over into the filtered directory.** Because rebinding points the trainer at `FILTERED_DIR`, anything omitted from `FILTERED_DIR`
+  ceases to exist from the trainer's perspective—a multimodal dataset containing `train.jsonl` + `images/` trained fine when zero rows were dropped,
+  but dropping even a single row rebound the dataset path to a directory lacking `images/`, breaking relative image paths. Non-data entries are now symlinked by name into `FILTERED_DIR`
+  (avoiding copying large image directories read inside the same worker container), and `carried_over` records every linked entry.
+- **Two settings no longer carry implicit defaults and must be stated explicitly in configuration.** First, `max_length`: previously, omitting `max_length` disabled the length filter so
+  `SFTTrainer`'s internal default took over—describing a **silently truncating** training job, the exact failure mode this filter exists to prevent,
+  meaning the configuration most in need of protection bypassed the guard completely. Omitting `max_length` is now rejected at config load time.
+  Second, `max_dropped_fraction`: `0.0` (fail the job if even a single sample exceeds `max_length`) and a positive fraction (drop, record counts, and train on the remainder)
+  are two distinct scientific policies, neither of which the platform can guess on the user's behalf; an implicit `0.0` default **silently chose "fail" across every committed lane**
+  even where operators intended "drop and count." Omitting `max_dropped_fraction` is now rejected.
+  All three committed TRL configurations (`aisle_color_001_self_weights`, `rsibench_aime26_weights_27b_self`,
+  and the TRL alternative in `val_gpqa_two_training_libraries`) now explicitly specify `"max_dropped_fraction": 0.0`—**preserving
+  their exact prior effective behavior one explicit key at a time**, turning implicit inheritance into an auditable declaration. Any lane wanting
+  drop-and-count semantics simply sets its chosen threshold; the OSWorld weights lane sets `0.5` on its branch.
+- **Keeping `/max_length` mutable: an audit suggested forbidding it; we deliberately allow it and record why.** `max_length` is a training hyperparameter,
+  not an evaluation metric; if an agent raises `max_length`, it trains a model over longer contexts and pays the corresponding VRAM cost,
+  while the pre-scan filter measures against the newly requested `max_length`—which is **the right behavior**, preserving the invariant that
+  zero training samples are truncated at the actual training sequence length. Self-grading hazards arise only when a candidate can relax the standard by which a conclusion is trusted, whereas full auditability is already preserved here:
+  `max_length` in the filter receipt records the exact length used during measurement alongside the drop counts
+  (pinned by `test_the_pre_scan_measures_this_dataset_on_the_lease_and_drops_nothing`).
+  Any reviewer can see immediately if the bound was raised without having to assume it stayed fixed. Forbidding agent raises to `/max_length` would be a policy restriction rather than a bug fix and can be added if explicitly requested.
+- **Why zero downstream checks caught the single-file split-collapse bug originally**—worth recording because its general pattern matters beyond this fix.
+  The bootstrap rebound the dataset input to a **constant directory path** (`FILTERED_DIR`) rather than `filtered_path` from the note,
+  so before and after the fix the trainer received a valid directory—except originally that directory contained a single merged `data.jsonl` file,
+  which `datasets.load_dataset` happily parsed as a single `train` split containing both training and held-out validation rows.
+  **No downstream layer had any opportunity to object**: the path was a valid directory, dataset loading succeeded, training loss converged cleanly, evaluation produced a score,
+  and the process exited 0. The general principle is: **any defect mediated by silent structural reinterpretation (a multi-split directory collapsed into one split,
+  a filename convention interpreted semantically) is completely invisible to every downstream check**, because every layer receives a well-formed object
+  with nothing syntactically malformed. "Rebinding a constant directory" looked clean at the call site, and that apparent cleanliness is precisely
+  how the bug hid; correctness actually lived upstream in **writing one output file per source file**, not at the rebinding line.
+  This warning is also documented directly beside the rebinding lines in `training.py` for the next reader who thinks that block looks simple.
+- **A receipt field describing a different object than what execution actually bound is itself a receipt defect.** Prior to the fix, `filtered_path`
+  pointed to the merged file while execution actually bound its parent directory—two distinct filesystem objects. `filtered_path` now records the directory itself, matching the rebinding.
+  This is more than cosmetic: every field in an evidence receipt must truthfully explain why an outcome occurred, which a mispointed path cannot do.
+- **Malformed `max_length` declarations fail at configuration load time**: if `max_length` is present in a recipe but is not a positive integer
+  (in JSON, `65536.0` is a valid number but not a valid integer sequence length), `TrlSftAdapter._length_filter` raises
+  `TrainingInputError`. Previously, non-integer values silently yielded "no filter installed and zero warnings," leaving samples unmeasured
+  while the trainer truncated at its internal default—landing in the exact state the filter exists to forbid, via a configuration that **appeared at a glance
+  to have bounded its sequence length**. Omitting `max_length` altogether at the low-level helper returns `None` rather than guessing `SFTTrainer`'s default
+  (while high-level config validation rejects missing `max_length` as noted above).
+- **Recovered jobs preserve their filter counts**: `validate_retained_snapshots` restores `data_length_filter` from `state.json` back into
+  the entry's `data_filter` attribute. Without that restoration step, querying a recovered job via `train.status` reported no `data_length_filter`,
+  and the next `_persist` call **permanently overwrote and erased** the field still sitting in `state.json`—the exact same state-clobbering pattern previously fixed on the `collected` path, one layer higher.
+- **Unreadable filter notes surface explicitly rather than disappearing**: when a plan declared `length_filter` yet `length_filter.json` cannot be read back,
+  `TrainService._length_filter_note` returns `{'unreadable': ..., 'note_path': ...}` instead of `None`. It does not retroactively fail a completed training run—the note
+  is evidentiary metadata about the dataset rather than a pass/fail gate on weight artifacts—so the read failure is recorded directly in the receipt slot where counts would appear.
+- **Blast radius of the digest change**: every training adapter, not just `trl`—retained plans for `trl`, `ms_swift`, `python_method`, `self_lora`,
+  and `pinned_program` are all rejected identically; in-flight jobs and terminal jobs alike; and both `research_recovery` paths alike.
+- **Unaffected**: runs resumed from their own launch snapshot, because a launch snapshot bundles the exact `TRAINING_BOOTSTRAP` from launch time so its digest remains self-consistent.
+- **Why we did not fork a separate bootstrap purely for `trl`**: doing so would break the invariant that every training adapter's worker executes the exact same verified bootstrap program—the
+  foundational premise that gives `executor_sha256` its meaning.
 
-### 训练长度的下界：提示余量 + 输出上限
+### Lower bound on training sequence length: prompt headroom + output cap
 
-用户 2026-11-19 的决定（修订后）：一份训练样本的 `max_length` 要装得下**评测可能发给模型的提示**
-加上**评测允许它生成的回复**。**不是服务端上下文**——`max_context` 是一段多轮会话累积到的上限，
-而一条训练样本是一个提示加一个回复；而且 27B 在单张 H200 上根本训不到 131072（光 logits 就
-40 到 80 GiB），所以按上下文设下界，等于设了一个这套硬件上没有运行能满足的下界。
+Design decision on 2026-11-19 (revised): a training sample's `max_length` must accommodate **the prompt an evaluation may send to the model**
+plus **the completion budget the evaluation allows the model to generate**. **Not the serving context window**—`max_context` caps cumulative multi-turn conversation history,
+whereas an individual SFT sample consists of one prompt context plus one target assistant response; moreover, a 27B model cannot be trained at `131072` tokens on a single H200 (logits alone require
+40–80 GiB), so anchoring the floor to `max_context` would impose a bound impossible to satisfy on the target hardware.
 
-**字段**。两个数声明在**评测声明里、`options` 的旁边**，而不是 `options` 里面：
+**Configuration schema**. Both quantities are declared **inside the `evaluation` block alongside `options`**, rather than nested inside `options`:
 
 ```json
 "evaluation": {
@@ -498,123 +487,120 @@ provider 走自己的参数，名字必须是光的。现在适配器会直接�
 }
 ```
 
-为什么在旁边而不在里面：`load_task_evaluation` 把 `options` 当**关键字参数**交给评测插件的工厂
-（`factory(**dict(options))`），所以声明在 `options` 里的数就得是**每一个**评测插件的参数。
-第一版正是这样挂掉的——`PlanHarnessEvaluation.__init__() got an unexpected keyword argument
-'training_sequence_bound'`。`configured.py` 的 `_keys(evaluation, ("plugin", "options",
-"training_sequence_bound"), "evaluation")` 只在这一处允许它，放错地方会在读配置时就被拒，
-而不是等到控制器启动。
+Why alongside `options` rather than inside it: `load_task_evaluation` unpacks `options` as **keyword arguments** directly into each evaluation plugin's factory
+(`factory(**dict(options))`), so placing `training_sequence_bound` inside `options` would force **every** evaluation plugin constructor to accept it.
+That is exactly how the first prototype crashed—`PlanHarnessEvaluation.__init__() got an unexpected keyword argument
+'training_sequence_bound'`. `_keys(evaluation, ("plugin", "options",
+"training_sequence_bound"), "evaluation")` in `configured.py` permits it solely at that sibling position, rejecting misplaced declarations at config parse time
+rather than waiting until controller startup.
 
-- `prompt_headroom_tokens`：**必填**。一条样本里提示可以占多少。平台推导不出它。
-- `assumes`：**选填，但凡这两个数依赖评测的执行值就该填**。形如
-  `{"model_max_tokens": 8192, "history_steps": 3}`（键支持 `proxy.fixed.max_tokens` 这样的点
-  路径），解析时和评测**当前**的值比一遍，不一致、或者评测根本没有这个字段，就直接拒。
-- `output_cap_tokens`：**只在评测自己没有声明补全上限时才填**。平台优先从评测**自己在执行的那个
-  字段**读，并且在两者都有且不一致时直接拒——否则填进去的那个数是**没有任何代码读的数**，
-  而这正是这个检查存在要防的毛病（第一版解析器读 `serve.context`，而 AIME 车道实际传的是
-  `proxy.max_context`，为过检查加上去的 `serve.context` 会是一个没人读的数）。
+- `prompt_headroom_tokens`: **required**. How many tokens the prompt portion of a training sample may occupy. The platform cannot derive this automatically.
+- `assumes`: **optional, but expected whenever the declared bound depends on runtime evaluation parameters**. Shaped like
+  `{"model_max_tokens": 8192, "history_steps": 3}` (keys support dotted paths such as `proxy.fixed.max_tokens`),
+  verified against the evaluation's **effective** option values at resolution time; any mismatch or missing field fails immediately.
+- `output_cap_tokens`: **specified only when the evaluation itself declares no completion cap**. The platform prefers reading the cap directly from **the actual field enforced by the evaluation at runtime**,
+  and rejects immediately if both are present and disagree—otherwise a hand-typed number could sit there **unread by any execution code**,
+  recreating the very drift this check was built to prevent (an early draft read `serve.context` while the AIME lane actually enforced
+  `proxy.max_context`, so adding a dummy `serve.context` just to appease validation would have introduced a dead number).
 
-实际在执行的那两个字段：
+Fields actually enforced at runtime across active evaluations:
 
-| 评测 | 字段 | 执行它的代码 |
+| Evaluation | Field | Enforcing code |
 |---|---|---|
-| AISLE | `candidate_transport.options.max_output_tokens` | `declared-api-limits` 用它构造 `DeclaredApiBound`，超过允许量的请求被拒 |
-| harbor（AIME 线） | `proxy.fixed.max_tokens` | `token_sampling_proxy` 用 `max_context - fixed.max_tokens` 算出它肯接受的提示长度 |
-| OSWorld | `model_max_tokens` | `unit_loop` 用它做问动作那次调用的 `max_tokens=int(request["model_max_tokens"])` |
+| AISLE | `candidate_transport.options.max_output_tokens` | `declared-api-limits` constructs `DeclaredApiBound` from it and rejects requests exceeding the allowance |
+| `harbor` (AIME lane) | `proxy.fixed.max_tokens` | `token_sampling_proxy` computes acceptable prompt length as `max_context - fixed.max_tokens` |
+| OSWorld | `model_max_tokens` | `unit_loop` passes `max_tokens=int(request["model_max_tokens"])` on every action-generation call |
 
-多处声明补全上限时取最小的：无论候选被交到哪一个后面，超过最小那个的回复总有一环不接受。
+When multiple completion caps are declared across layers, the minimum governs: whichever downstream boundary sits tightest will reject any completion exceeding that minimum.
 
-**余量和上限不是两个独立的数——这是 `assumes` 存在的理由**。提示随自己的补全上限一起长的评测，
-一条样本的下界不是「余量 + 上限」里那两个可以各自替换的数。OSWorld 一步的真实下界是
+**Headroom and output cap are not independent variables—which is why `assumes` exists**. In multi-step evaluations where prompt history embeds prior assistant completions,
+a sample's true floor is not a sum of two freely decoupled constants. In OSWorld, the true single-step token floor is
 `harness + (history_steps + 1) * screenshot_tokens + (history_steps + 1) * model_max_tokens`
-（`runner.step_token_floor`）——历史里那几条回复受的是**同一个**上限——所以把上限从 8192 翻到
-16384，下界动的是它的四倍：默认臂 40936，思考臂 73704。而平台只会从
-`model_max_tokens` 读出多出来的那 8192，算到 49128 就**通过**了，比那条臂一步能占的少 24568。
-两个数本身看不出它们是在哪条臂上算的，所以 block 另外写出它假定的执行值，解析时比一遍；
-一个把思考打开的 fragment 就在应用的那一刻变红，而不是带着一个本来不属于它的下界跑完。
+(`runner.step_token_floor`)—because prior assistant turns in the sliding history window are subject to **the exact same** `model_max_tokens` cap—so doubling `model_max_tokens` from `8192` to
+`16384` increases the true floor by 4× that delta: `40936` on the default arm versus `73704` on the thinking arm. Without `assumes`, the platform would observe only the `+8192` increment on
+`model_max_tokens`, compute `49128`, and **pass**—falling `24568` tokens short of what a single step on the thinking arm can actually consume.
+Because the two numbers alone cannot reveal which arm they were calibrated for, `assumes` explicitly records the assumed evaluation parameters and verifies them on resolution;
+merging a fragment that enables thinking mode immediately turns validation red at patch-application time rather than launching with a stale floor calibrated for another arm.
 
-**正确的修法是让插件自己报下界**（OSWorld 的 `runner.step_token_floor` 已经算得出来），
-这条登记为后续；AIME 的多轮 episode 是同一个形状，两者值得一起设计。`assumes` 是在那之前
-把这个假定变成**看得见、可被推翻**的东西，而不是留一个「对一条臂成立、对另一条臂静悄悄错」的数。
+**The long-term fix is for evaluation plugins to compute and report their own training floor** (OSWorld's `runner.step_token_floor` already computes this exact formula),
+logged as a follow-up item alongside AIME multi-turn episodes, which share the same structural coupling. Until then, `assumes` turns hidden calibration assumptions
+into **explicit, falsifiable assertions** rather than leaving a number that holds on one arm and silently underbounds another.
 
-**两条路径调用同一个函数**。`multivac_rsi.training.evaluation_training_bound` 解析出下界，
-`check_training_sequence_length` 比较并拒绝。`RunConfig.launch_readiness` 在任何东西被租用之前
-跑它；`prepare_training_request` 在 `policy.apply(changes)` **之后**跑同一个函数——那里才是
-`mutable_fields` 生效的地方，提交时刻，而它从不经过启动校验。少了后者，下界只对运行启动时的那个
-值成立，而不对 Agent 要求的那个值成立，后者才是真正参与训练的值。Agent 把值改到下界以下被拒，
-改到下界以上允许（抬高是正当的：过滤器就按抬高后的数去量，用到的长度上没有任何截断）。
+**Two execution paths invoke the exact same check**. `multivac_rsi.training.evaluation_training_bound` resolves the floor,
+and `check_training_sequence_length` compares and rejects violations. `RunConfig.launch_readiness` runs it preflight before acquiring any leases;
+`prepare_training_request` runs the exact same function **after** `policy.apply(changes)`—the point at submission time where
+`mutable_fields` overrides take effect, bypassing launch-time checks. Without the submission-time check, the floor would constrain only the initial launch recipe
+while leaving agent-submitted mutations unconstrained during actual training. Agent mutations lowering `max_length` below the floor are rejected,
+while mutations raising `max_length` above the floor are permitted (raising is sound: the pre-scan filter measures at the raised length, guaranteeing zero truncation).
 
-**启动报告写出比较用到的三个数**，不只是和：`{"checked": true, "floor": …,
-"prompt_headroom_tokens": …, "output_cap_tokens": …, "output_cap_from": …}`。
-一个不同意这个下界的人需要看出自己不同意的是哪一半，而提示余量正是平台无法核验的那一半。
+**Launch readiness reports all three numbers behind the comparison**, not merely their sum: `{"checked": true, "floor": ...,
+"prompt_headroom_tokens": ..., "output_cap_tokens": ..., "output_cap_from": ...}`.
+Anyone questioning a computed floor needs to see immediately which half they disagree with—especially since `prompt_headroom_tokens` is the half the platform cannot independently verify.
 
-**提示余量是自己声明的数，平台没法验证它够不够**。这里没有任何东西能检查声明的余量真的覆盖了
-评测实际发出的提示。所以**过滤器丢弃的计数是唯一的事后证据**：**如果丢弃比例高，说明声明的余量
-偏小**。这也是为什么 `max_dropped_fraction` 必须显式声明而不是有个默认值——计数要有人看，
-而不是在一个默认阈值下被吞掉。
+**Prompt headroom is self-declared and cannot be statically verified by the platform**. Nothing at launch time can prove that `prompt_headroom_tokens` actually covers
+every prompt the evaluation will emit at runtime. Consequently, **the pre-scan filter's drop count is the sole empirical post-hoc check**: **a high drop fraction indicates that declared prompt headroom
+was underestimated**. That is also why `max_dropped_fraction` has no silent default—drop counts must be consciously confronted
+rather than quietly absorbed under a default threshold.
 
-**书面声明不适用**。`training.sequence_length_floor` 只接受
-`{"applies": false, "reason": <非空字符串>}`：没有任何能填数字的形式（下界属于评测，训练块能给
-自己定下界就等于考生自己定及格线），且不允许出现在 `mutable_fields` 里——Agent 若能写它，
-根本不必去降 `max_length`，直接关掉检查即可，而每一份回执都还是对的。`launch_readiness` 对声明
-不适用的运行报 `{"checked": false, "reason": …}`，报告里带的是决定而不是空缺。
-声明不适用的目前只有一份，有测试把这个集合连同它的理由钉住，再加一份是可见的改动：
+**Explicitly declaring non-applicability**. `training.sequence_length_floor` accepts exclusively
+`{"applies": false, "reason": <non-empty string>}`: there is no numeric override syntax on the training side (the floor belongs to the evaluation; letting the training block set its own floor
+would let the examinee set the passing grade), and `sequence_length_floor` is forbidden in `mutable_fields`—otherwise an agent could simply disable the floor check
+instead of lowering `max_length`, while every receipt continued to look clean. For opted-out runs, `launch_readiness` reports
+`{"checked": false, "reason": ...}`, recording an explicit decision rather than an omission.
+Currently only one tracked configuration opts out, pinned along with its reason by unit tests so adding another opt-out is always a visible reviewable change:
 
-- `val_gpqa_two_training_libraries`：**永久**。那条评测既不传补全上限也不传上下文，没有任何
-  东西能给下界提供哪怕一半。
+- `val_gpqa_two_training_libraries`: **permanent**. Its evaluation defines neither a completion token cap nor a context window, leaving nothing from which even half of a sequence floor could be anchored.
 
-`rsibench_aime26_weights_27b_self` 以前也在这个集合里，是**临时**的占位，等的就是「一条训练
-样本的提示有多长」的可追溯实测值：之前为它引用的 98304 是 `proxy.max_prompt`——harbor 愿意接受
-的**整段多轮会话**的提示上限，不是一条训练样本的提示长度，声明它等于把下界放回 131072。
-2026-11-20 这个分布量出来了。样本是五次已完成的 AIME26 权重运行
-（`v02gpu-c2-aime26-20261113c`、`-20261115a`、`-20261115c`、`-20261115d`、`-20261117a`）的
-Agent 真实提交过的 15 份训练数据，共 **18314 条**记录，每条是**一整个 episode**（题目，然后终端
-观察与回复交替，以被学习的那条回复结尾；中位 7 条消息，最多 13 条）；用这次运行自己的目标检查点
-和 chat template、走平台自己的过滤器代码（`LENGTH_FILTER_SOURCE` 的 `Measure`）量得提示
-**p50 689、p90 1128、p99 2237、最大 4898**，整条记录最长 4995。声明的余量取 **16384**。**真正起作用的是它对投影的覆盖**：
-那五次运行与这次运行之间唯一变了的量是补全额度（4096 → 32768），而记录里的历史回复本身就是补全，
-所以提示里属于历史回复的那部分（p99 1865、最大 4453）可能随额度一起长；只把这一部分按 8 倍放大，
-投影出 p50 2851、p99 15324、最大 36069。16384 **高出投影 p99 仅 6.9%，并且故意不覆盖投影最大值**
-（比它低 2.2 倍）。它同时也是实测最大值的 3.3 倍，但那个倍数不是起作用的数，先写它会让余量看起来比
-实际更宽。下界 **49152 = 16384 + 32768**，配方的 `max_length` 也是 49152，在
-`agent.kwargs.model_info.max_input_tokens` 把每条提示裁到的 98304 以下。
+`rsibench_aime26_weights_27b_self` previously sat in this opt-out set as a **temporary** placeholder pending traceable empirical measurements of single-sample prompt lengths:
+the `98304` figure previously cited for it was `proxy.max_prompt`—Harbor's cumulative prompt ceiling across an **entire multi-turn session**,
+not the prompt length of a single training sample, and plugging it in would have pushed the floor right back to `131072`.
+On 2026-11-20 that empirical distribution was measured across all 15 training datasets actually submitted by agents in five completed AIME26 weights runs
+(`v02gpu-c2-aime26-20261113c`, `-20261115a`, `-20261115c`, `-20261115d`, and `-20261117a`),
+spanning **18,314 records**, where each record is **a complete multi-turn episode** (problem statement followed by alternating terminal observations and assistant turns,
+ending with the target assistant response; median 7 messages, maximum 13 messages). Measured using this lane's own target checkpoint
+and chat template through the platform's exact filter implementation (`Measure` in `LENGTH_FILTER_SOURCE`), prompt lengths measured
+**p50 = 689, p90 = 1128, p99 = 2237, max = 4898**, with total record length peaking at `4995`. Declared `prompt_headroom_tokens` was set to **16384**. **What actually governs that choice is its coverage under completion-budget scaling**:
+the sole parameter change between those five historical runs and the current configuration is the per-turn completion budget (`4096` → `32768`), and because prior assistant turns embedded inside an episode's prompt are themselves completions,
+the assistant-history component of each prompt (p99 = 1865, max = 4453) could scale with the completion allowance; scaling solely that historical-assistant component by 8×
+projects **p50 = 2851, p99 = 15324, max = 36069**. `16384` sits **just 6.9% above the projected p99 and deliberately does not cover the projected worst-case maximum**
+(sitting 2.2× below `36069`). While `16384` also happens to be 3.3× the unscaled historical max (`4898`), quoting that ratio first would make the headroom look far wider than it really is.
+This yields a floor of **49152 = 16384 + 32768**, matching the recipe's `max_length: 49152` and sitting well below the `98304` ceiling to which
+`agent.kwargs.model_info.max_input_tokens` clips individual prompts.
 
-**那个 8 倍是悲观包络，不是预测，而且这一点是量出来的。** 同样 15 份数据集里全部 **50383 条** assistant
-消息：**3900–4096 这一段一条都没有**，超过额度一半（≥2048）的占 **0.23%**，p50 只有 136、p99 1472，
-唯一一条超过 4096 的（4300）带着闭合标签且 JSON 可解析，说明它不是被截断的。所以那些回复是**内容
-决定**的，不是被额度卡住的；拿额度的倍数去乘它们，投影出的那条尾巴谁都没观测到。**所以
-`max_dropped_fraction` 保持 0.0**：那个包络可以为余量买保险，但不能同时用来许可真实的丢弃——一条
-超过下界的记录在第一条上就响亮失败，而收据里的 `data_length_filter` 去测新额度下的真实分布。
+**That 8× multiplier is a pessimistic envelope rather than a behavioral forecast—and measurement confirms why.** Across all **50,383** assistant messages
+in those same 15 datasets, **zero messages landed in the 3900–4096 range**, only **0.23%** exceeded half the old cap (≥2048), p50 was just `136`, p99 was `1472`,
+and the single message exceeding `4096` (`4300` tokens) carried properly closed tags and valid JSON, proving it was never truncated by the `4096` cap. Historical assistant turns were therefore **content-bounded**
+rather than cap-clipped, meaning the 8×-scaled upper tail has never been observed in practice. **Accordingly,
+`max_dropped_fraction` remains `0.0`**: the pessimistic envelope justifies buying `16384` tokens of prompt headroom insurance, but must not simultaneously license silent data drops—any single sample
+exceeding `49152` will fail loudly on the first violation while `data_length_filter` in the receipt measures the true distribution under the new `32768` cap.
 
-**这份样本没有覆盖的东西**（体量不等于覆盖）：五次运行的 `proxy.fixed.max_tokens` **全是 4096**，
-评测路径和 Agent 自己的生成路径都是，也就是样本恰恰在决定这次外推正确性的那一维上完全同质；
-另外记录长度是驱动模型写作习惯的函数，而驱动模型不是这条评测的字段，`assumes` 锁不住它——换驱动
-模型，这份测量描述的就是另一批 Agent。
+**What this historical sample does not cover** (sample size is not coverage): all five historical runs operated at `proxy.fixed.max_tokens = 4096`
+across both evaluation and agent data-generation trajectories, making the sample completely homogeneous along the exact axis being extrapolated;
+furthermore, episode verbosity is a function of the driver model's writing style, and because the driver model is not an evaluation field, `assumes` cannot lock it—switching driver models
+means this empirical distribution characterizes a different population of agents.
 
-**范围**。只在声明了 length filter 的 adapter 上触发，目前只有 `trl`
-（`_lengths_the_platform_reads`）。其余适配器的长度在该库自己的词汇下（llamafactory 的
-`cutoff_len`），本文件把它记作适配器自己的义务，而不是平台去猜——是**写明的范围，不是跳过**。
-按 13 份带 `training` 的配置算，`trl` 只占 4 份，另外 9 份的训练长度不受这个下界约束。
-- **操作上怎么办**：这次改动之后，不要用改动之前保留的计划 resume；重新提交一份请求，或者从那条
-  运行自己的 launch snapshot 起。
-- **只有 `TrlSftAdapter` 声明了 `length_filter`**。`llamafactory` / `ms_swift` / `pinned_program` /
-  `python_method` 都还没有，所以它们的样本仍然是没被量过的。这不是平台能代劳的事：哪个 recipe 键
-  表示序列长度属于各个库自己的词汇（TRL 的 `max_length`、llamafactory 的 `cutoff_len`……），平台
-  去猜要么漏掉一个、要么因为一个它不认识的字段去拒绝一份配方。所以「声明」是适配器的义务，写在
-  `TrainingPlan.length_filter` 的文档里；平台这边负责机制和计划级校验。同理，没有任何东西把
-  `max_length` 和服务上下文绑在一起——多数运行根本不起服务，两者都存在时这个关系属于那条评测
-  自己的配置和测试（OSWorld 权重那条在 `tests/test_osworld_training_alignment.py` 里绑住）。
-- **`length_filter` 本身是可选的**：`TrainingPlan.from_dict` 把它当可选键读（改动之前保留的
-  计划在形状上仍然是这个形状），所以拒绝那些计划的理由只有一个——executor 摘要，而不是两个。
-  没有声明它的适配器什么都不会多跑。
-- `tests/test_training_bootstrap_identity.py` 把这几句话钉住：摘要就是引导程序本身、旧摘要被
-  拒绝、拒绝与适配器无关、匹配的摘要能来回读、以及本文确实写了这件事。
-  `tests/test_training_length_filter.py` 用一个桩 `transformers`（图像一张记 2042 token，就是
-  实测值）跑**真的那份**预扫程序：丢弃、计数、阈值失败、以及多轮和带图样本是按 trainer 看到的
-  样子量的。
-- **回执写出它用的是哪一个按图下界**。`tokens_per_image` 和 `tokens_per_image_from` 只在真的
-  有某一行带图时才出现（下界是用到才解析的，纯文本数据集不会为了写一句话去加载视觉处理器）。
-  要这两个键是因为那个回退是**静默**的：`min_pixels // (patch_size ** 2 * merge_size ** 2)`
-  推不出来时就落到常量 2，而 2 是两者里**更松**的那个。只有 `max_chars_per_token` 的时候，
-  拿两次运行的丢弃计数做比较的人看不出各自用的是哪一个，而看不出的那一次恰好是放过去更多的
-  那一次。
+**Adapter scope**. The sequence-length floor triggers exclusively on training adapters that declare a length filter—currently only `trl`
+(`_lengths_the_platform_reads`). Sequence-length parameters for other training libraries live in each library's own vocabulary (for example, `cutoff_len` in `llamafactory`);
+this document records length-filter integration as each adapter's explicit responsibility rather than something the platform guesses—**a documented scope boundary, not a silent skip**.
+Across the 13 tracked configurations carrying a `training` block, `trl` accounts for 4 while the remaining 9 are not yet governed by this floor.
+- **Operational guidance**: following this bootstrap update, do not attempt to resume training plans retained prior to 2026-11-19; submit a fresh training request, or resume the run from
+  its own self-contained launch snapshot.
+- **Only `TrlSftAdapter` currently declares `length_filter`**. `llamafactory`, `ms_swift`, `pinned_program`, and
+  `python_method` do not yet declare one, so their training datasets remain unmeasured pre-train. The platform cannot synthesize this generically: which recipe key
+  controls sequence length belongs to each library's private schema (`max_length` in TRL, `cutoff_len` in LlamaFactory, etc.), so platform-level guessing
+  would either miss keys silently or falsely reject valid recipes containing unfamiliar fields. Declaring `length_filter` is therefore an adapter obligation documented on
+  `TrainingPlan.length_filter`, while the platform owns the bootstrap enforcement mechanism and plan-level validation. Similarly, nothing automatically couples
+  `max_length` to an inference server's context length—most runs do not launch an inference service at all, and when both exist their alignment belongs to that lane's
+  dedicated configuration tests (for OSWorld weights, enforced in `tests/test_osworld_training_alignment.py`).
+- **`length_filter` itself remains optional on `TrainingPlan`**: `TrainingPlan.from_dict` reads it as an optional key (so plans retained prior to this change
+  remain structurally valid), ensuring prior plans are rejected for one exact reason—`executor_sha256` mismatch—rather than two.
+  Adapters that do not declare `length_filter` incur zero pre-scan overhead.
+- `tests/test_training_bootstrap_identity.py` pins every part of this contract: the digest hashes `TRAINING_BOOTSTRAP` itself, stale digests are rejected with `retained training executor differs`,
+  rejection is adapter-independent, matching digests round-trip cleanly, and this document explicitly records the change.
+  `tests/test_training_length_filter.py` runs **the actual embedded pre-scan source** against a stubbed `transformers` module (counting 2042 tokens per image, matching
+  live OSWorld measurements) to verify dropping, counting, threshold failure, and multi-turn / multimodal measurement fidelity.
+- **Receipts record which per-image token lower bound was used**. `tokens_per_image` and `tokens_per_image_from` appear in the filter receipt whenever at least one
+  row in the dataset contains an image (the visual floor is resolved lazily so text-only datasets never load a vision processor just to populate a log field).
+  Recording both keys is essential because the fallback is **silent**: whenever `min_pixels // (patch_size ** 2 * merge_size ** 2)`
+  cannot be derived from processor attributes, the floor falls back to the constant `2`—the **looser** of the two bounds. With `max_chars_per_token` alone,
+  someone comparing drop counts across two runs could not tell which per-image bound each run enforced, and the indistinguishable fallback case is precisely the one that lets more anomalous measurements pass.

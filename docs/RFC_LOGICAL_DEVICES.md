@@ -1,51 +1,51 @@
-# RFC 逻辑设备与受控交互
+# RFC: Logical Devices and Controlled Interaction
 
-**状态**　提议稿，供实现与评审。基线为 Multivac-RSI 主线 `d3f369dd`，2026-12-15。本文定义设计与验收；PR 1 起分阶段实现。
+**Status:** Proposal for implementation and review. Baseline is Multivac-RSI mainline `d3f369dd`, 2026-12-15. This document defines the design and acceptance criteria; phased implementation begins with PR 1.
 
-**建议先合并一个小范围实现。** 在保留现有算力路径的条件下，让一个不申请算力的只读数据源和一个使用现有算力租约的设备共用发现、授权和审计入口。验证通过后，OSWorld 与 SpatialRT 可分两条分支迁移。
+**Recommendation: merge a narrow initial slice first.** While preserving the existing compute path, have a lease-free read-only data source and a device backed by an existing compute lease share the discovery, authorization, and audit entry points. Once validated, OSWorld and SpatialRT can migrate on two separate branches.
 
-## 1. 设计边界
+## 1. Design Boundaries
 
-论文的四个自由度保持不变。逻辑设备是 Medium 的一种实现。设备向平台声明外部能力，Host 决定本次运行允许哪些调用、可见哪些结果。Loop 的 Observe 是研究步骤，Observation 是交付给某个角色的信息，Monitor 记录过程。三者可以关联，也可以各自独立使用。
+The four degrees of freedom from the paper remain unchanged. A logical device is a concrete realization of a Medium. Devices declare external capabilities to the platform, and the Host decides which calls are permitted and which results are visible for a given run. Within the Unified Loop, `Observe` is a research step, `Observation` is information delivered to a specific role, and `Monitor` records execution traces. The three may be linked or used independently.
 
-| 概念 | 在本设计中负责什么 |
+| Concept | Responsibility in This Design |
 |---|---|
-| `DeviceSpec` | 调度时判断节点是否有 KVM、EGL、容器等能力。保留 `multivac_rsi.devices` 和现有公共导出 |
-| `LogicalDevice` | 可单独绑定、具有稳定标识和能力描述的外部系统，例如一个算力后端、桌面环境、模拟器或只读数据源 |
-| `Component / Collection` | 单个设备与一组可独立选择的设备。集合只负责发现和选择，不能授予整组权限。一个集群只暴露一个后端时仍是一个 Component |
-| `Capability` | 设备能提供的具体操作。`observe / act / collect / execute / manage` 是首批分类，不能据此推断权限或方法签名 |
-| `Access mode` | 具体能力的访问方式。`managed` 由 Host 调用受控操作，`leased` 在批准的资源与数据边界内运行 Agent 程序。一个设备可以同时提供两种方式 |
-| `Observation` | 可见数据的来源、模态、变换和交付约束。截图、视频和轨迹是数据。独立提供这些数据的系统才需要登记为设备 |
+| `DeviceSpec` | Determines at scheduling time whether a node provides capabilities such as KVM, EGL, or containers. Retains module `multivac_rsi.devices` and existing public exports |
+| `LogicalDevice` | An individually bindable external system with a stable identifier and capability descriptor—for example, a compute backend, desktop environment, simulator, or read-only data source |
+| `Component / Collection` | A single device versus a set of independently selectable devices. A collection handles discovery and selection only and cannot grant group-wide permissions. A cluster exposing a single backend remains a `Component` |
+| `Capability` | A concrete operation a device can perform. `observe / act / collect / execute / manage` are the initial families; permissions and method signatures must never be inferred from family names |
+| `Access mode` | How a specific capability is accessed. `managed` invokes Host-controlled operations; `leased` runs Agent code within approved resource and data boundaries. A single device may offer both modes |
+| `Observation` | Provenance, modality, transforms, and delivery constraints for visible data. Screenshots, videos, and trajectories are data; only a system that independently supplies such data needs to be registered as a device |
 
-设备分类用可拓展的字符串。保留 `compute_backend`，适用于 CPU 和 GPU。例子包括 `environment`、`simulator`、`dataset`、`sensor`、`service`。核心不能按类别名、任务名、模型名写调度分支。首版不引入网络服务、物理设备控制或通用远程命令代理。
+Device classes use extensible strings. Retain `compute_backend` for CPU and GPU backends. Additional examples include `environment`, `simulator`, `dataset`, `sensor`, and `service`. The core must never branch its scheduling logic on class names, task names, or model names. The initial release introduces no network services, physical hardware control, or general-purpose remote command proxies.
 
-## 2. 哪些代码复用，哪些留在原处
+## 2. What Code Is Reused and What Stays in Place
 
-[现有 SCP-Lab 算力规范](SCP_LAB_COMPUTE_PROFILE.md) 是 Multivac 在 SCP-Lab v0.1 对象上实现的内部 profile。不要声称上游协议已覆盖下面所有拓展。
+The [existing SCP-Lab compute specification](SCP_LAB_COMPUTE_PROFILE.md) is an internal profile implemented by Multivac-RSI on top of SCP-Lab v0.1 objects. Do not claim that the upstream protocol already covers all extensions below.
 
-| 当前入口 | 实现要求 |
+| Current Entry Point | Implementation Requirement |
 |---|---|
-| `src/multivac_rsi/compute/scp_profile.py` | 复用描述、状态、执行记录的版本及已有 Schema 子集。现有 `declared_capability` 要求活跃 handle 和 compute 命名空间，不能用于无租约的数据源 |
-| `src/multivac_rsi/compute/device_runtime.py` | 将校验、通用执行记录与日志原语逐步提取。`ComputeDeviceRuntime`、`RuntimeBackend`、资源恢复和传输仍归算力实现。不得直接将默认 `trusted=True` 的 `call()` 暴露给 Agent |
-| `src/multivac_rsi/compute/gateway.py` | `PolicyGateway` 继续负责算力准入、授权、资源归属和结算。现有后端实例和租约只绑定一次，逻辑设备不得再创建一层资源 |
-| `src/multivac_rsi/task_actions.py` | 复用本次运行已绑定的 `TaskActionRegistry` 和现有冻结、执行、查询流程。每个操作只有一个执行者 |
-| `src/multivac_rsi/observation/` | 保留 Source、Channel、Transform、Delivery、Plan、预检及封存检查。设备可提供 Source，不能自行决定谁可见 |
-| `src/multivac_rsi/host.py`、`src/multivac_rsi/agent_gate.py` | Host 在启动时绑定，AgentGate 只接受已授权请求。正式评测仍归 EvalBroker，不把评分、取封存数据做成通用设备调用 |
+| `src/multivac_rsi/compute/scp_profile.py` | Reuse descriptor, state, and execution-record versions along with existing Schema subsets. The existing `declared_capability` requires an active handle and `compute` namespace and cannot be used for lease-free data sources |
+| `src/multivac_rsi/compute/device_runtime.py` | Incrementally extract validation, generic execution records, and journaling primitives. `ComputeDeviceRuntime`, `RuntimeBackend`, resource recovery, and transport remain owned by the compute implementation. Never expose `call()` (which defaults to `trusted=True`) directly to the Agent |
+| `src/multivac_rsi/compute/gateway.py` | `PolicyGateway` continues to own compute admission, authorization, resource ownership, and billing. Existing backend instances and leases are bound once; logical devices must not layer a second resource allocation tier on top |
+| `src/multivac_rsi/task_actions.py` | Reuse the run-bound `TaskActionRegistry` and existing freeze, execute, and lookup flows. Every operation has exactly one executor |
+| `src/multivac_rsi/observation/` | Retain `Source`, `Channel`, `Transform`, `Delivery`, `Plan`, preflight validation, and held-out seal checks. Devices may supply a `Source` but cannot unilaterally decide audience visibility |
+| `src/multivac_rsi/host.py`, `src/multivac_rsi/agent_gate.py` | The Host binds devices at startup, and the Unified Gate (`AgentGate`) accepts only authorized requests. Formal evaluation remains owned by `EvalBroker`; scoring and access to sealed held-out data are never exposed as generic device calls |
 
-建议新增 `src/multivac_rsi/logical_devices/`，只放协议、发现与运行期绑定、设备调用分派、通用记录。任务实现放到各自拓展包。依赖方向为具体设备实现依赖公共契约，公共契约不导入具体任务。优先基于第二种实际设备提取公共代码，避免先复制整套算力运行时。
+Introduce `src/multivac_rsi/logical_devices/` to hold strictly protocols, discovery and runtime binding, device call dispatch, and generic execution records. Task-specific implementations live in their respective extension packages. The dependency direction runs from concrete device implementations toward shared contracts; shared contracts never import concrete tasks. Extract shared helpers only once a second real device implementation motivates them, rather than duplicating the entire compute runtime upfront.
 
-## 3. 从声明到有效权限
+## 3. From Declaration to Effective Permissions
 
-### 3.1 发现与绑定
+### 3.1 Discovery and Binding
 
-1. 通过独立 entry point `multivac_rsi.logical_devices` 发现受信任的工厂。`LogicalDeviceRegistry` 解析指定的 Component 或 Collection 成员。注册名冲突、选择不存在的成员、重复设备 ID 均在启动时拒绝。
-2. 任务包声明允许的能力、数据来源、角色和最大范围。运行配置选择设备和访问方式并收窄上限。站点配置提供实际后端、资源和凭据。Agent 不能指定导入路径、凭据或运行时注册新实现。
-3. Host 解析设备描述，按角色、层、用途和数据划分求交集。能力、作用域取交集，数值上限取最小值。缺少授权默认拒绝。显式请求越权、必要能力缺失、描述不一致或无法落实隔离时，启动失败并指出配置项，禁止自动降级。
-4. `Host.bind_devices(registry)` 在 Agent 启动前只执行一次。记录成员列表、描述版本、非敏感策略和观测计划摘要。活动运行的绑定不可热替换。恢复运行时核对摘要，无法核实时拒绝扩权或自动重放。
+1. Discover trusted factories via the dedicated entry point group `multivac_rsi.logical_devices`. `LogicalDeviceRegistry` resolves the requested `Component` or `Collection` member. Registration name collisions, selection of nonexistent members, and duplicate device IDs are all rejected at startup.
+2. The task package declares permitted capabilities, data sources, audiences, and maximum scope. The run configuration selects devices and access modes while narrowing upper bounds. The site configuration supplies concrete backends, resources, and credentials. The Agent cannot specify import paths, supply credentials, or register new implementations at runtime.
+3. The Host resolves device descriptors and computes intersections partitioned by audience, recursion level, purpose, and data split. Capabilities and scopes are intersected; numeric limits take the minimum. Missing authorization defaults to denial. Explicit privilege escalation requests, missing required capabilities, inconsistent descriptors, or unenforceable isolation cause startup to fail naming the offending configuration key—automatic fallback or silent degradation is prohibited.
+4. `Host.bind_devices(registry)` executes at most once before Agent startup. It records the member list, descriptor revisions, non-sensitive policy summary, and observation plan digest. Bindings on an active run cannot be hot-swapped. Resuming a run verifies digests and refuses privilege expansion or automatic replay whenever verification cannot be completed.
 
-**有效授权 = 设备能力 ∩ 站点许可 ∩ 任务上限 ∩ 运行选择 ∩ 当前身份与阶段许可。** 设备的能力描述只能证明它能做什么。`outer_agent`、`inner_model` 是观测接收方，与算力租约角色、进程身份和递归层分别校验。
+**Effective grant = device capabilities ∩ site policy ∩ task ceiling ∩ run selection ∩ current identity and phase grant.** A device's capability descriptor proves only what the device is technically capable of doing. `outer_agent` and `inner_model` are observation audiences validated independently from compute lease roles, process identities, and recursion levels.
 
-**首版最小 Python 契约**（签名示意，均为 Host 进程内接口）。工厂的 `members()` 仅返回公开的成员索引。单设备只返回一个成员，允许省略 `member`；集合要求显式选择。工厂不得在发现时申请算力。`open()` 只接收可信站点解析后的参数。
+**Minimal initial Python contracts** (illustrative signatures; all are in-process Host interfaces). A factory's `members()` returns only the public member index. Single-component providers expose one member and allow `member` to be omitted; collections require explicit selection. Factories must never allocate compute during discovery. `open()` receives only parameters resolved from trusted site configuration.
 
 ```python
 class DeviceProvider(Protocol):
@@ -62,21 +62,21 @@ class ManagedOperations(Protocol):
     def lookup(self, ctx: CallContext, operation_id: str) -> OperationRef: ...
 ```
 
-`CallContext` 由 Host 创建，包含运行、身份、层、作用域、请求身份、版本及必要的已授权服务引用。`OperationRef` 以 Host 预留的操作 ID 关联底层回执与状态。只提供 leased 的设备不实现 managed 分派，绑定时要解析到现有租约入口与 SDK。声明了能力但缺少匹配执行者时预检拒绝。`close()` 必须可重复调用，只回收本绑定拥有的资源，不释放共享计算后端。
+`CallContext` is constructed by the Host and carries the run, identity, level, scope, request identity, revision, and any authorized service references required. `OperationRef` associates a Host-reserved operation ID with underlying receipts and status. Devices offering only `leased` capabilities do not implement `managed` dispatch; at bind time they must resolve to existing lease entry points and SDKs. Declaring a capability without a matching executor fails preflight. `close()` must be idempotent and reclaim only resources owned by this binding without tearing down shared compute backends.
 
-### 3.2 描述与绑定契约
+### 3.2 Descriptor and Binding Contract
 
-沿用 `scp-lab.device-descriptor.v0.1`、`scp-lab.device-state.v0.1` 和 `scp-lab.execution.v0.1`。下表是新增约束和本地拓展字段，不能替代完整 SCP-Lab 对象。通用协议校验和 compute profile 的兼容性测试分开。
+Continue using `scp-lab.device-descriptor.v0.1`, `scp-lab.device-state.v0.1`, and `scp-lab.execution.v0.1`. The table below lists added constraints and local extension fields and does not replace full SCP-Lab objects. Generic protocol conformance tests and compute-profile compatibility tests are kept separate.
 
-| 位置 | 必需内容与含义 |
+| Location | Required Content and Semantics |
 |---|---|
-| 内部设备描述 | `device_id`、`device_class`、`descriptor_revision`、`capabilities[]` 及 profile 所需元数据。版本摘要覆盖实现、非敏感配置、能力 schema 和集合成员变化 |
-| 每项能力 | `capability_id` 是设备内唯一的稳定名称，另含 `version`、`input_schema`、`result_schema`、`completion_criteria`。按本地拓展 `family`、`access_modes` 说明操作类别和允许方式 |
-| 可选能力属性 | `observation_sources` 列出可供显式绑定的来源；`cancellation_supported` 和恢复能力默认关闭。访问方式不同且参数或结果语义不同时，使用不同能力 ID |
-| 运行绑定 | `device_id`、`provider`、可选 `member`、`grants[]`。每项授权列出 `capability_id`、`mode`、`audience`、`split`，可加受支持的 `limits`。身份和数据划分均来自受信上下文 |
-| 对 Agent 的描述 | 只列当前身份允许的公开能力、参数、结果、限额、可用性和调用方式。不得透传原始描述、资源句柄、后端地址、主机路径、隐藏任务或其他运行的状态 |
+| Internal device descriptor | `device_id`, `device_class`, `descriptor_revision`, `capabilities[]`, and profile-mandated metadata. The revision digest covers implementation version, non-sensitive configuration, capability schemas, and collection membership changes |
+| Per capability | `capability_id` is a stable device-unique identifier, accompanied by `version`, `input_schema`, `result_schema`, and `completion_criteria`. Local extensions `family` and `access_modes` specify operation category and permitted access modes |
+| Optional capability attributes | `observation_sources` enumerates sources available for explicit binding; `cancellation_supported` and recovery capabilities default to `false`. When distinct access modes carry different parameter or result semantics, assign distinct `capability_id` values |
+| Run binding | `device_id`, `provider`, optional `member`, and `grants[]`. Each grant specifies `capability_id`, `mode`, `audience`, and `split`, plus optional supported `limits`. Identity and data splits always originate from trusted context |
+| Agent-facing descriptor | Lists only public capabilities, parameters, result schemas, limits, availability, and invocation modes authorized for the caller's identity. Never leaks raw descriptors, resource handles, backend addresses, host paths, hidden tasks, or state from other runs |
 
-示例为拟议的运行配置片段。不同任务分别使用对应条目。预检还需匹配各自任务上限与站点配置。
+The snippet below illustrates a proposed run configuration fragment. Individual tasks include only their respective entries, and preflight validates them against task ceilings and site configuration.
 
 ```json
 {
@@ -111,22 +111,22 @@ class ManagedOperations(Protocol):
 }
 ```
 
-`provider` 和 `member` 是新接口下的示例名称。任务类型、角色及可用划分均由绑定校验，核心没有 OSWorld 或 SpatialRT 特判。
+`provider` and `member` are illustrative names under the new interface. Task types, roles, and valid splits are enforced during binding; the core contains no hardcoded special cases for OSWorld or SpatialRT.
 
-## 4. AgentGate 的公开接口
+## 4. Public Interface on the Unified Gate (`AgentGate`)
 
-**统一授权边界，保留不同的执行粒度。** 所有新能力授予都由 Host 决定。已发布的文件读取、评测适配器逐步注入、租约内的高频模拟器调用无需逐帧远程请求。不能声称每个 SDK 调用都可被平台审计。
+**Unify the authorization boundary while preserving distinct execution granularities.** Every new capability grant is decided by the Host. Published file reads, step-by-step evaluator adapter injection, and high-frequency simulator calls inside an active lease do not require per-frame remote RPCs. Do not claim that every in-lease SDK call is individually audited by the platform.
 
-| 操作 | 请求字段，省略已有 Gate 信封 | 返回 |
+| Operation | Request Fields (omitting existing Gate envelope) | Response |
 |---|---|---|
-| `device.list` | 无 | 当前调用者可发现的设备 ID 与公开类别 |
-| `device.describe` | `device_id` | 授权后的能力视图和 `descriptor_revision` |
-| `device.call` | `device_id, capability_id, expected_descriptor_revision, request_id, arguments` | 只提交 managed 操作。返回 `operation_id, status`，已完成可附经过校验的 `result` 或产物引用 |
-| `device.state` | `device_id`，可选 `operation_id` | 无操作 ID 时返回受限设备状态。有 ID 时仅返回本身份有权查询的操作状态及可见回执 |
+| `device.list` | None | Device IDs and public classes discoverable by the current caller |
+| `device.describe` | `device_id` | Authorized capability view and `descriptor_revision` |
+| `device.call` | `device_id, capability_id, expected_descriptor_revision, request_id, arguments` | Submits `managed` operations only. Returns `operation_id, status`, plus a validated `result` or artifact reference if already completed |
+| `device.state` | `device_id`, optional `operation_id` | Without `operation_id`, returns restricted device state. With `operation_id`, returns operation status and visible receipts strictly for operations the caller is authorized to query |
 
-`device.call` 不能调用原始 `compute.*`、评测裁决、设备管理内部函数或任意模块。对 leased 能力，`describe` 展示现有 `lease.*` 入口、获准的 SDK 和资源约束。使用错误入口时拒绝并给出正确入口，不自动申请资源。文档与 CLI 同步更新 `src/multivac_rsi/gate_ops.py`、`src/multivac_rsi/activity/gate_places.py` 及相关测试。
+`device.call` cannot invoke raw `compute.*`, evaluation adjudication, internal device-management hooks, or arbitrary Python modules. For `leased` capabilities, `describe` reports the existing `lease.*` entry points, approved SDKs, and resource constraints. Calling the wrong entry point is rejected with a message naming the proper entry point rather than implicitly provisioning resources. Documentation and CLI updates land together across `src/multivac_rsi/gate_ops.py`, `src/multivac_rsi/activity/gate_places.py`, and their corresponding tests.
 
-**最小请求例**，用于第一阶段的只读 fixture。`sample-7` 是 Host 已发布的样本引用，不能解释成文件路径。
+**Minimal request example** for the Phase 1 read-only fixture. `sample-7` is a Host-published sample reference and must never be interpreted as a filesystem path.
 
 ```json
 {
@@ -139,7 +139,7 @@ class ManagedOperations(Protocol):
 }
 ```
 
-**最小回执例**，只展示成功响应的数据部分。
+**Minimal receipt example**, showing only the data payload of a successful response.
 
 ```json
 {
@@ -149,56 +149,56 @@ class ManagedOperations(Protocol):
 }
 ```
 
-请求和结果均按本次绑定校验，顶层未知字段拒绝，参数对象默认关闭额外属性。请求标识是非空字符串，重试不得复用同一标识表达不同意图。能力 schema 只允许已支持的关键词，未知的验证约束在加载时拒绝。`x-scp-caller`、`x-scp-resource`、`x-scp-sensitive` 要由运行时显式执行，不能只调用 JSON 校验器。`trusted`、身份、Host 路径、底层 handle、可见范围和划分不得由 Agent 注入。
+Both requests and results are validated against the active binding: unknown top-level fields are rejected, and parameter objects default to `additionalProperties: false`. `request_id` is a non-empty string, and retries must not reuse the same `request_id` to express a different intent. Capability schemas permit only supported JSON Schema keywords; unrecognized validation constraints are rejected at load time. `x-scp-caller`, `x-scp-resource`, and `x-scp-sensitive` must be enforced explicitly by the runtime rather than delegated solely to a generic JSON validator. `trusted`, caller identity, Host paths, underlying handles, visibility scopes, and splits can never be injected by the Agent.
 
-### 4.1 执行与恢复
+### 4.1 Execution and Recovery
 
-- 先核对本次运行、层、身份、操作和预算，再校验版本与入参，最后分派。未绑定、跨运行访问与不可见对象统一返回受限错误，禁止泄露隐藏资源是否存在。拒绝也要有审计事件。
-- 在副作用前持久化请求身份。键包含平台运行、层、调用身份、设备和请求 ID，指纹包含能力、版本、规范化参数及冻结输入摘要。相同键和指纹只返回原操作；同键不同指纹返回冲突。并发重复提交和重启后重试均需验证。
-- 原操作状态沿用 `accepted → running → succeeded / failed / cancelled`。结果无法判定时标记 `unknown` 并阻止重派，直到与原执行者核实结果。查询超时不代表失败或资源已释放。取消、恢复和强制截止只在底层确有能力时声明。
-- 设备调用不是计费单位。逻辑操作关联已有租约回执和代理用量，GPU 时间仍由 `PolicyGateway` 结算，模型调用仍由原计量路径结算。共用租约只记录引用，未测量值保留未知。一次业务调用可以关联多条底层执行记录。
-- 复用 `DeviceJournal` 的写入原语。现有 compute 日志仅覆盖部分操作，另由 Gate 记录授权、拒绝、发布和结果摘要。区别平台 run ID、逻辑 operation ID 与 SCP 执行记录的 run ID。只记录批准字段、产物引用、资源回执、耗时和版本，禁止原始参数或结果默认落盘。Host 私有账本与 Agent 可读视图分离。
+- Verify the active run, recursion level, caller identity, operation grant, and budget first; validate descriptor revision and input arguments second; dispatch last. Unbound devices, cross-run accesses, and invisible objects return a uniform restricted error so they never leak whether hidden resources exist. Denials emit audit events as well.
+- Persist request identity before causing side effects. The idempotency key combines platform run ID, recursion level, caller identity, `device_id`, and `request_id`; the fingerprint covers `capability_id`, descriptor revision, canonicalized arguments, and frozen input digests. An identical key and fingerprint return the original operation; an identical key with a different fingerprint returns a conflict error. Both concurrent duplicate submissions and post-restart retries must be tested.
+- Operation states follow `accepted → running → succeeded / failed / cancelled`. When an outcome is indeterminate, mark the operation `unknown` and block re-dispatch until reconciled with the original executor. A lookup timeout does not imply execution failure or resource release. Cancellation, resumption, and hard deadlines are advertised only when genuinely supported by the underlying device.
+- Device calls are not a standalone billing unit. Logical operations link to existing lease receipts and metered proxy usage: GPU wall time continues to be settled by `PolicyGateway`, and model invocations continue to be metered through existing model access paths. Shared leases record references without double-counting, and unmeasured metrics remain explicitly unknown. A single logical device call may link to multiple underlying execution records.
+- Reuse `DeviceJournal` write primitives. Existing compute journals cover only compute operations, while the Unified Gate (`AgentGate`) additionally logs grants, denials, publications, and result digests. Keep platform run IDs, logical `operation_id` values, and SCP execution-record run IDs distinct. Persist only approved metadata fields, artifact references, resource receipts, durations, and revisions—raw arguments and raw results must never be written to disk by default. Separate the Host's private ledger from Agent-readable views.
 
-## 5. Observation 与数据发布
+## 5. Observation and Data Publication
 
-绑定设备时可以发现观测源，**发现不能自动发布**。任务通过 [Observation 声明](OBSERVATION.md) 显式绑定来源、角色、模态、变换和交付，运行时只能收窄。沿用现有 manifest 和 `observations.json` 语义。首版新增的设备来源适配到既有 Source 接口，不能同时在设备和配置中维护两份生效规则。
+Binding a device may expose candidate observation sources, **but discovery never implies automatic publication**. Tasks explicitly bind provenance, audience, modality, transforms, and delivery via [Observation declarations](OBSERVATION.md); runtime configuration may only narrow those bounds. Existing manifest and `observations.json` semantics are preserved. New device-backed sources in v1 adapt to the existing `Source` interface rather than maintaining parallel enforcement rules across devices and configuration files.
 
-1. `workspace_file` 交给外层 Agent 的只限已批准材料。`step_request` 给被测模型每一步的任务输入。`session_inline` 只给当前实例的被测会话。授权给被测模型的输入不能自动导出到研究工作区。
-2. 封存材料不挂载到训练或研究环境。需要隔离的任务若缺少必要的划分、指纹或隔离能力，预检失败。内容摘要查重只识别已登记的同字节副本，无法替代工作区、挂载和网络隔离。
-3. 派生观测的读者范围不能超过所有输入允许范围的交集，继承数据来源和划分。任务允许的聚合反馈由独立评测路径生成。禁止借变换、日志、错误消息、缓存或 Monitor 反向发布原始评测数据。
-4. 设备返回产物经 Host 校验归属、路径、类型、大小和接收角色后才可发布。产物引用在读取时复核授权。执行已完成但发布被拒时，保留私有执行回执，向调用者返回发布失败，不自动重跑。
-5. 租约内的张量可留在本地 SDK。若要发布到工作区，必须定义受支持的导出格式和容量上限。不要把任意张量伪装成图片通道。
+1. `workspace_file` delivers strictly approved materials to `outer_agent`. `step_request` delivers per-step task inputs to the model under evaluation. `session_inline` delivers data strictly to the active evaluated session instance. Inputs authorized for `inner_model` are never automatically exported into the research workspace.
+2. Sealed held-out materials are never mounted into training or research environments. Any task requiring isolation fails preflight if required splits, fingerprints, or isolation primitives are missing. Content-digest deduplication detects only registered byte-identical copies and is no substitute for workspace, mount, and network isolation.
+3. The audience of a derived observation cannot exceed the intersection of allowed audiences across all its inputs, and it inherits their provenance and split labels. Task-permitted aggregate feedback is produced strictly by the independent evaluation pipeline. Reverse-publishing raw evaluation data through transforms, logs, error messages, caches, or `Monitor` is prohibited.
+4. Artifacts returned by a device are published only after the Host validates ownership, path confinement, media type, byte size, and recipient role. Artifact references re-verify authorization on read. If execution succeeds but publication is denied, the Host retains the private execution receipt, returns a publication failure to the caller, and does not automatically re-run the operation.
+5. In-lease tensors may remain local to the in-lease SDK. Publishing tensors into the workspace requires an explicitly supported export format and size cap; never smuggle arbitrary tensors through image channels.
 
-## 6. 两条实际迁移路径
+## 6. Two Concrete Migration Paths
 
 ### OSWorld · managed
 
-以现有任务说明 `examples/task_packages/osworld_harness/agent_protocol_weights.md` 和运行配置 `examples/run_configs/self_osworld_weights_27b.json` 为基线。
+Baseline: existing task documentation `examples/task_packages/osworld_harness/agent_protocol_weights.md` and run configuration `examples/run_configs/self_osworld_weights_27b.json`.
 
-- `desktop.collect` 映射现有 `cua_rollout`。提交与执行是不同意图，`arguments` 使用 `phase=submit` 加工作区内受限的 `path`，或 `phase=execute` 加已冻结的 `method_id`。两阶段用不同请求 ID，执行仍绑定原清单和候选。不得合并为自动执行。旧的 `action.*` 与新入口共享操作存储、身份校验和底层执行者。
-- `screen` 仅供 inner_model。练习录像与合成批次的自采轨迹保持不同来源。封存录像不发布。保留指纹筛查、冻结输入、离线 VM、并发与步数上限、候选有效性和模型计量。
-- 分别测试共享 Driver、按需模型服务和已训练候选。不要承诺总是零新增 GPU。当前超时停止派发新任务，不能宣称已中断在途任务。首版不暴露实时桌面控制、取消或断点恢复。
+- `desktop.collect` maps to the existing `cua_rollout`. Submission and execution represent distinct intents: `arguments` takes either `phase=submit` with a workspace-confined `path`, or `phase=execute` with a frozen `method_id`. The two phases use distinct `request_id` values, and execution remains bound to the frozen manifest and candidate; they must not be collapsed into auto-execution. Legacy `action.*` calls and the new `device.call` entry point share the operation store, identity checks, and underlying executor.
+- `screen` observations are restricted to `inner_model`. Practice recordings and self-collected trajectories from synthetic rollout batches retain distinct provenance tags. Sealed held-out recordings are never published. Fingerprint screening, frozen inputs, offline VMs, concurrency and step caps, candidate validity checks, and model token metering are all preserved.
+- Test shared Driver models, on-demand served models, and trained candidates separately. Do not promise zero additional GPU usage in every configuration. Timeouts currently halt dispatching new tasks and must not be claimed to preempt in-flight VM tasks. The initial migration does not expose live interactive desktop control, cancellation, or mid-episode checkpoint resumption.
 
 ### SpatialRT · leased
 
-- 复用既有训练租约、只读 SDK 和 `lease.exec`。Host 根据绑定选择允许的训练环境，租约内的 `reset/step` 与批量采集保持本地执行。若同一运行有多个绑定，在租约申请时明确选定获准设备，禁止自动选择更宽范围。
-- 有任意代码执行权时，`collect` 只表示 SDK 用途。批准该路径必须同时允许隔离环境中运行用户代码。若只能授权一项采集操作，使用 managed 实现或拒绝，不给通用 shell。
-- 首版只宣称已验收的 leased 模式。Nav3D 提供批量 RGB-D，IsaacLab 有双视角 RGB-D，但离线采集可能只导出主视角。RoboCasa VLA 使用 RGB 与本体状态。按任务实测核对键名、维度、类型和输出清单。
-- 训练端不挂载测试或验证材料。不能仅凭 SDK 的 split 参数断言隔离。租约到期、异常、重复释放及结果取回都走现有算力授权和回执。
+- Reuse existing training leases, read-only SDK mounts, and `lease.exec`. The Host selects the permitted training environment from the active binding, while `reset/step` and batched rollouts inside the lease remain local in-process calls. When a run carries multiple bindings, lease requests must explicitly name the authorized device rather than auto-selecting a broader union.
+- Wherever arbitrary code execution is granted, `collect` describes SDK usage intent. Approving this mode necessarily authorizes running user code inside the isolated lease environment. When policy permits only a single fixed collection operation without general code execution, provide a `managed` implementation or reject the binding rather than granting a general shell.
+- Claim only verified `leased` modes in v1. Nav3D provides batched RGB-D; IsaacLab provides dual-view RGB-D internally, though offline collection scripts may export only the primary view; RoboCasa VLA uses RGB plus proprioceptive state. Verify dictionary keys, tensor shapes, dtypes, and exported manifest schemas empirically per track.
+- Training leases never mount test or validation materials. Isolation must never be asserted solely on the basis of an SDK `split` argument. Lease expiration, abnormal exit, duplicate release, and artifact retrieval all flow through existing compute authorization and receipt mechanisms.
 
-## 7. 开工顺序、验收与退出条件
+## 7. Implementation Sequence, Acceptance, and Exit Criteria
 
-| 交付 | 内容 | 合并前必须提供的证据 |
+| Deliverable | Scope | Required Pre-Merge Evidence |
 |---|---|---|
-| PR 1 · 运行绑定 | 协议、注册、Component/Collection、预检、四个 Gate 操作、只读 dataset 示例、现有 compute 描述的受限视图 | 无租约读取成功；同一成员按单设备和集合选择结果一致；未绑定、身份伪造、越权、版本不符、Schema 不符均拒绝；未选择新设备的已有配置行为不变 |
-| PR 2 · 公共执行记录 | 提取已被两类实现使用的校验和记录代码，接 Monitor、操作归属、幂等与观测发布 | 并发双提交只执行一次；中断恢复不重派；读取不泄露；一次租约只结算一次；compute profile 兼容性与原测试通过 |
-| PR 3A · OSWorld | 按第 6 节迁移 managed 采集 | 同一输入跨入口只执行一批；对照原轨迹清单、用量和失败语义；封存样本拒绝且不启动 VM；真实 VM 验证单独记录 |
-| PR 3B · SpatialRT | 按第 6 节迁移 leased 采集 | 逐个 track 校验观测与导出；证明训练环境与封存材料隔离；GPU 冒烟、异常退出和资源回收有回执 |
-| PR 4 · 拓展与交接 | μ-Bench 音频、数据源和相机示例，完善文档、运行技能与配置样例 | 新设备无需修改核心分派；分别标明模拟通过与真实设备验证状态 |
+| PR 1 · Runtime Binding | Protocols, registry, `Component`/`Collection`, preflight intersection, four Gate operations, read-only `dataset` fixture, restricted view over existing compute descriptors | Lease-free read succeeds; selecting the same member as a standalone component vs. collection member yields identical bindings; unbound calls, spoofed identities, privilege escalation, revision mismatch, and Schema violations are rejected; existing configurations that select no logical devices behave identically |
+| PR 2 · Shared Execution Records | Extract validation and journaling helpers proven across two device types; wire `Monitor`, operation ownership, idempotency, and observation publication | Concurrent duplicate submissions execute once; post-interruption recovery does not re-dispatch; reads leak no hidden metadata; each lease is billed once; compute-profile conformance and existing test suites pass |
+| PR 3A · OSWorld | Migrate `managed` rollout collection per Section 6 | Identical frozen input across legacy and new entry points executes a single batch; parity verified against legacy trajectory manifests, token tallies, and failure semantics; sealed held-out samples are rejected without booting a VM; real VM validation logged separately |
+| PR 3B · SpatialRT | Migrate `leased` environment access per Section 6 | Per-track observation and export verification; proof that training leases have zero mount path to held-out materials; GPU smoke test, abnormal exit handling, and resource reclamation produce receipts |
+| PR 4 · Extensions & Handover | μ-Bench audio, data-source, and camera examples; complete documentation, runtime skills, and sample run configs | Adding a new device requires zero edits to core dispatch; simulated conformance vs. real hardware/service verification status labeled separately |
 
-PR 3A 与 3B 可在接口稳定后并行。先用本地 fixture 和模拟后端完成回归，真实卡、VM 和外部 API 另行排期。未实测的能力不得在默认配置或说明中标为已支持。
+PR 3A and PR 3B may proceed in parallel once PR 2 stabilizes the shared interfaces. Run regressions against local fixtures and mock backends first; schedule real GPUs, VMs, and external APIs separately. Capabilities not empirically verified must not be marked as supported in default configurations or user-facing documentation.
 
-**回归入口**　在仓库原有测试环境中运行。下列是现存测试，新契约必须另补正反例。
+**Regression entry points:** Run inside the repository's standard test environment. The suites below are existing baseline regressions; new contracts must add dedicated positive and negative test cases.
 
 ```powershell
 python -m pytest tests/test_scp_conformance.py tests/test_scp_compute_profile.py tests/test_compute_devices.py tests/test_gate_ops.py tests/test_reviewed_task_actions.py
@@ -206,6 +206,6 @@ python -m pytest tests/test_observation_module.py tests/test_observation_derived
 python -m pytest tests/test_b79a2_osw_self_rollout.py tests/test_osworld_held_out_fingerprints.py tests/test_osworld_trajectory_export.py tests/test_osworld_token_tally.py tests/test_spatialrt_plugin.py tests/test_spatialrt_robocasa_vla.py
 ```
 
-**迁移规则**　不修改活动运行的绑定或镜像。新绑定按运行显式启用，失败时拒绝启动，不自动走旧路径。`train.*`、`infer.*` 保留其领域语义。仅当两个入口确实表示同一能力时才共用内部执行者，不平行维护两套鉴权、状态和计费。迁移期保留现有公开命令，待任务包迁完且完成等价性验收，再独立决定废弃重复入口。回退仅影响后续新运行，已有执行按原回执完成清理。
+**Migration rules:** Never mutate bindings or container images of active runs. New device bindings are enabled explicitly per run; on binding failure, refuse startup rather than silently falling back to legacy paths. `train.*` and `infer.*` retain their domain semantics. Two entry points share an internal executor only when they represent the exact same underlying capability—never maintain two parallel authorization, state, or billing stacks. Keep existing public commands alive during migration; decide whether to deprecate redundant entry points separately only after task packages have migrated and equivalence acceptance has passed. Rollbacks affect subsequent new runs only, while in-flight executions clean up according to their original receipts.
 
-**首个交付物**　PR 1 应包含一个可读数据源、一个只暴露授权状态的现有算力后端、同一套发现和拒绝测试。后续迁移不应成为验证这条路径的前置条件。
+**First deliverable:** PR 1 should include one readable lease-free data source, one existing compute backend exposing only authorized status, and a shared discovery-and-denial test suite. Downstream task migrations must not be a prerequisite for validating this core path.

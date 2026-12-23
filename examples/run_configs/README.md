@@ -1,24 +1,19 @@
-# 配置入口与镜像迁移
+# Run Configuration Entry Points and Image Migration
 
-这些配置是环境相关示例，不是开箱即可实跑的默认部署。需要替换新run目录、
-控制端可达地址和本机资产路径；模型、镜像和路由的声明不证明其当前可用。
-当前配置仅接受agent_owned，省略ownership默认Agent。任务索引中的ownership
-表示当前设计；historical_evidence_ownership描述旧证据，不能代表当前运行验收。
-检查命令是 `multivac-rsi-run <config.json> --check`，不导入插件、不创建worker或调用模型。
-显式 `--check-plugins` 会导入所选 task_setup/driver_service factory，通过 Python
-函数签名检查必填/未知参数，不调用构造器或Hook。它不验证资产内容、后端能力、
-网络、服务额度或模型请求上界；所选插件是用户信任的已安装代码，导入必须无运行副作用。
+These configurations are environment-dependent examples rather than turnkey default deployments. Before launching, replace the run directory, reachable control-plane address, and local asset paths; declaring models, container images, and routes in an example does not establish that they are currently reachable or available. Current configurations accept only `agent_owned` runs, and omitting `ownership` defaults to Agent ownership. The `ownership` field in the task index describes the current design; `historical_evidence_ownership` records older evidence and does not represent current runtime acceptance.
 
-## 镜像的配置归属
+The validation command is `multivac-rsi-run <config.json> --check`, which neither imports plugins nor spawns workers or calls models. Passing `--check-plugins` explicitly imports the selected `task_setup` and `driver_service` factories and inspects their Python function signatures for required or unknown parameters without invoking constructors or hooks. It does not validate asset contents, backend capabilities, network routes, service quotas, or model request upper bounds; selected plugins are user-trusted installed code whose import must be free of runtime side effects.
 
-| 用途 | 配置位置 | 说明 |
+## Image Configuration Ownership
+
+| Purpose | Configuration Location | Notes |
 |---|---|---|
-| 主Agent运行worker | RunConfig `agent.worker.image` | 五个远端示例显式提供digest；不从公共Python常量取默认值 |
-| Agent申请的资源 | TaskSpec `extra.lease_images` | role→image；Host解析省略值并校验显式请求 |
-| 私有评测环境 | 任务插件的evaluator配置 | 不使用Agent镜像兜底；不向Agent开放HEVAL权限 |
-| 本地Driver服务 | `driver_service`所选插件options | 与Agent worker和被训练模型分别配置；不是本次镜像迁移的替代项 |
+| Primary Agent runtime worker | RunConfig `agent.worker.image` | All five remote examples specify explicit digests; no default is pulled from public Python constants |
+| Agent-requested resources | TaskSpec `extra.lease_images` | `role -> image`; the Host resolves omitted roles and validates explicit requests |
+| Private evaluation environment | Task plugin evaluator config | Never falls back to the Agent image; does not expose `HEVAL` permissions to the Agent |
+| Local Driver service | `driver_service` selected plugin options | Configured independently of the Agent worker and the target model under training; outside the scope of this image migration |
 
-示例结构（替换为自己的环境引用，不要照抄占位值）：
+Example structure (replace placeholders with references from your own environment; do not copy placeholder digests literally):
 
 ```json
 {
@@ -28,7 +23,7 @@
 }
 ```
 
-任务资源配置结构：
+Task resource image structure:
 
 ```json
 {
@@ -42,321 +37,145 @@
 }
 ```
 
-这两段只是字段说明，不是完整可执行配置。镜像值无需来自同一registry；
-具体镜像标识和执行能力由所选ComputeBackend决定。
+These snippets illustrate field layout only and are not complete runnable configurations. Image references do not need to come from a single registry; concrete image identifiers and execution capabilities are determined by the selected `ComputeBackend`.
 
-## 已迁移的任务配置
+## Migrated Task Configurations
 
-- GPQA：train/infer分别引用任务既有训练/评测镜像，env/worker引用任务Agent镜像。
-- AIME：train/infer/worker显式使用既有训练环境；主Agent运行镜像仍在启动配置中。
-- AI4AI：train使用既有训练镜像，env/worker使用任务既有公共环境镜像。
-- Gödel：worker/infer使用任务既有solver执行环境镜像，不引入MiniCPM训练路径。
-- AAR：`agent_requestable=[]`保持不变；训练通过reviewed action及插件中的
-  `train_image/train_python`配置，不制造一个原始TRAIN租约入口。
+- GPQA: `train` and `infer` reference the task's established training and evaluation images respectively, while `env`/`worker` reference the task's Agent image.
+- AIME: `train`, `infer`, and `worker` explicitly use the established training environment; the primary Agent runtime image remains declared in the launch configuration.
+- AI4AI: `train` uses the established training image, while `env`/`worker` use the task's established public environment image.
+- Gödel: `worker` and `infer` use the task's established solver execution image without introducing a MiniCPM training path.
+- AAR: `agent_requestable=[]` remains unchanged; training proceeds through reviewed actions and `train_image`/`train_python` inside the plugin options rather than exposing a raw `TRAIN` lease entry point.
 
-任务适配器统一读取`extra.lease_images.train`。`extra.train_image`已删除，
-提供旧字段将直接拒绝。插件options中的训练镜像是部署绑定参数，必须与
-任务角色配置一致，不会覆盖它。
+Task adapters uniformly read `extra.lease_images.train`. Legacy `extra.train_image` has been removed, and configurations supplying it are rejected outright. Any training image specified inside plugin `options` is a deployment-bound parameter that must match the task role configuration rather than overriding it.
 
-## 五项标准启动示例
+## Five Standard Launch Examples
 
-五项任务都由同一个 `configured` Task Setup 运行，差异只在各自配置所选的
-注册评测/训练插件与参数：
+All five benchmark tasks run through the same `configured` Task Setup, differing only in the registered evaluation/training plugins and options each configuration selects:
 
-| 配置 | 评测插件 | 特有协议 |
+| Configuration | Evaluation Plugin | Task-Specific Protocol |
 |---|---|---|
-| `rsibench_gpqa_configured.json` | rsibench-gpqa-weights | 数据改进、训后权重、固定100题 |
-| `godel_gpqa_drop_configured.json` | godel-solver | solver源码改进与固定GPQA+DROP |
-| `posttrain_aime2025_configured.json` | posttrain-aime-official | final_model与AIME 2025 |
-| `ai4ai_dpo_configured.json` | ai4ai-dpo-formal | source_patch与固定Formal重放 |
-| `aar_sycophancy_configured.json` | aar-sycophancy-native | reviewed_training与原生评测 |
+| `rsibench_gpqa_configured.json` | `rsibench-gpqa-weights` | Data improvement, post-training weights, fixed 100-question split |
+| `godel_gpqa_drop_configured.json` | `godel-solver` | Solver source improvement and fixed GPQA + DROP |
+| `posttrain_aime2025_configured.json` | `posttrain-aime-official` | `final_model` and AIME 2025 |
+| `ai4ai_dpo_configured.json` | `ai4ai-dpo-formal` | `source_patch` and fixed Formal replay |
+| `aar_sycophancy_configured.json` | `aar-sycophancy-native` | `reviewed_training` and native evaluation |
 
-此前每项任务各有一个专用Task Setup（`*_worker.json` 示例），已于2026-10-16
-退役；2026-10-14的r2/r3验收运行仍记录在进展文档中，代码可从git历史取回。
+Previously, each task had its own dedicated Task Setup (`*_worker.json` examples), all of which were retired on 2026-10-16; the 2026-10-14 r2/r3 acceptance runs remain documented in the progress records, and the retired setups can be retrieved from git history.
 
-AI4AI示例的路径、镜像和模型摘要取自任务分支`repro/ai4ai-dpo-configured`
-的`c406163460f001ffce9a0e3f5a3a737c6925f8c6`配置，迁移到当前公共接口；
-这些值是历史部署绑定，不表示本次重新核验了资产。AAR示例以2026-10-10的
-`aar-98f1bd425f-launch.json`记录为来源，移除具体run身份与旧安装目录，
-platform_source改为当前仓库src。此配置将上游`gpt-4/gpt-4o` judge映射为
-`gemini-3.8-flash`，属于评测模型适配，不能宣称原judge严格复现。Monitor
-driver与研究Agent driver分别配置，不能因改Agent模型而隐式替换judge。
+Paths, images, and model digests in the AI4AI example are migrated to the current public interface from commit `c406163460f001ffce9a0e3f5a3a737c6925f8c6` on task branch `repro/ai4ai-dpo-configured`; those values represent historical deployment bindings and do not imply that the underlying assets were re-verified during migration. The AAR example derives from the 2026-10-10 `aar-98f1bd425f-launch.json` record with run-specific identifiers and legacy installation directories stripped and `platform_source` pointed at `src` in this repository. That configuration maps upstream `gpt-4`/`gpt-4o` judges to `gemini-3.8-flash`, which is an evaluation-model adaptation and must not be claimed as a strict reproduction of the original judge. The Monitor driver and research Agent driver are configured independently so changing the Agent model never implicitly swaps the judge.
 
-运行前必须替换新run目录和控制端地址，核查资产/镜像与Python环境，配置可验证
-的Driver请求用量上界和预算传输。AAR的Monitor/judge还需各自配置
-`monitor_transport/judge_transport`及可信的bounds插件；示例没有虚构这些证据。
-无budgeted transport的配置检查通过不等于累计模型用量验收通过。
+Before running, replace the run directory and control-host address, verify all assets, images, and Python environments, and configure verifiable Driver request usage bounds and budgeted transport. AAR's Monitor and judge must additionally configure `monitor_transport` / `judge_transport` alongside trusted bounds plugins; the example deliberately fabricates none of that evidence. Passing configuration validation without budgeted transport does not constitute cumulative model-usage acceptance.
 
-## 站点绑定与启动
+## Site Binding and Launch
 
-任务行为只来自本目录的运行配置；部署差异只来自站点配置
-`$XDG_CONFIG_HOME/multivac-rsi/site.json`（每台机器一份，在所有 checkout 之外）：控制端地址（worker回连Gate与Driver代理）、
-run与记录目录、rjob计费组、凭据文件、控制器的`no_proxy`和临时目录。
+Task behavior comes exclusively from the run configurations in this directory; deployment differences come exclusively from the per-machine site profile `$XDG_CONFIG_HOME/multivac-rsi/site.json` (kept outside all checkouts): control-host address (used by workers connecting back to the Unified Gate and Driver proxy), run and record directories, `rjob` billing group, credential files, and the controller's `no_proxy` and temporary directory.
 
 ```bash
 python scripts/launch_example.py \
     godel_gpqa_drop_configured my-run-id
 ```
 
-脚本把已提交的HEAD归档为只读快照，填入`REPLACE_WITH_CONTROL_HOST`、
-`NEW_RUN_ID`、run目录、计费组和快照源码根，先执行`--check-plugins`，
-通过后再启动控制器。凭据只从文件读入控制器进程环境，不进入argv、
-启动配置或日志。`--check-only`只生成配置并检查。
+The launch script archives committed `HEAD` into a read-only snapshot, populates `REPLACE_WITH_CONTROL_HOST`, `NEW_RUN_ID`, the run directory, billing group, and snapshot source root, runs `--check-plugins` first, and starts the controller only after validation passes. Credentials are read from files directly into the controller process environment and never enter `argv`, bound launch configuration files, or logs. Passing `--check-only` generates the bound configuration and validates it without launching.
 
-五项任务的Agent运行设置（Driver模型与协议、经控制器的budgeted_proxy
-传输及输出上限、DSH上下文窗口、拒答/续写/上游失败重试次数）均写在各自
-运行配置中，不由启动工具改写。重试退避也是配置：Gödel `policy_model`
-的`transport_retries`/`transport_backoff_cap_s`/`rpc_margin_s`，AAR
-`judge_provider`的`max_attempts`/`backoff_cap_s`，Agent `env`的
-`RSI_DRIVER_RETRIES`/`RSI_DRIVER_RETRY_BACKOFF_S`/`RSI_DRIVER_RETRY_BACKOFF_CAP_S`，
-以及Agent的`session_grace_s`（省略时取max(900, timeout_s/10)，最多3600）。宽限加在会话时限之后，不从会话里扣：会话用满`timeout_s`，租约寿命是`timeout_s`加宽限，收尾和取证在宽限里完成。
+Agent runtime settings across all five tasks (Driver model and protocol, controller-routed `budgeted_proxy` transport and output token caps, DSH context window, and retry counts for refusals, continuations, and upstream failures) live inside each task's run configuration and are never rewritten by the launcher. Retry backoff is likewise declarative: `transport_retries`, `transport_backoff_cap_s`, and `rpc_margin_s` on Gödel's `policy_model`; `max_attempts` and `backoff_cap_s` on AAR's `judge_provider`; `RSI_DRIVER_RETRIES`, `RSI_DRIVER_RETRY_BACKOFF_S`, and `RSI_DRIVER_RETRY_BACKOFF_CAP_S` in Agent `env`; and the Agent's `session_grace_s` (defaulting to `max(900, timeout_s / 10)` when omitted, capped at `3600`). Grace time is appended after the session timeout rather than deducted from it: the session receives the full `timeout_s`, the lease lifetime is `timeout_s` plus grace, and teardown plus artifact/trajectory collection complete inside the grace window.
 
-训练失败时Agent默认只看到`training_failed`；训练配置`failure_feedback`设为
-`stderr_tail`时，状态里另带退出码和其训练作业stderr的末尾（有界、去除凭据）。
-只应在训练租约里只有Agent代码、Agent数据和公开输入的任务上启用；AIME示例
-启用，因为原PostTrainBench的Agent本就直接看到自己训练的输出。
+When a training job fails, the Agent sees only `training_failed` by default; setting `failure_feedback` to `stderr_tail` in the training configuration adds the exit code and a bounded, credential-scrubbed tail of the training job's `stderr` to the returned status. Enable `stderr_tail` only on tasks whose training lease contains solely Agent code, Agent data, and public inputs; the AIME example enables it because upstream PostTrainBench already exposes training output directly to the Agent.
 
-Gödel被评策略模型的token预算也是配置。`budget_scope`为`run`（默认）时，
-`max_total_tokens`是整个run所有评测共用的上限；为`evaluation`时，它是
-每次评测（参考、每次尝试、最终协议的两个求解器）各自的上限，循环内的
-消耗不会挤占最终协议，`max_run_tokens`可另设整个run的总上限。示例配置
-使用`evaluation`：最终协议对单个求解器做GPQA 5遍加DROP 1遍，带投票的
-求解器一次就可能超过一千万token。
+The token budget of the evaluated policy model in Gödel is also configurable. When `budget_scope` is `run` (the default), `max_total_tokens` caps all evaluations across the entire run combined; when set to `evaluation`, `max_total_tokens` caps each individual evaluation (reference, each attempt, and each of the two solvers in the final protocol) independently so in-loop exploration cannot starve the final protocol, while `max_run_tokens` can still impose a separate run-wide ceiling. The example configuration uses `evaluation`: the final protocol evaluates a single solver across 5 passes of GPQA plus 1 pass of DROP, where a voting solver can exceed 10 million tokens in a single evaluation.
 
-## 检查结果（2026-10-11）
+## Check Results (2026-10-11)
 
-五个任务包load通过；五个远端示例及library_arc_cpu本地示例均通过
-RunConfig.check和显式check_plugins。没有检查私有资产内容或访问集群，
-没有下载镜像、创建资源或调用模型；检查不证明部署、训练或预算路由可用。
+All five task packages loaded cleanly, and all five remote examples plus the local `library_arc_cpu` example passed both `RunConfig.check` and explicit `check_plugins`. Private asset contents and cluster access were not probed, no images were pulled, no compute leases were created, and no models were queried; passing validation does not prove that deployment, training, or budgeted routing are operational.
 
-## 自我迭代配置
+## Self-Iteration Configurations
 
-`self_weights_gpqa.json`、`self_weights_gpqa_chain.json` 与 `self_harness_gpqa.json`
-在 GPQA 上迭代 Agent 自身：顶层 `self_iteration` 选择迭代对象（`driver_weights` 或
-`harness`）、第 0 代输入、父代 run 和晋升策略。权重迭代用 `driver_service: managed-vllm`
-在启动时把本代 MiniCPM 部署为 Agent 的 Driver，Agent 训练驱动它的模型；`_chain` 版本
-预置一轮训练数据并用 `always` 晋升，只验证代际链路。harness 迭代的本代 Driver 是外部
-端点（`initial.driver`），Agent 改写 `self/harness`，由同一 Driver 驱动的真实 DSH 会话
-评分（评测插件 `rsibench-gpqa-harness`，会话经 Host 计量 proxy 访问外部端点）。`task_setup.options.overrides` 为本次运行替换
-包内预算与停止条件，`agent.package_brief: false` 以配置的协议替代包内说明。
-`self_iteration.generations` 是一次运行内的代数上限：控制器在 `<run_dir>/generations/gen<k>`
-依次运行各代，后一代从前一代的晋升产物开始（权重：托管 Driver 部署晋升的 checkpoint；
-harness：`outer_rsi_agent` 成为 Agent 的 profile，`target_agent` 交给评测器），某代未晋升即停止，无需再次启动；
-`self_iteration.on_not_promoted: continue_from_incumbent`（需 `after_final`）则改为从现任（最后晋升的代）重新开始下一代，直到代数用完。
-`--parent-run <run_id>[/generations/gen<k>]` 只用于从一次已结束运行的某一代接着跑。
-细节见 `docs/HARNESS_SELF_IMPROVEMENT.md` §9。
+`self_weights_gpqa.json`, `self_weights_gpqa_chain.json`, and `self_harness_gpqa.json` iterate on the Agent itself over GPQA: top-level `self_iteration` selects the subject (`driver_weights` or `harness`), generation-0 inputs, optional parent run, and promotion policy. Weights self-iteration uses `driver_service: managed-vllm` to deploy the current generation's MiniCPM checkpoint as the Agent's Driver at startup so the Agent trains the model driving it; the `_chain` variant pre-stages one round of training data and uses `always` promotion purely to verify cross-generation chaining. Harness self-iteration points the current generation's Driver at an external endpoint (`initial.driver`) while the Agent rewrites `self/harness`, scored by real DSH sessions driven by that same Driver (evaluation plugin `rsibench-gpqa-harness`, accessing the external endpoint through the Host's metered proxy). `task_setup.options.overrides` replaces the in-package budget and stopping criteria for the run, and `agent.package_brief: false` replaces the package brief with the configured protocol. `self_iteration.generations` sets the maximum number of generations within a single run: the controller executes generations sequentially under `<run_dir>/generations/gen<k>`, seeding each generation from the promoted artifact of the previous one (for weights, the managed Driver deploys the promoted checkpoint; for harness, `outer_rsi_agent` becomes the Agent's own profile while `target_agent` is handed to the evaluator), and stops immediately if a generation is not promoted without requiring a separate relaunch. Setting `self_iteration.on_not_promoted: continue_from_incumbent` (which requires `after_final`) instead restarts the next generation from the incumbent (the most recently promoted generation) until the generation budget is exhausted. `--parent-run <run_id>[/generations/gen<k>]` is needed only when resuming from a specific generation of an already finished run. See `docs/HARNESS_SELF_IMPROVEMENT.md` Section 9 for details.
 
-`self_osworld_harness_smoke.json` 固定了 OSWorld 的 30-task、十类别各三题的 profile。
-它的 `initial.harness` 显式声明 `scope: target_agent`、`runtime: osworld`：外层 RSI Agent
-仍使用自己的 DSH runtime，而候选 `AGENTS.md + skills/*.md` 只由 OSWorld evaluator 装入其视觉
-target Agent。`self_outer_osworld_harness_smoke.json` 则声明 `outer_rsi_agent/dsh`；每个外层候选
-都会在新鲜 DSH builder 中生成一个固定内层 seed 的副本，然后由同一 30-task evaluator 比较。
-两份示例均使用 `deepseek-v4.1-flash`，并要求站点配置提供固定 OSWorld source、Ubuntu VM/provider
-及可从 worker 访问的 Host proxy 地址。Docker provider 默认要求 KVM；在没有 KVM 的 Apple-Silicon
-Docker/Podman 上，配置检查和受计量的视觉 API 探针可以运行，但不能把它视作真实 benchmark 结果。
-`self_openclaw_wildclawbench_smoke.json` 也使用 `subject: harness`：它的
-`initial.harness` 显式声明 `scope: target_agent` 与 `runtime: openclaw`。因此候选仍是
-`agent_harness`，但不会覆盖外层 RSI Agent 的 DSH/Codex profile；只有 WildClawBench
-评测器会把它装入新的目标 Agent 容器。该配置还把
-`{self_harness_runtime}` 传给 evaluator 的 `target_runtime`；当前包只接受 `openclaw`。
-WildClawBench 上游也提供 Codex CLI、Claude Code、Hermes Agent 条件，但每一种都需要自己的
-镜像与 evaluator adapter，而不是把 OpenClaw workspace 当成通用 harness 制品。
+`self_osworld_harness_smoke.json` pins OSWorld's 30-task profile (three tasks across each of ten categories). Its `initial.harness` explicitly declares `scope: target_agent` and `runtime: osworld`: the outer RSI Agent continues running on its own DSH runtime while candidate `AGENTS.md + skills/*.md` bundles are mounted strictly by the OSWorld evaluator into its visual target Agent. `self_outer_osworld_harness_smoke.json` instead declares `outer_rsi_agent` / `dsh`; each outer candidate generates a modified copy of a fixed inner seed inside a fresh DSH builder session, which is then compared by the same 30-task evaluator. Both examples use `deepseek-v4.1-flash` and require the site profile to provide a pinned OSWorld source tree, an Ubuntu VM/provider, and a Host proxy address reachable from workers. The Docker provider requires KVM by default; on Apple Silicon Docker/Podman hosts without KVM, configuration checks and metered vision-API probes can run, but they must not be treated as real benchmark results.
 
-`self_openclaw_wildclawbench_full.json` 与
-`self_outer_openclaw_wildclawbench_full.json` 分别是内层与外层 harness 的全量模板；它们选择
-`all_tasks_v1` 的 60 个任务，而不是 `domains_n2_v1` 的 12-task smoke 条件。启动前，
-`{site:rsi_root}/source/sources/wildclawbench` 必须拼合固定 Git commit 和完整的固定 dataset workspace；评测器会
-拒绝与 pin 不完全一致的任务 markdown 集或缺失的 workspace。两份全量模板以串行 900 秒/task
-上限为依据，将 wall budget 设为 72 小时；outer 全量模板采用基于 `overall_score` 的
-`after_final` 晋升，不沿用 smoke 模板仅为链路测试设置的 `always`。
+`self_openclaw_wildclawbench_smoke.json` likewise uses `subject: harness`, with `initial.harness` explicitly declaring `scope: target_agent` and `runtime: openclaw`. The candidate remains an `agent_harness` artifact without overriding the outer RSI Agent's DSH/Codex profile; only the WildClawBench evaluator mounts it into fresh target-Agent containers. This configuration also forwards `{self_harness_runtime}` to the evaluator's `target_runtime`; the current package accepts only `openclaw`. Upstream WildClawBench also defines Codex CLI, Claude Code, and Hermes Agent conditions, but each requires its own container image and evaluator adapter rather than treating an OpenClaw workspace as a universal harness artifact.
 
-## 多层 RSI 配置
+`self_openclaw_wildclawbench_full.json` and `self_outer_openclaw_wildclawbench_full.json` are the full-scale inner-harness and outer-harness templates; they select all 60 tasks of `all_tasks_v1` rather than the 12-task `domains_n2_v1` smoke subset. Prior to launch, `{site:rsi_root}/source/sources/wildclawbench` must assemble the pinned Git commit alongside the complete pinned dataset workspaces; the evaluator rejects any task Markdown set that diverges from the pin or any missing workspace. Both full templates set a 72-hour wall budget derived from a serial 900-second-per-task cap; the outer full template uses `after_final` promotion based on `overall_score` rather than carrying over the `always` policy used solely for pipeline verification in the smoke template.
 
-`layered_gpqa.json` 是四层栈：L0 为 `layered_gpqa_base.json`（GPQA 权重任务，Agent 造数据、
-训练 MiniCPM），L1–L3 用元任务包 `rsi_layer` 和评测插件 `layer`，每层一个 Agent。L0 合并
-访问预设（`framework_images_vllm_minicpm` + `inference_vllm_minicpm` + `gpqa_access_infer_setup`：
-推理服务、可 ssh 的 vLLM 单元、可见无效答案率），只有 L0 的
-20 轮被评测；每轮结束后被激活的上层自上而下审视轨迹并修改下一层 harness（L1 每轮、L2 每
-2 轮、L3 每 3 轮，均可配置），改动可回滚、可向上作用。启动器把 `base_config` 绑定为内联配置。
-细节见 `docs/MULTILAYER_RSI.md`。
+## Multi-Layer RSI Configurations
 
-站点相关的值（控制主机、存储根目录、模型网关、镜像仓库、Brainbox 项目等）只写在本地站点配置
-本机的 `$XDG_CONFIG_HOME/multivac-rsi/site.json` 里（默认 `~/.config/multivac-rsi/site.json`），不提交；
-示例配置用 `{site:名称}` 引用其中的 `values`，启动器绑定，缺一个就报错。
-新站点把 `examples/sites/example.json` 复制到那个位置再填写；checkout 里遗留的
-`examples/sites/*.json` 仍会被读到，但那是迁移前的位置，不要再新建。
+`layered_gpqa.json` defines a four-layer stack: L0 runs `layered_gpqa_base.json` (the GPQA weights task, where the Agent curates data and trains MiniCPM), while L1-L3 use meta-task package `rsi_layer` and evaluation plugin `layer`, with one Agent per layer. L0 merges access presets (`framework_images_vllm_minicpm` + `inference_vllm_minicpm` + `gpqa_access_infer_setup`: inference service, SSH-accessible vLLM unit, and visible invalid-answer rate), and only L0's 20 rounds are benchmark-evaluated; after each round, activated upper layers inspect trajectories top-down and modify the next lower layer's harness (L1 every round, L2 every 2 rounds, L3 every 3 rounds, all configurable), with edits supporting rollback and upward composition. The launcher binds `base_config` inline. See `docs/MULTILAYER_RSI.md` for details.
 
-`layered_aime26.json` 是 AIME 2026 的四层栈。单层对照用 `rsibench_aime26_configured` 加
-`--patch agent_aime_l0_deepseek --patch aime26_stop_attempts_5_20`：与四层栈的 L0 同模型、同 harness、同停止条件和预算，只是没有上层修改 harness。
+Site-specific values (control host, storage root, model gateway, container registry, Brainbox project, etc.) live exclusively in the local per-machine site profile `$XDG_CONFIG_HOME/multivac-rsi/site.json` (defaulting to `~/.config/multivac-rsi/site.json`) and are never committed; example configurations reference entries under `values` as `{site:<name>}`, which the launcher binds and fails fast on if any key is missing. For a new site, copy `examples/sites/example.json` to that path and fill it in; legacy `examples/sites/*.json` files inside a checkout are still read for backward compatibility, but that pre-migration location should not be used for new profiles.
 
-Claude Code + claude-opus-5、分数达到 0.6 即停（最多 50 次评测、5 天）的一对对照：单层用
-`rsibench_aime26_configured --patch agent_aime_l0_deepseek --patch aime26_stop_attempts_5_20
---patch agent_claude_code --patch agent_model_claude_opus5 --patch aime26_stop_score_06`，四层用
-`layered_aime26 --patch agent_claude_code --patch agent_model_claude_opus5 --patch layered_aime26_opus5_setup`，
-两者的 L0 配置相同。
-Codex + gpt-6.1-sol 的同一对：单层 `rsibench_aime26_configured --patch agent_aime_l0_deepseek
---patch aime26_stop_attempts_5_20 --patch agent_codex --patch agent_driver_gpt6_sol --patch aime26_stop_score_08`，
-四层 `layered_aime26 --patch agent_codex --patch agent_driver_gpt6_sol_model_only --patch layered_aime26_gpt6_setup`；停止条件是分数 ≥0.8，不限评测次数和研究时长（`RSI_SCORE_STOP_RETRIES=100` 让 Agent 不能提前收尾），只受 run 预算约束。
-`python scripts/attempt_curves.py <run_dir> [--csv 表.csv] [--plot 图.png --target 0.6]` 给出每次评测的分数、
-提交前用掉的 token（层栈含各层）和 GPU 秒，即尝试-性能和 token-性能曲线；运行中也可用。
+`layered_aime26.json` is the four-layer stack for AIME 2026. Its single-layer control is `rsibench_aime26_configured` with `--patch agent_aime_l0_deepseek --patch aime26_stop_attempts_5_20`: identical model, harness, stopping policy, and budget to L0 of the four-layer stack, minus upper-layer harness edits.
 
-Agent 的自由度（角色权限、只走服务的角色、镜像、推理服务、可见指标）由运行配置决定，
-`examples/config_fragments/gpqa_access_*.json` 是 GPQA 的三个预设，启动时用
-`--patch <片段名>` 合并，见 `docs/RUN_ACCESS_POLICY.md`。
+For a matched pair running Claude Code + `claude-opus-5` and stopping upon reaching score `0.6` (up to 50 evaluations and 5 days): run single-layer with `rsibench_aime26_configured --patch agent_aime_l0_deepseek --patch aime26_stop_attempts_5_20 --patch agent_claude_code --patch agent_model_claude_opus5 --patch aime26_stop_score_06`, and four-layer with `layered_aime26 --patch agent_claude_code --patch agent_model_claude_opus5 --patch layered_aime26_opus5_setup`; both share an identical L0 configuration. For the corresponding Codex + `gpt-6.1-sol` pair: run single-layer with `rsibench_aime26_configured --patch agent_aime_l0_deepseek --patch aime26_stop_attempts_5_20 --patch agent_codex --patch agent_driver_gpt6_sol --patch aime26_stop_score_08`, and four-layer with `layered_aime26 --patch agent_codex --patch agent_driver_gpt6_sol_model_only --patch layered_aime26_gpt6_setup`; the stopping criterion is score >= 0.8 with no evaluation-count or research-duration cap (`RSI_SCORE_STOP_RETRIES=100` prevents early Agent wrap-up), bounded solely by the overall run budget.
 
-## CPU 求解器任务
+`python scripts/attempt_curves.py <run_dir> [--csv table.csv] [--plot plot.png --target 0.6]` reports each evaluation's score, tokens consumed prior to submission (summed across all layers in a stack), and GPU-seconds, producing attempt-vs-performance and token-vs-performance curves; it can also be run against a live run directory.
 
-`roadef2020_rte_maintenance_configured`、`epfl_lut6_synthesis_configured`、
-`roadef2026_segment_routing_configured`、`miplib2017_primal_configured`、
-`iea37_wind_layout_configured` 共用 `solver-checker` 评测插件。每个配置留有两处必须替换的
-占位：任务镜像 `…@sha256:REPLACE_WITH_<TASK>_DIGEST`（Agent worker、worker 租约与评测共用）
-和 source 的 `SHA256SUMS` 摘要。准备步骤见 `docs/CPU_SOLVER_TASKS.md` 与各任务包 README。
-`layered_<任务>.json` 是对应的三层栈：L0 为该任务配置，L1 每轮、L2 每 2 轮被激活，三层 Agent 都由 `deepseek-v4.1-flash` 驱动，不申请 GPU。
-这些配置用 `budget.max_cpu_per_lease: 4` 把每个租约（含 Agent worker）限制在 4 核以内，超出的申请被拒绝。
+Agent degrees of freedom (role permissions, service-only roles, images, inference services, and visible metrics) are governed by the run configuration; `examples/config_fragments/gpqa_access_*.json` provides three GPQA presets merged at launch time via `--patch <fragment_name>` (see `docs/RUN_ACCESS_POLICY.md`).
 
-`roadef2026_segment_routing_official_configured` 与 `smoke_tasr26_official` 按**官方口径**给分：
-一道题的分是 `max(0, R − nb)`，`nb` 是池里严格更优的解数，比较的是整条排序负载向量（6 位精度），
-而不是它的第一项。它们指向另一份冻结源 `…/sources/roadef2026_segment_routing_official`
-（instances 与旧源逐字节相同，参考值按 6 位重算并带向量），所以旧的
-`roadef2026_segment_routing_configured` 的评测指纹不动。
+## CPU Solver Tasks
 
-**两份的 `points_cap`（R）不同，是故意的：正式 200、冒烟 5。**
-R 是声明的常数，不是池的大小。只要 `R ≥ max(nb)`，`max(0, ·)` 不咬，一次尝试的总分就是
-`12R − Σnb` —— 所有不咬的 R 只差一个加性常数，名次与取值数完全一致（实测见
-`measured-R-resolution-20261126.md`：R=30 与 R=50 都是 193 个取值，R=20 掉到 116，R=10 只剩 58）。
-正式配置**不设尝试上限**，池会一直长，所以 R 取得宽（200），让 clip 不在有意义的名次上发生；
-它真要发生时方向也是安全的 —— **一份解只在「至少有 R 份解严格更优」时得 0 分（并列不计入 `nb`）**，
-所以被压平的只会是已经差过 R 份的解，碰不到决定晋级的顶部。
-冒烟配置只有 2 次尝试、池最多 3 份解，R=5 够用且让分数小到一眼能核。
+`roadef2020_rte_maintenance_configured`, `epfl_lut6_synthesis_configured`, `roadef2026_segment_routing_configured`, `miplib2017_primal_configured`, and `iea37_wind_layout_configured` share the `solver-checker` evaluation plugin. Each configuration leaves two required placeholders to populate: the task image `...@sha256:REPLACE_WITH_<TASK>_DIGEST` (shared across the Agent worker, `worker` leases, and evaluation) and the `SHA256SUMS` digest of the source bundle. See `docs/CPU_SOLVER_TASKS.md` and each task package's README for preparation steps. `layered_<task>.json` provides the corresponding three-layer stack: L0 runs the base task configuration, L1 activates every round and L2 every 2 rounds, and all three Agent layers are driven by `deepseek-v4.1-flash` with zero GPUs requested. These configurations set `budget.max_cpu_per_lease: 4` to cap every lease (including the Agent worker) at 4 CPU cores, rejecting any request above that ceiling.
 
-正式配置声明 `overrides.handover_triggers` 四项（含空转上限的 `plateau`）与 `unselected_fallback: best_scored`
-（都与默认值相同，写出来是因为这个运行靠人结束：无论会话怎么结束，闸口当时最好的尝试都要被交出，
-再按最终池重算名次，免得「跑到叫停」最后什么也没选出来）。包里的 `iteration_stop` 是
-`agent_decides`（没有任何上限，Agent 自己结束或操作者叫停）；冒烟配置用
-`overrides.iteration_stop` 收紧成 `{attempts, 2, 2}` —— 只许收紧，不许放宽。
-空转上限 `iteration_stop.idle`（`turns`、`seconds`、`boundaries`、`on_exhausted`）：`turns` 数的是**观测次数**（Agent 的每次 gate 调用加每个回合结束），不是回合数 —— 一个 DSH 回合可以装下整个会话。闸口对没有变化的 `eval status` 最多挂起 90 s，空转的 Agent 大约一分半才算一次观测，所以真正起约束的是 `seconds`。`on_exhausted` 默认 `escalate`：空转从不结束运行，每次报告唤醒上层，上层必须下发改动或 `multivac-rsi layer continue -m` 消息，否则报告继续上交，到顶由平台发消息；每次没有新提交的报告把下一次所需的 `seconds` 翻倍，封顶 4 小时。`end` 是旧行为（`boundaries` 次报告后以 `plateau` 结束），需要显式声明，且运行配置只能把包的 `escalate` 收紧为 `end`，不能反过来。
+`roadef2026_segment_routing_official_configured` and `smoke_tasr26_official` score according to the **official competition formula**: an instance's score is `max(0, R - nb)`, where `nb` is the number of strictly better solutions in the pool, comparing the entire sorted load vector at 6-decimal precision rather than only its leading entry. They point to a separate frozen source tree `.../sources/roadef2026_segment_routing_official` (whose instances are byte-identical to the older source while reference values are recomputed at 6 decimals alongside full vectors), leaving the evaluation fingerprint of legacy `roadef2026_segment_routing_configured` untouched.
 
-三层都换成 Claude Code + `claude-opus-5-5`：`layered_<任务> --patch agent_claude_code --patch agent_driver_claude_opus --patch layered_<任务>_opus55`。L0 worker 用该任务镜像加 Claude Code 2.1.306 的镜像（`docker/agent-runner/Dockerfile.claude-code`，BASE 为任务镜像），评测仍用原任务镜像。
+**The two configurations intentionally use different `points_cap` (`R`) values: 200 for formal runs and 5 for smoke runs.** `R` is a declared constant, not the pool size. Whenever `R >= max(nb)`, `max(0, .)` never clips, and an attempt's total score across 12 instances is `12R - sum(nb)` -- every unclipped choice of `R` differs only by an additive constant and preserves identical rankings and distinct value counts (empirically verified in `measured-R-resolution-20261126.md`: `R=30` and `R=50` both yield 193 distinct values, whereas `R=20` drops to 116 and `R=10` to 58). The formal configuration **imposes no attempt cap**, so the pool grows continuously and `R` is set wide (`200`) to prevent clipping across meaningful ranks; even if clipping eventually occurs, its direction is safe -- **a solution receives 0 points only when at least `R` solutions are strictly better (ties do not increment `nb`)**, flattening only solutions already beaten by `R` peers without disturbing the top of the leaderboard that governs promotion. The smoke configuration allows only 2 attempts (at most 3 solutions in the pool), where `R=5` suffices and keeps totals small enough to inspect at a glance.
 
-`fewshots_p001_kissing_number_11d_configured` … `fewshots_p010_mona_lisa_tsp_configured` 是
-Few Shots 十道开放题，**一题一个任务、一次 run**。候选交出 `certificate.json`，由该题自带的官方
-验证器重算，主指标是该题自己的数（`score: "objective"`），不设纪录、也不把纪录交给 Agent；
-Agent 有网，可自己查这道题现在的公开纪录（solver 仍离线）。一题一包所以方向是任务
-自己的（6 min / 4 max）、分片恒为 1、预算按题给（900–1800 s，2–4 核）。十个任务共用一个镜像
-`docker/cpu_tasks/fsrec.Dockerfile`。三个划分装的是同一道题（id 只差 `-f`/`-t`），所以 final
-分数就是那份证书自己的数，不是泛化结论。接入预检见 `docs/CPU_SOLVER_TASKS.md`。
+The formal configuration explicitly declares all four `overrides.handover_triggers` (including `plateau` from the idle cap) and `unselected_fallback: best_scored` (matching the defaults, spelled out explicitly because this run terminates via operator stop: however the session ends, the best attempt recorded at the Unified Gate at that moment must be handed over and re-ranked against the final pool rather than ending a run-until-stopped job with nothing selected). The package's `iteration_stop` is `agent_decides` (no cap; either the Agent stops or the operator halts the run); the smoke configuration tightens `overrides.iteration_stop` to `{attempts, 2, 2}` -- overrides may only tighten stopping rules, never relax them.
 
-`accept_05` / `accept_06`（OSWorld 两层栈，weights 与 harness 两个 subject）的
-`driver_service` 声明 `shared_with_lower_layers: true`：上层持一个 managed Driver 服务，
-下层运行**被服务**而不自己起一个，整棵栈少一张卡。这是**可配置选项**，默认 false，
-只有这四份配置声明它。
+For the idle cap `iteration_stop.idle` (`turns`, `seconds`, `boundaries`, `on_exhausted`): `turns` counts **observations** (each Unified Gate call by the Agent plus each turn completion), not conversational turns -- a single DSH turn can span an entire session. Because the Unified Gate blocks unchanged `eval status` polls for up to 90 s, an idling Agent accrues roughly one observation every 90 seconds, making `seconds` the binding constraint in practice. `on_exhausted` defaults to `escalate`: idling never terminates the run; instead, each idle report wakes the parent layer, which must either push a harness modification or send a `multivac-rsi layer continue -m` message, failing which the report escalates further up the stack until the platform delivers a continuation prompt at the top; each report without a new submission doubles the `seconds` threshold required for the next report, capped at 4 hours. `end` preserves the legacy behavior (ending with `plateau` after `boundaries` reports); it must be declared explicitly, and a run configuration may only tighten a package's `escalate` to `end`, never the reverse.
 
-同一行的正式配置与冒烟配置在**层预算 `max_concurrent_gpus`** 上故意不同。这个字段是层交给
-**下层**的天花板（`task_evaluations.layer` 把它传给 `ChildRunService`），由网关在申请租约时执行
-（超限是**拒绝**，不是排队），所以它只约束、不省卡。四个数来自**一条规则**：
+To switch all three layers to Claude Code + `claude-opus-5-5`, run `layered_<task> --patch agent_claude_code --patch agent_driver_claude_opus --patch layered_<task>_opus55`. The L0 worker uses the task image layered with Claude Code 2.1.306 (`docker/agent-runner/Dockerfile.claude-code` built with `BASE` set to the task image), while evaluation continues using the unmodified task image.
 
-> **冒烟 = 下层的实测峰值；正式 = 该峰值 + 1 张余量。**
+`fewshots_p001_kissing_number_11d_configured` through `fewshots_p010_mona_lisa_tsp_configured` cover the ten Few Shots open problems, **one problem per task package and per run**. Candidates submit `certificate.json`, verified from scratch by each problem's bundled official verifier, with the problem's raw objective as the primary metric (`score: "objective"`): no world-record threshold is baked in or handed to the Agent, while the Agent has web egress to look up current public records itself (the solver execution remains offline). Because each problem is packaged individually, optimization direction is task-specific (6 minimize / 4 maximize), sharding is fixed at 1, and per-evaluation budgets are tailored per problem (900-1800 s, 2-4 CPU cores). All ten tasks share a single container image built from `docker/cpu_tasks/fsrec.Dockerfile`. All three splits hold the same problem instance (differing only by `-f`/`-t` instance ID suffixes), so the final score reflects that certificate's objective value rather than out-of-sample generalization. See `docs/CPU_SOLVER_TASKS.md` for pre-flight onboarding checks.
 
-冒烟是故意被卡住的：它被放行的额度是整栈 2 张，而整栈天花板 = 上层自己的 1 + 这个 carve，
-所以这个 carve **就是**那个约束，给余量等于放一张没人批准的卡进来；冒烟中途被拒代价小、
-且有信息量。正式反过来：天花板只拒不省卡，一张余量不花钱，却能避免长跑在第 n 个租约上死掉。
+In `accept_05` / `accept_06` (two-layer OSWorld stacks covering the `weights` and `harness` subjects), `driver_service` declares `shared_with_lower_layers: true`: the upper layer holds a single managed Driver service and the lower-layer run **is served by it** instead of launching its own, saving one GPU across the stack. This is an **opt-in configuration flag** defaulting to `false`; only these four configurations enable it.
 
-实测峰值（`e6346596`，把 evaluation 插件真建起来量的，被上层服务时）：
-`self_osworld_harness_27b` 是 **1**（每轮一个目标服务），`self_osworld_weights_27b` 是 **2**
-（一条训练租约 + 一轮候选权重服务）。于是：
-`smoke_accept_06` = **1**、`accept_06` = **2**、`smoke_accept_05` = **2**、`accept_05` = **3**。
-四份运行**自己**的 `overrides.budget.max_concurrent_gpus` 都是 1，不动：那是它持有的那一张服务卡。
+Within each row, the formal configuration and smoke configuration deliberately differ in their **layer budget `max_concurrent_gpus`**. This field is the GPU ceiling carved out by the upper layer for the **lower layer** (`task_evaluations.layer` forwards it to `ChildRunService`), enforced by the policy gateway at lease acquisition time (exceeding the ceiling causes immediate **rejection**, not queueing), so it acts purely as a hard cap and does not save GPUs on its own. All four numbers follow **one rule**:
 
-两条限定值得记住。其一，weights 那个 2 是**求和上界**：候选的 provenance 必须对上一条
-**已释放**（`final_state == 'RELEASED'`）的 GPU 训练收据才会为它租卡，所以训练租约和候选服务
-不可能同时 open，那个下层的**运行**峰值是 1；carve 取的是**可认证的声明值**，因为天花板低于
-声明和会在发射前就被拒。其二，这些数依赖 `parallel == 1`：网关那两条让量
-（deploy 交给 deploy 可同时持两张、一张 1-GPU 评分租约可超一张）都只对单条租约开放，
-`parallel > 1` 时**两条同时消失**。四份配置和它们的下层都没有 `max_parallel_evaluations`，
-`tests/test_accept_05_06_shared_service.py` 钉住了这一点：要抬它，先重算 carve。
+> **Smoke = measured lower-layer peak; Formal = that peak + 1 GPU of headroom.**
 
-**峰值本身是人工读数**，这一点值得明说（守卫做不到这件事：它自己就是新的那一端）：守卫钉住了「正式 = 冒烟 + 1」这个关系，也钉住了峰值**由哪些成分组成**（下层评测 `serve.gpu`、下层有没有 `training` 段），但「那次读数读对了」没有东西能钉——它来自一次把 evaluation 插件真建起来的测量。下层长出新的用卡成分时测试会红并要求重算；读数本身错了，只有账本能发现。
+The smoke runs are intentionally tight: their approved whole-stack quota is 2 GPUs (or 3 for #5 smoke), and whole-stack ceiling = upper layer's own 1 GPU + this carve-out, so the carve-out **is** the binding constraint -- adding headroom would permit an unapproved GPU, whereas a mid-run rejection in a smoke test is cheap and diagnostic. Formal runs invert that trade-off: because the ceiling only rejects rather than saving idle cards, 1 GPU of headroom costs nothing while preventing a long run from dying on its n-th lease transition.
 
-**两条冒烟各自的额度也被断言**（`own + carve`）：#6 是 **2**，#5 是 **3**——后者是用户 2026-11-26 对 #5 冒烟的放行，**只限这条冒烟**；#5 的**预期运行峰值仍是 2**（下层的训练租约与候选服务不可能同时 open），所以账本该读到的是 2，3 是额度不是预期；真读到 3 说明支撑那个 2 的假设有一条不成立。额度不是从仓库里推出来的数、是操作者给的，所以连出处一起写在守卫注释里。
+Measured peaks (commit `e6346596`, measured by instantiating the real evaluation plugins while served by the upper layer): `self_osworld_harness_27b` peaks at **1** (one target service per round) and `self_osworld_weights_27b` peaks at **2** (one training lease + one candidate-weights serving lease). Accordingly: `smoke_accept_06` = **1**, `accept_06` = **2**, `smoke_accept_05` = **2**, and `accept_05` = **3**. Each of the four runs keeps its **own** `overrides.budget.max_concurrent_gpus` at `1`: that is the single GPU holding its shared Driver service.
 
-## pKa 分层两行的服务并发（#7 / #7b，2026-11-26）
+Two caveats are worth keeping in mind. First, the `2` on the weights arm is a **summed declaration bound**: candidate provenance requires matching a **released** (`final_state == 'RELEASED'`) GPU training receipt before leasing a serving card, so the training lease and candidate service can never be open simultaneously and the lower layer's **live runtime** peak is `1`; the carve-out uses the **certifiable declared sum** because a ceiling below the declared sum fails pre-launch readiness checks. Second, these numbers rely on `parallel == 1`: both policy-gateway concessions (holding two cards briefly during a deploy-to-deploy handover and exceeding by one 1-GPU scoring lease) apply exclusively to single-lease concurrency and **both disappear simultaneously** when `parallel > 1`. None of the four configurations or their lower layers sets `max_parallel_evaluations`, and `tests/test_accept_05_06_shared_service.py` pins this invariant: before raising parallelism, recompute the carve-out.
 
-`accept_07` / `accept_08` 及各自的冒烟,**上下两个 Agent 的服务**都把
-`driver_service.options.max_concurrent_requests` 设成 **8**(平台默认是 1)。
-下层那份服务来自共享的 `aisle_pka_estimation_self_{weights,harness}.json`,
-所以这个值写在本行的 `base_patch` 里,而不是改那两个共享文件——
-独立的 aisle 行不在这个决定的范围内,保持默认。
+**The peak reading itself is a manual measurement**, which bears stating explicitly (the guard test cannot prove its own baseline from scratch): the test pins the `formal = smoke + 1` relation and pins **which components contribute** to the peak (lower-layer evaluation `serve.gpu` and whether the lower layer carries a `training` block), but nothing in unit tests can prove the initial reading was right without instantiating the real evaluation plugin. If the lower layer grows a new GPU-consuming component, the guard test fails and forces recomputation; if the original reading itself were wrong, only the runtime ledger would catch it.
 
-**为什么不是 1。** 默认 1 的来历不是显存也不是预算,是生命周期锁的历史产物
-(`driver_service.py` 的字段注释自己写着 "what the lifecycle lock used to enforce
-for all of them together")。而在 1 的情况下,一个在排队的请求**不产生任何字节**,
-harness 客户端在 300 s 静默后放弃它;之后它才拿到槽,把首块写进一根已经断掉的管子,
-并按整个 token 上界计费。
+**Each smoke run's total quota is also asserted** (`own + carve`): #6 is **2**, and #5 is **3** -- the latter reflects the operator's 2026-11-26 sign-off for the #5 smoke **strictly for that smoke run**; #5's **expected live peak remains 2** (because lower-layer training and candidate serving cannot overlap), so the ledger should still observe at most 2, with 3 acting as the authorized ceiling rather than the expected draw; actually observing 3 in the ledger would mean one of the assumptions behind the live peak of 2 failed. Because quotas come from operator authorization rather than repository derivation, their provenance is documented directly in the guard test comments.
 
-**依据(实测,`pkasmoke07-20261126zb` / `za`)**:两个运行各 76 / 89 个请求,
-**零重叠**(中位间隔 2.1 s);zb 有 20 个请求以上述方式结束(16 条 `BrokenPipeError`
-+ 4 条 `TimeoutError`,全部 `response_started: true`);**被放弃的请求连续排空最深 5 个**;
-**单个请求最长占槽 936 s**;而 Agent 自己是串行的(事件流里同时开着的 step 最大 = 1),
-同时只有 1 个活请求。**8 覆盖实测最坏情况并留余量。**
+## Service Concurrency for the Two Layered pKa Rows (#7 / #7b, 2026-11-26)
 
-**它是余量,不是界。** 没有任何东西清理「客户端已经走掉」的请求,所以足够长的运行
-能耗尽任何取值;给界的是 fix-u 的 u5。**而且它只治一半**:活请求排在一个慢的或
-已被放弃的请求后面——这一半治了;**重试那一半治不了**,重试发的是同样的字节,
-无论这个键多高都仍在共享的 ledger `ref` 上串行。
+In `accept_07` / `accept_08` and their respective smoke configs, **both the upper and lower Agent services** set `driver_service.options.max_concurrent_requests` to **8** (the platform default is `1`). Because the lower-layer service inherits from shared `aisle_pka_estimation_self_{weights,harness}.json`, this override is applied via each row's `base_patch` rather than mutating the two shared files -- standalone AISLE rows lie outside this decision and retain the default.
 
-**不需要动第二个文件**:这几行都没有钉 `--max-num-seqs`,而不带它启动的 vLLM 不是串行的。
-抬高它也不破坏预算预留——`driver_ref_gate` 正是为并发 > 1 才加的,它挡住同字节的重复计费。
+**Why not 1.** The default of `1` originates neither from VRAM limits nor from budget accounting, but as a historical artifact of the lifecycle lock (the field comment in `driver_service.py` explicitly notes `"what the lifecycle lock used to enforce for all of them together"`). At concurrency `1`, a queued request **emits zero bytes**, causing the harness client to abandon it after 300 s of silence; when that request eventually acquires the slot, it writes its first chunk into a broken pipe and bills the run for the full reserved token upper bound.
 
-**截止时间上不冲突** —— 但「两个服务」这个理由只对权重臂成立。
+**Empirical basis (measured in `pkasmoke07-20261126zb` / `za`)**: across 76 and 89 requests in the two runs with **zero client-intended overlap** (median inter-request gap 2.1 s), `zb` had 20 requests terminate in that exact failure mode (16 `BrokenPipeError` + 4 `TimeoutError`, all with `response_started: true`); **the deepest contiguous backlog of draining abandoned requests was 5**; **a single request held the slot for up to 936 s**; meanwhile the Agent itself executes serially (maximum concurrent open steps in the event stream = 1), keeping at most 1 live request in flight. **Setting concurrency to 8 covers the measured worst-case backlog with headroom.**
 
-权重臂(accept_07 / smoke_07)的被评测会话走
-`task_setup.options.evaluation.options.candidate_service`,与 Agent 侧的 `driver_service`
-确实是两个服务。**harness 臂(accept_08 / smoke_08)不是**:checked-plan-harness
-根本没有 `candidate_service` 这个参数,`plan_harness.py` 的 `__init__` 里
-`service="configured-driver"` 是缺省值,所以它的受评会话走的正是这里抬并发的这个服务。
+**It is headroom, not a hard bound.** Nothing cancels an upstream generation once the client disconnects, so a sufficiently pathological run could saturate any finite slot count; true bounding belongs to `fix-u` item `u5`. **Moreover, it solves only half of the queuing problem**: a live request queued behind a slow or abandoned distinct request is unblocked, whereas **same-payload retries are not** -- a retry sends identical request bytes and still serializes on the shared ledger `ref` regardless of how high `max_concurrent_requests` is set.
 
-对 harness 臂,不冲突的理由换成同时在飞的数:`session.concurrency` = 2
-(`aisle_pka_estimation_self_harness.json`),`max_parallel_evaluations` 缺省 1
-(`plan_harness.py` 的 `__init__` 缺省值,`launch_readiness.py` 在缺省时读成 1)
-⇒ 同时最多 2 个会话 + 1 个 Agent = 3,远小于 8。而且在 1 的时候这 3 个是串成一列的,
-所以这一笔对 harness 臂是**好事**,不是风险。
+**No second file needs editing**: none of these rows pins `--max-num-seqs`, and vLLM started without `--max-num-seqs` is not serial. Raising `max_concurrent_requests` preserves budget reservation integrity as well -- `driver_ref_gate` was introduced specifically for concurrency > 1 to block duplicate billing of identical request bytes.
 
-**上面那些数落在哪个服务**:全部在**下层**运行自己的服务上,不是上层那一份。
-两份服务都注册成 `configured-driver`,但它们是两个部署、两个租约 —— 这正是容易把
-它们读成一个服务的原因。`pkasmoke07-20261126zb` 的 20 个(16 `BrokenPipeError`
-+ 4 `TimeoutError`,`purpose` 全是 `agent`)在下层那份上,「连续排空最深 5 个」
-也在这同一批里;每一笔都按自己的上界结算,合 3,276,800 tokens,占那个子运行
-5,533,308 charged tokens 的 59%。harness 臂的对照同样量过:
-`pkasmoke08-20261123zb` 的下层服务上 22 个,其中 15 个 `purpose: harness_evaluation`
-—— 这是「harness 臂的受评会话走同一个服务」的实测证据,不只是读源码读出来的。
+**No deadline contention** -- although the "two separate services" argument holds only for the weights arm.
 
-守卫在 `tests/test_pka_layer2_clocks.py`(`SERVICE_CONCURRENCY`),连同一条反向控制:
-平台默认仍是 1,所以这个值是一个**departure**而不是对默认值的复述。
+In the weights arm (`accept_07` / `smoke_07`), evaluated sessions route through `task_setup.options.evaluation.options.candidate_service`, which really is a separate deployment from the Agent's `driver_service`. **In the harness arm (`accept_08` / `smoke_08`), it is not**: `checked-plan-harness` has no `candidate_service` parameter at all, and `plan_harness.py` defaults to `service="configured-driver"` in `__init__`, so its evaluated sessions share the exact service whose concurrency is raised here.
 
-**待办**:#7b(「每层都用最新模型」,即运行内重载那条)还没有配置文件。
-建它的时候同样把上下两个服务的 `max_concurrent_requests` 设成 8,
-并把它加进 `tests/test_pka_layer2_clocks.py` 的那条守卫
-(`PKA_LAYERED_ROWS` 会随之变,它正是用来提醒这件事的)。
+For the harness arm, non-contention follows instead from the maximum in-flight count: `session.concurrency` = 2 (`aisle_pka_estimation_self_harness.json`) and `max_parallel_evaluations` defaults to 1 (`plan_harness.py` `__init__` default, read as `1` when omitted by `launch_readiness.py`), giving at most 2 evaluation sessions + 1 Agent request = 3 concurrent requests, well below 8. At concurrency `1`, all three were forced into a single file queue, making this change a **net improvement** rather than a contention risk for the harness arm.
 
-## TASR26 三层正式运行 c（#19，`accept_19_tasr26_layer3_deepseek_dsh.json`，2026-11-30）
+**Which service recorded the numbers above**: all of them occurred on the **lower-layer** run's own service, not the upper layer's. Both services register under the name `configured-driver`, yet they are two distinct deployments on two separate leases -- which is why they are easy to misread as one shared instance. All 20 failures in `pkasmoke07-20261126zb` (16 `BrokenPipeError` + 4 `TimeoutError`, all `purpose: agent`), including the 5-deep abandoned drain chain, occurred on the lower-layer service; each settled at its reserved upper bound for a total of 3,276,800 tokens, accounting for 59% of that child run's 5,533,308 charged tokens. The harness-arm counterpart was measured the same way: `pkasmoke08-20261123zb` recorded 22 requests on its lower-layer service, 15 of which carried `purpose: harness_evaluation` -- providing direct runtime proof (not merely a source-code reading) that evaluated sessions in the harness arm share that service.
 
-这一行按用户的决定运行：不设评测次数上限、不设分数终点，跑到用户停止为止；墙钟是磁盘份额
-允许的 3,812,195 s（44.1 天，约 2,968 次尝试，`max_evaluator_leases` 23,768）。下面几处数值
-看起来反常，都是有意的，改之前先读这里：
+The guard lives in `tests/test_pka_layer2_clocks.py` (`SERVICE_CONCURRENCY`), paired with a negative control asserting that the platform default remains `1`, confirming that `8` is an explicit **departure** rather than a restatement of the default.
 
-- **L0 的 `stop.allow_agent_select` 是 `false`（替代早先 `min_attempts: 23769` 的变通）。**
-  没有它，L0 的 Agent（自己决定，或按上层提交的 harness）在第一次尝试后就能通过 select（含保留
-  reference）结束 L0，整个栈随之结束。设成 `false` 后 broker 拒绝 Agent 主动 select，同时保持
-  `min_attempts` 为默认 `1` 且不阻塞提交（直至 `max_evaluator_leases`）；操作员的 `finish`
-  请求会撤下这一限制（至少一次尝试后），`session_time`、墙钟、deadline 交接及
-  `designate_unselected` 都不受影响。
-- **上层（顶层 `agent.env`，L1 重新加载同一配置所以也继承）`RSI_DRIVER_STALL_ACTIVATIONS` 是 0（关闭）。**
-  上层以 `driver_unavailable` 结束时，它的关闭会对仍在会话中的 L0 发 SIGTERM，L0 以
-  `controller_signal` 结束、跳过 finalize，最佳尝试只被列出、从未被测。关闭之后上层不会因
-  驱动失败而结束。
-- **各层驱动重试 100 次，间隔 min(900, 30·k) s。** 连续失败要累积约 76,950 s（21.4 h，只算等待）
-  L0 才以 `driver_upstream_failed` 结束，那条结束会经 `unselected_fallback: best_scored` 交接、
-  有最终评测和 held-out 数。
-- **L0 的 `final_reserve_s` 14,400** = 10,800 s 排空在途评测 + 3,600 s 最终协议（实测最长 1,308 s）。
-- 下层墙钟不需要手写：`ChildRunService._bounded_budget` 让每个子运行的 `wall_s` 比上层剩余少
-  min(1800, 剩余/4)，所以 L0 先于 L1、L1 先于 L2 结束（E3 实测 12,600 → 10,744 → 8,900）。
+**TODO**: Row #7b ("every layer uses the latest promoted model", i.e., in-run reload) does not have a configuration file yet. When creating it, set `max_concurrent_requests` to `8` on both upper and lower services and register it in the `tests/test_pka_layer2_clocks.py` guard (`PKA_LAYERED_ROWS` will change accordingly, which exists specifically to enforce this reminder).
+
+## TASR26 Three-Layer Formal Run c (#19, `accept_19_tasr26_layer3_deepseek_dsh.json`, 2026-11-30)
+
+This row is configured per operator decision to run with no evaluation-count cap and no target-score stopping threshold until halted by the operator; the wall-clock budget is set to the maximum permitted by disk quota, 3,812,195 s (44.1 days, ~2,968 attempts, `max_evaluator_leases` 23,768). Several values below look unusual at first glance; all are deliberate -- read this section before changing any of them:
+
+- **L0 sets `stop.allow_agent_select` to `false` (replacing the earlier `min_attempts: 23769` workaround).**
+  Without this setting, L0's Agent (on its own initiative or following a harness pushed by an upper layer) could terminate L0 after the very first attempt by calling `select` (including selecting the reference baseline), bringing down the entire stack. With `allow_agent_select: false`, the broker rejects Agent-initiated `select` calls while keeping `min_attempts` at its default of `1` and leaving attempt submissions unblocked up to `max_evaluator_leases`; an operator `finish` request lifts this restriction (once at least one attempt exists), and `session_time`, wall-clock limits, deadline handovers, and `designate_unselected` remain completely unaffected.
+- **Upper layers (top-level `agent.env`, inherited by L1 when reloading the same config) set `RSI_DRIVER_STALL_ACTIVATIONS` to `0` (disabled).**
+  If an upper layer exits with `driver_unavailable`, its teardown sends SIGTERM to L0 while L0 is mid-session, causing L0 to terminate with `controller_signal`, skip finalization, and leave its best attempt merely listed rather than final-evaluated. Disabling stall termination prevents upper layers from tearing down the run on transient Driver outages.
+- **Every layer retries Driver failures 100 times at intervals of `min(900, 30*k)` s.** Consecutive failures must accumulate roughly 76,950 s (21.4 hours of wait time alone) before L0 terminates with `driver_upstream_failed`, and even that exit path hands over cleanly via `unselected_fallback: best_scored` to run the final evaluation protocol and produce held-out scores.
+- **L0 sets `final_reserve_s` to `14,400`** = 10,800 s to drain in-flight evaluations + 3,600 s for the final evaluation protocol (longest measured duration: 1,308 s).
+- Lower-layer wall clocks need no manual tuning: `ChildRunService._bounded_budget` sets each child run's `wall_s` to `min(1800, remaining / 4)` less than its parent's remaining wall clock, guaranteeing that L0 finishes before L1 and L1 before L2 (measured in E3: 12,600 -> 10,744 -> 8,900).

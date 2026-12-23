@@ -25,12 +25,12 @@ REFERENCES = ROOT / "docs/PLUGIN_REFERENCES.md"
 #: bucket fails loudly here instead of silently matching nothing.
 ROWS = {
     "one benchmark's code": (
-        "| 只属于一个 benchmark，可以再搬进它的任务包 | %d | **%d** |",
-        "| 只属于一个 benchmark，可以再搬进它的任务包 | %d | **%d** |",
+        "| Belongs to a single benchmark; movable into its task package | %d | **%d** |",
+        "| Belongs to a single benchmark; movable into its task package | %d | **%d** |",
     ),
     "shared -- several evaluations or benchmarks reach it": (
-        "| 多个评测或 benchmark 共用，留在插件发行包里 | %d | %d |",
-        "| 多个评测或 benchmark 共用，留在插件发行包里 | %d | %d |",
+        "| Shared across evaluations or benchmarks; stays in plugin distribution | %d | %d |",
+        "| Shared across evaluations or benchmarks; stays in plugin distribution | %d | %d |",
     ),
 }
 
@@ -65,7 +65,7 @@ def test_both_documents_quote_the_buckets_the_script_prints(report):
 def test_both_documents_quote_the_total_the_script_accounts_for(report):
     found = re.search(r"(\d+) of \d+ files and (\d+) of \d+ lines accounted for", report)
     assert found, report[-500:]
-    total = "| 合计（不含 1 行的 `__init__.py`） | **%s** | **%s** |" % (found.group(1), found.group(2))
+    total = "| Total (excluding 1-line `__init__.py` files) | **%s** | **%s** |" % (found.group(1), found.group(2))
     for doc in (DELIVERY, REFERENCES):
         assert total in doc.read_text(encoding="utf-8"), (doc.name, total)
 

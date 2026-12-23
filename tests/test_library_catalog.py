@@ -281,14 +281,14 @@ def test_every_unfinished_library_says_what_it_is_waiting_for():
     is neither settled nor in a group fails here rather than going unnoticed,
     and a group that misstates how many it lists fails too."""
     text = DOC.read_text(encoding="utf-8")
-    section = text.partition("## 剩下的在等什么")[2].partition("## 状态的含义")[0]
+    section = text.partition("## What the remaining entries are waiting for")[2].partition("## Status definitions")[0]
     assert section.strip(), "the document does not say what the unfinished rows wait for"
     grouped = set(re.findall(r"`([a-z0-9_]+)`", section))
     unfinished = {item.id for item in library_catalog.CATALOG if item.status not in SETTLED}
     # The prose names statuses and paths too; only catalog ids have to match.
     grouped &= {item.id for item in library_catalog.CATALOG}
     assert grouped == unfinished, sorted(grouped ^ unfinished)
-    groups = re.findall(r"^### (.+?)（(\d+) 项）\n(.*?)(?=^### |\Z)", section,
+    groups = re.findall(r"^### (.+?) \((\d+) entries?\)\n(.*?)(?=^### |\Z)", section,
                         flags=re.MULTILINE | re.DOTALL)
     assert groups, section
     # Counting the headings is not the point; each one stating how many it
@@ -303,7 +303,7 @@ def test_every_unfinished_library_says_what_it_is_waiting_for():
 
 def test_a_settled_library_is_not_also_listed_as_waiting():
     text = DOC.read_text(encoding="utf-8")
-    section = text.partition("## 剩下的在等什么")[2].partition("## 状态的含义")[0]
+    section = text.partition("## What the remaining entries are waiting for")[2].partition("## Status definitions")[0]
     grouped = set(re.findall(r"`([a-z0-9_]+)`", section))
     for item in library_catalog.CATALOG:
         if item.status in SETTLED:

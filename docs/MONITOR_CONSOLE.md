@@ -1,113 +1,113 @@
-# Monitor实时控制台
+# Monitor Real-Time Console
 
-当前工作范围是Monitor；SCP-Lab算力协议重构由另一位开发者负责。控制台不依赖具体ComputeBackend，不调用rjob、训练或评测接口。
+The current scope of this component is Monitor; refactoring the SCP-Lab compute protocol is owned by another developer. The console does not depend on any concrete `ComputeBackend` and does not invoke `rjob`, training, or evaluation interfaces.
 
-## 启动
+## Launch
 
-在能够访问运行目录的机器安装当前平台，然后：
+Install Multivac-RSI on a machine with access to the run directories, then run:
 
 ```bash
 multivac-rsi-monitor --config examples/monitor_config.json --port 8766
-# 或直接选择一个或多个运行目录的父目录
+# Or point directly at one or more parent directories containing run directories
 python -m multivac_rsi.monitoring.server --runs-root /path/to/runs --port 8766
 ```
 
-仅绑定127.0.0.1，远端使用SSH隧道：
+The server binds exclusively to `127.0.0.1`. For remote access, forward the port over an SSH tunnel:
 
 ```bash
 ssh -N -L 8766:127.0.0.1:8766 control-host
 ```
 
-浏览器打开 `http://127.0.0.1:8766`。没有第三方前端/CDN依赖。查看完整记录的接口面向操作人员；不要直接对研究Agent或公网暴露。
+Open `http://127.0.0.1:8766` in a browser. There are no third-party frontend or CDN dependencies. Endpoints that expose full records are intended for human operators; never expose them directly to research Agents or to the public internet.
 
-## 已实现
+## Implemented capabilities
 
-- 汇总指定roots中的运行，按任务/运行名称查找，筛选在线或需关注；每3秒刷新，暂停只影响画面。
-- 最近动作流与单运行摘要，关联attempt、角色、租约及原事件文件位置。
-- 外部评测曲线与逐个回执详情：按evaluator指纹、split、phase、metric分组。零分保留；没有分数不伪造；缺轮次不连线；缺协议/split时仅画独立点。指标单位、方向通过配置选择。
-- 改进阶梯图：选中一个运行时，对它所在的整个层级栈（单层运行就是它自己）画“当前最佳分 vs 提交时全栈累计Token”。每次刷新最佳的点标注Agent提交评测时自己写的`rationale`第一句，未刷新的候选画成×，已提交未出分的画成空心点（评测失败单独着色），上层每次激活的决定（提交修改/看过不改）按层画在底部，悬停或下方列表可读全文和`changed_surface`。数据与`scripts/attempt_curves.py`同源（`multivac_rsi.monitoring.curves`）：分数取最底层运行的评测，Token取栈内所有`ledger.jsonl`中提交时刻已结算的量，上层决定取各层`control/layer/activations.jsonl`。优劣方向优先用配置`metrics.<id>.direction`，否则用运行task spec里`run_intent.evaluation`声明的方向；都没有时只画分数点、不画阶梯。标注不调用LLM。
-- 分页读取平台事件或原生归档，使用原事件字段；归档成员进行摘要核验。历史脱敏归档明确标注，不能还原成无损原件。
-- 新配置运行自动写控制进程心跳、缓存资源状态及总流程结果。Agent会话结束不等于终评结束。心跳过期是未知，不推断进程停止。
-- 资源页显示缓存租约状态和申请形状，未测量的GPU利用率/显存显示未知。没有额外GPU探测、API请求或调度器操作。
-- 总览与每行显示已记账Token、未决预留上界及累计已结算GPU卡时；“进程与资源”展开预算、结果不明请求、排队/配置时长、申请GPU/CPU/内存和逐个租约。申请规格来自心跳或账本锚定且摘要核验通过的operation compute凭据，不等同于实际分配。
-- 原生留存新增 `agent.evidence.trace_content`，默认 `original`；`sanitized`为显式选择。原始模式保留原生会话的记录字节，不由摘要覆盖。Agent自己的工具能看到它的受限驱动凭据，会话打印过环境变量时原件里会出现；发现传入的已知凭据时逐处替换为`[REDACTED]`，每个文件条目、manifest和留存回执都记录替换次数（`redacted_credentials`），不悄悄改写；无法逐字节替换时仍拒绝留存。恢复checkpoint独立保持现有核验。
+- Aggregates runs across the specified root directories, supports search by task or run name, and filters for live runs or runs needing attention; refreshes every 3 seconds, where pausing affects only screen updates.
+- Displays a recent action stream and per-run summaries, linking attempts, roles, leases, and source event file locations.
+- Renders external evaluation curves and individual receipt details grouped by evaluator fingerprint, split, phase, and metric. Zero scores are preserved; missing scores are never fabricated; skipped rounds are not connected by lines; and points missing protocol or split metadata are plotted strictly as isolated markers. Metric units and optimization direction are selectable via configuration.
+- Renders an improvement step chart: when a run is selected, plots "current best score vs. cumulative full-stack tokens at submission time" across the entire layer stack containing that run (for a single-layer run, the run itself). Each point that sets a new best score is annotated with the first sentence of the `rationale` written by the Agent at evaluation submission; non-improving candidates are plotted as `x`; submitted candidates still awaiting a score are plotted as hollow circles (with failed evaluations colored distinctly); and upper-layer activation decisions (submitted modification vs. inspected without change) are plotted by layer along the bottom, with full text and `changed_surface` available on hover or in the table below. The data shares the same implementation as `scripts/attempt_curves.py` (`multivac_rsi.monitoring.curves`): scores come from evaluations of the lowest-layer run, token counts come from amounts settled at submission time across every `ledger.jsonl` in the stack, and upper-layer decisions come from each layer's `control/layer/activations.jsonl`. Optimization direction prefers configured `metrics.<id>.direction`, falling back to the direction declared in `run_intent.evaluation` in the run's task spec; if neither is present, only raw score points are plotted without a step line. Annotations make no LLM calls.
+- Paginates platform events or native session archives using raw event fields, verifying digests on archive members. Historical sanitized archives are explicitly labeled and cannot be reconstructed into lossless originals.
+- Newly configured runs automatically write control-process heartbeats, cached resource state, and overall workflow outcomes. An Agent session ending does not mean final evaluation has finished. An expired heartbeat is reported as unknown rather than inferred to mean the process has stopped.
+- The resources view displays cached lease states and requested resource shapes, reporting unmeasured GPU utilization and VRAM as unknown. It performs no extra GPU probes, API calls, or scheduler operations.
+- Both the overview and individual run rows show settled tokens, pending reservation upper bounds, and cumulative settled GPU-hours; expanding "Process & Resources" reveals budgets, requests with uncertain outcomes, queue/provisioning durations, requested GPU/CPU/memory, and per-lease breakdowns. Requested specifications come from heartbeats or ledger-anchored, digest-verified operation compute receipts and do not represent actual scheduler allocations.
+- Native trace retention adds `agent.evidence.trace_content`, defaulting to `original`, with `sanitized` as an explicit opt-in. Original mode preserves the raw recorded bytes of the native session without overwriting them with summaries. Because an Agent's own tools can inspect its scoped driver credentials, those credentials appear in raw traces if the session prints environment variables; whenever known injected credentials are detected, every occurrence is replaced with `[REDACTED]` and the replacement count (`redacted_credentials`) is recorded in each file entry, the manifest, and the retention receipt—never silently rewritten. If byte-exact replacement is impossible, retention is still refused. Recovery checkpoints independently retain their existing verification rules.
 
-## 数据来源与限制
+## Data sources and limitations
 
-`monitor_trajectory.jsonl` / `gate_audit.jsonl`提供运行中的控制动作；原生详细轨迹使用会话收尾时已归档的`session_evidence.tar.gz`。完整原生消息的运行中持续传输尚未实现，UI不能在收尾前显示尚未归档的消息。可配置`layout.native`读取已有的实时JSONL来源；新来源可以通过独立观测Adapter接入，不改变Agent循环。
+`monitor_trajectory.jsonl` and `gate_audit.jsonl` provide live control actions during a run, while detailed native traces come from `session_evidence.tar.gz` archived at session teardown. Continuous in-flight streaming of full native messages is not implemented in this raw Monitor view, so this UI cannot display unarchived native messages before teardown. `layout.native` can be configured to read existing live JSONL sources, and new sources can be integrated via standalone observation adapters without altering the Agent loop.
 
-旧运行没有新增心跳和总流程结果，因此其在线状态默认未知；Agent结束记录不会被当作所有资源停止。历史正式结果与开发分数保持各自协议身份，不跨运行强行比较。
+Older runs lack the newer control-process heartbeats and overall workflow outcomes, so their liveness defaults to unknown; an Agent session-end record is never treated as proof that all resources have stopped. Historical official results and development scores retain their respective protocol identities and are not forcibly compared across runs.
 
-文件布局可通过`layout`配置覆写`events/broker/receipts/archives/native/reports/compute_requests`，路径必须在运行目录内。默认只读取已声明的文件种类，不跟随回执中的绝对路径，不提供任意文件下载；软链接与越界路径拒绝。
+File layout paths for `events/broker/receipts/archives/native/reports/compute_requests` can be overridden via the `layout` configuration, provided every path remains inside the run directory. By default, Monitor reads only declared file categories, does not follow absolute paths recorded inside receipts, and offers no arbitrary file download; symlinks and out-of-bounds paths are rejected.
 
-用量来自运行根目录的`ledger.jsonl`，复用Budget的完整性核验与请求状态规则，只在内存回放；共享预算的嵌套子Host账本不重复加总。相同charge_id/lease_id回执去重，冲突或损坏返回未知。预留按每个请求最新状态计算，`uncertain`继续保留上界，不计作实际用量；独立输入/输出/推理明细及金额没有可靠记录时不推算。没有累计Token上限与缺配置分别显示。已结算Token按请求所记的用途汇总为`tokens_by_purpose`（`agent`、`harness_evaluation`等，未记用途的计入`unattributed`）；客户端中途断开、以流内已报计数或预留上界结算的请求数为`partial_settlements`。卡时为结算后的GPU数量乘持有时长，基础设施故障的实际持有与计入任务预算的卡时分列；未结束租约尚未入账，无法据此推算实时GPU利用率。
+Usage metrics come from `ledger.jsonl` at the run root, reusing Budget's integrity verification and request-state rules via in-memory replay only; nested child-Host ledgers sharing a budget are not double-counted. Receipts sharing a `charge_id` or `lease_id` are deduplicated, and conflicting or corrupted entries report unknown. Reservations are computed from the latest state of each request, with `uncertain` requests retaining their upper bound rather than counting as actual usage; separate input/output/reasoning breakdowns and monetary costs are not extrapolated when reliable records are absent. Runs with no cumulative token cap are distinguished from runs missing configuration. Settled tokens are aggregated by the purpose recorded on each request into `tokens_by_purpose` (`agent`, `harness_evaluation`, etc., with unrecorded purposes bucketed under `unattributed`); requests where the client disconnected mid-stream and settled against in-stream reported counts or the reservation upper bound are counted under `partial_settlements`. GPU-hours equal settled GPU count multiplied by held duration, separating actual hold time lost to infrastructure failures from GPU-hours charged against the task budget; unfinished leases are not yet posted to the ledger and cannot be used to estimate real-time GPU utilization.
 
-账本读取所有完整记录并按文件身份、大小、修改时间缓存，不截取尾部计算累计量。未写完的尾记录暂缓计入并提示；超过`max_file_bytes`（默认8MiB）的账本返回未知，可按部署需要增大该限制。此接口是现存文件的观测，并不声称轮转后能恢复已删除的历史。总览合计覆盖全部已发现且账本有效的运行（含历史），显示覆盖数量；缺失运行不当作零。
+Ledger reads parse all complete records and cache by file identity, size, and modification time rather than tail-slicing cumulative totals. Incomplete trailing records are held back from totals with a notice; ledgers exceeding `max_file_bytes` (default 8 MiB) report unknown, and this limit can be raised per deployment. This interface observes currently existing files and makes no claim to recover deleted history after log rotation. Overview totals aggregate across all discovered runs with valid ledgers (including historical runs) and display the count of covered runs; missing runs are not treated as zero.
 
-对于只发布标量baseline/selected摘要的评测器，可配置`score_views`声明摘要位置、指标、split、phase以及同一候选的标准评测回执位置；只有候选身份和得分都与回执一致时才加入图表。示例配置包含Formal413的这种声明，解析器不按任务名称选择逻辑。指标的`range`限定正常显示范围，`direction`定义最佳值方向，`unit`控制原始分数或百分比展示；超出声明范围的实际分数仍保留，不裁掉数据。
+For evaluators that publish only scalar `baseline` / `selected` summaries, `score_views` can be configured to declare the summary path, metric, split, phase, and the canonical evaluation receipt location for the same candidate; a point is added to charts only when both candidate identity and score match the receipt. The example configuration includes such a declaration for Formal413, and the parser never branches on task names. A metric's `range` bounds the nominal display axis, `direction` defines whether higher or lower is better, and `unit` selects raw score versus percentage display; actual scores falling outside the declared `range` are still preserved without clipping data.
 
-大量运行通过后台索引逐步载入，列表每页8项。没有心跳但刚出现动作的运行标记为“近期有动作/进程待确认”，不称为控制进程在线。新运行心跳与既有动作分别记录观测时间。
+Large numbers of runs are indexed progressively in the background and paginated at 8 runs per page. Runs without a heartbeat that exhibit recent activity are labeled "recent activity / process unconfirmed" rather than reporting the control process as online. Observation timestamps for new-run heartbeats and pre-existing activity are tracked separately.
 
-监控读取端缺少数据时返回缺失/未知，不修复账本、不重启运行、不刷新Broker去触发评分，也不把UI展示变成新的Agent决策。摘要目前是结构化事件投影，未调用额外LLM。真实N层RSI、GPU遥测采集、统计显著性推断不作为本次已完成项。
+When data is missing on the read side, Monitor returns missing/unknown: it never repairs ledgers, restarts runs, refreshes the Broker to trigger scoring, or turns UI rendering into new Agent decisions. Summaries are currently structured projections of recorded events and invoke no extra LLM. True N-layer RSI, live GPU telemetry collection, and statistical significance inference are outside the scope of this implementation.
 
-## 命令原文与脱敏：屏幕上的内容不能当作可以外传的
+## Raw commands and redaction: screen output is not cleared for external sharing
 
-运行控制台（`python3 -m multivac_rsi.runs` 和它的网页版）显示平台在租约会话里执行的命令原文，`multivac_rsi.activity` 的时间线还显示 Agent 调用工具时给的参数原文。
-这两处显示之前都先经过 `multivac_rsi.redaction`，但**这层脱敏是部分的**：它挡住的是常见写法，挡不住所有写法。
-**本页这个 Monitor 的原始记录页不经过这一层**：分页读取的平台事件和原生会话存档按存下来的原样显示。原生存档在留存时怎么处理，看运行配置 `agent.evidence.trace_content`（存档清单的 `sanitized` 字段记着是哪一种）：默认 `original` 保留会话记录的原字节，只按值替换运行传入的已知凭据（次数记在 `redacted_credentials`）；显式选 `sanitized` 时（`multivac_rsi.runner.trace_evidence`），另外把形如 `sk-…` 的串和 `Bearer …` 换掉，并把键名含 `api_key`、`authorization`、`password`、`secret` 或以独立一段 `token` 结尾的 JSON 字段整值换掉——这也是一条按名字的规则，但只看 JSON 字段的键，不看命令行里的赋值、选项和请求头，比下面这一层窄。
-所以这些屏幕上的命令、参数、时间线和原始记录**都不应该被当作可以截图、复制给别人的内容**；要外传，先自己看一遍。
+The runs console (`python3 -m multivac_rsi.runs` and its web counterpart) displays raw commands executed by the platform inside lease sessions, and the `multivac_rsi.activity` timeline additionally displays raw arguments passed by the Agent when invoking tools.
+Both surfaces pass text through `multivac_rsi.redaction` before rendering, but **this redaction layer is partial**: it catches common patterns, not every possible spelling.
+**The raw-records view of Monitor documented on this page does not pass through `multivac_rsi.redaction`**: paginated platform events and native session archives are displayed as stored. How native archives are processed at retention time depends on the run configuration `agent.evidence.trace_content` (recorded in the archive manifest's `sanitized` field): the default `original` preserves the raw bytes of the session trace, replacing only known credentials injected into the run by value (with replacement counts recorded in `redacted_credentials`); when `sanitized` is explicitly selected (`multivac_rsi.runner.trace_evidence`), strings matching `sk-…` and `Bearer …` are additionally scrubbed, and JSON fields whose key contains `api_key`, `authorization`, `password`, or `secret`, or ends with a standalone `token` segment, have their entire value replaced—a name-based rule that inspects only JSON object keys rather than CLI assignments, flags, or HTTP headers, making it narrower than the redaction layer described below.
+Consequently, commands, arguments, timelines, and raw records shown on these screens **must never be treated as safe to screenshot or copy-paste externally**; inspect everything manually before sharing outside your environment.
 
-脱敏有两条规则管凭据，另有一条管地址（见下面「地址」）。
+Redaction applies two rules for credentials plus a separate rule for network addresses (see "Addresses" below).
 
-**按值。** 去掉渲染进程**自己**持有的每一个密钥值（`multivac_rsi.failure_text.secret_values()`：读的是控制台这个进程的环境），出现在哪里都去掉。
-控制台不是控制器，通常不持有运行自己的密钥，所以这一条对运行的密钥往往什么都不做。
+**By value.** Strips every secret value held by **the rendering process itself** (`multivac_rsi.failure_text.secret_values()`, reading the console process's own environment), wherever it appears.
+Because the console is not the run controller and ordinarily does not hold a run's own secrets, this rule usually has no effect on run-scoped credentials.
 
-**按名字。** 一个位置的名字说它装的是凭据或网络代理，就把那个位置上的值换成 `[REDACTED]`。
-位置包括：赋值（`NAME=值`、`name = "值"`）、长选项（`--name 值`、`--name=值`）、带引号的字段（`"name": "值"`）、
-请求头（`Authorization`、`Proxy-Authorization`、`Cookie`、`Set-Cookie`，以及带连字符的名字如 `X-Api-Key`；遮整段值，不管前面是什么方案词）、
-`curl -u` / `curl --user` 的密码部分，和 URL 里 `user:密码@` 的密码部分。一个值里面的位置（`RUN="API_KEY=..."`、`--build-arg HF_TOKEN=...`）也读。
-名字怎么判：按 `_`、`-`、`.` 和大小写交界拆成几段，
-- 最后一段是 `key`、`token`、`secret`、`password`、`passwd`、`credential(s)`、`auth`、`authorization`、`bearer`、`apikey`，或者以 `password`、`passwd`、`token`、`secret`、`apikey`、`credential` 结尾（`PGPASSWORD`）——是凭据；
-  但 `key` / `token` 前面那一段若在**已知无害名单**里（`cache_key`、`primary_key`、`eos_token` ……，名单和每一项的理由在 `multivac_rsi.redaction.BENIGN_BEFORE`），不算；单独一个小写的 `key` 也不算。
-  名字里别的哪一段说了秘密（`secret`、`private`、`password`、`api`、`access` ……，如 `secret_cache_key`），无害名单不放行。
-  最后一段是 `key` / `token`、而前一段不在名单里的，一律算：`RSI_DRIVER_KEY`、`RSI_BRAINBOX_KEY`、一个没人见过的 `FOO_KEY` 都会被遮（复数 `keys` / `tokens` 不在此列，见下）；
-- 最后一段以 `pwd` 结尾、前面还有别的段（`MYSQL_PWD`、`DB_PWD`、`DB_OLD_PWD`）是密码；只有整个名字就是「目录词 + `pwd`」（`OLD_PWD`、`PREV_PWD`，目录词 12 个，在 `PWD_PLACES`）或单独的 `PWD`、`OLDPWD` 时才当目录，不算；
-- 任何一段是 `cookie` 是会话凭据；
-- 有 `proxy` 一段、并且另有一段是网络词（`http`、`https`、`no`、`all`、`url`、`host`、`driver`、`scope` ……）是代理设置；单独一个 `proxy` 只在值是地址时才算。
+**By name.** Whenever a syntactic slot's name indicates that it carries a credential or network proxy, the value in that slot is replaced with `[REDACTED]`.
+Covered positions include: assignments (`NAME=value`, `name = "value"`), long flags (`--name value`, `--name=value`), quoted fields (`"name": "value"`),
+HTTP headers (`Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, plus hyphenated header names matching credential rules such as `X-Api-Key`; the entire header value is masked regardless of any leading auth-scheme word),
+the password portion of `curl -u` / `curl --user`, and the password portion of URL userinfo (`user:password@`). Nested positions inside a value (`RUN="API_KEY=..."`, `--build-arg HF_TOKEN=...`) are scanned as well.
+How names are classified: after splitting on `_`, `-`, `.`, and camelCase boundaries:
+- If the final segment is `key`, `token`, `secret`, `password`, `passwd`, `credential(s)`, `auth`, `authorization`, `bearer`, or `apikey`, or ends with `password`, `passwd`, `token`, `secret`, `apikey`, or `credential` (e.g., `PGPASSWORD`), it is treated as a credential;
+  however, if the segment immediately preceding `key` or `token` belongs to the **known-benign allowlist** (`cache_key`, `primary_key`, `eos_token`, etc.; the full list and per-entry rationale live in `multivac_rsi.redaction.BENIGN_BEFORE`), it is exempted—as is a bare lowercase `key`.
+  If any other segment in the name signals a secret (`secret`, `private`, `password`, `api`, `access`, etc., such as `secret_cache_key`), the benign allowlist does not exempt it.
+  Any name ending in `key` or `token` whose preceding segment is not on the benign allowlist is masked unconditionally: `RSI_DRIVER_KEY`, `RSI_BRAINBOX_KEY`, and an unseen `FOO_KEY` are all masked (plural `keys` / `tokens` are excluded; see below);
+- If the final segment ends with `pwd` and is preceded by another segment (`MYSQL_PWD`, `DB_PWD`, `DB_OLD_PWD`), it is treated as a password; only when the entire name is `<directory-word>_pwd` (`OLD_PWD`, `PREV_PWD`, across the 12 directory words in `PWD_PLACES`) or bare `PWD` / `OLDPWD` is it treated as a working directory and left unmasked;
+- If any segment is `cookie`, it is treated as a session credential;
+- If one segment is `proxy` and another segment is a network term (`http`, `https`, `no`, `all`, `url`, `host`, `driver`, `scope`, etc.), it is treated as a proxy setting; a bare `proxy` counts only when its value looks like an address.
 
-值短于 6 个字符、或只是一个引用（`$DRIVER_KEY`）时不遮。显示时只截头的地方，被遮的值从它开头就遮，不管它的收尾引号或 `@` 落在截断点的哪一边。
-每次遮了什么，按「哪一类、哪个名字、几次」计数（时间线摘要里的 `masked`），从不记值。一个无害的名字如果开始成片地抹掉时间线，会在这里表现为一个很大的数字。
-**这个计数只能发现遮多了，发现不了遮少了**：没被遮的密钥不会出现在任何计数里。无害名单的风险恰恰在后一个方向——名单里的名字装着真密钥时，屏幕和计数都不会有任何提示。
+Values shorter than 6 characters or consisting solely of a variable reference (`$DRIVER_KEY`) are not masked. Where a display surface truncates to a prefix, a masked value is replaced starting from its opening position regardless of whether its closing quote or `@` falls before or after the cut point.
+Every redaction is tallied by `(category, name, count)` (`masked` in the timeline summary), never recording the secret value itself. If a benign parameter name starts blanking out large swaths of a timeline, it surfaces here as an unusually high count.
+**These counts can detect over-redaction, never under-redaction**: an unmasked secret never registers in any counter. The risk of the benign allowlist lies squarely in that blind spot—if an allowlisted name actually carries a live secret, neither the screen nor the counters will warn you.
 
-**它保证不了的**：名字不像凭据、而控制台又不持有那个值的密钥，**照原样显示**。已知的这几类（都钉在 `tests/test_redaction.py` 的 `NOT_BY_NAME` 里）：
-- 名字不说自己是凭据：`export X=<密钥>`、复数 `API_KEYS=<密钥>`（复数故意不算，`sort_keys`、`max_tokens` 是普通代码）；
-- 根本没有名字：位置参数 `tool <密钥>`、`echo <密钥>`、单横线选项 `mysql -p<密钥>`、`sshpass -p <密钥>`，以及贴在任意文本中间的密钥；
-- 请求头名既不是上面四个、也不带连字符：`curl -H 'apikey: <密钥>'`（独占一行的 `apikey: <密钥>` 按 YAML 写法遮）；
-- 名字在无害名单里、且别的段没说秘密，无论它实际装的是什么：`cache_key=<密钥>`；
-- 名字整个是「目录词 + `pwd`」：`OLD_PWD=<密钥>`；
-- `--no-` 开头的选项一律当开关读，后面那个词不当它的值：`--no-verify-token <密钥>`。
+**What name-based redaction cannot guarantee**: any secret whose slot name does not look like a credential—and whose value the console process does not hold—**is displayed verbatim**. Known unmasked patterns (all pinned in `NOT_BY_NAME` in `tests/test_redaction.py`) include:
+- Names that do not identify themselves as credentials: `export X=<secret>`, or plural `API_KEYS=<secret>` (plurals are intentionally excluded because `sort_keys` and `max_tokens` are ordinary code identifiers);
+- Values with no name at all: positional arguments (`tool <secret>`, `echo <secret>`), short single-dash flags (`mysql -p<secret>`, `sshpass -p <secret>`), and bare secrets pasted mid-text;
+- Header names that are neither one of the four fixed header names above nor hyphenated: `curl -H 'apikey: <secret>'` (whereas `apikey: <secret>` on its own line is masked under the YAML rule);
+- Names on the benign allowlist with no secret-signaling segment elsewhere in the name, regardless of what they actually hold: `cache_key=<secret>`;
+- Names whose entire structure is `<directory-word> + pwd`: `OLD_PWD=<secret>`;
+- Flags starting with `--no-`, which are always parsed as boolean switches so the following token is not treated as their argument: `--no-verify-token <secret>`.
 
-**工具输出和 Agent 的文字。** 时间线还把工具回的整段文字、Agent 说的话和明文思考送上屏（`output`），过的是同样这几条规则，
-外加两条：PEM 私钥块从 BEGIN 行到同名 END 行整块遮（END 之前断了就遮到末尾；只有 END 行没有 BEGIN 行的，从文本开头或上一个 END 行遮到它；证书、公钥不遮；计数在 `masked.key_blocks`）；发布方公开了形状的凭据（GitHub、AWS 访问密钥 ID、`sk-` 密钥、Hugging Face、Slack、Google API 密钥、GitLab、JWT）不管旁边有没有名字都整个遮，前缀一起遮（计数在 `masked.token_shapes`，按种类）。这一条命令和参数也过。
-输出里常见、却照原样上屏的五族写法（最后一族只露后半截）——旁边没有名字（含 Agent 复述它读到的密钥）、名字和值之间是空格而不是 netrc 的写法、名字不带引号后跟冒号而不是一行一个、名字是凭据词的 YAML（裸 `key:`、`tls.key:` 一行一个也照原样）、名字里有点而最后一段不正好是凭据词，以及带点凭据名的值自己含「逗号 + 空白」时逗号后的那半截——
-每族的例子和读它的界面默认折叠什么，写在 [活动时间线 · 送上屏的输出和文字里，什么仍然可见](ACTIVITY.md#送上屏的输出和文字里什么仍然可见)。
+**Tool outputs and Agent text.** The activity timeline also sends full tool output text, Agent messages, and plaintext thinking (`output`) to the screen through the exact same rules,
+plus two additional rules: PEM private-key blocks are masked in full from the `BEGIN` line through the matching `END` line (or to the end of the text if truncated before `END`; conversely, an orphan `END` line with no `BEGIN` masks from the start of the text—or the preceding `END` line—up to that `END` line, while certificates and public keys are left unmasked; counted in `masked.key_blocks`); and credentials matching vendor-published token shapes (GitHub, AWS access key IDs, `sk-` keys, Hugging Face, Slack, Google API keys, GitLab, JWT) are masked in full—including their prefix—whether or not a name appears nearby (counted by kind in `masked.token_shapes`). Commands and arguments also pass through token-shape redaction.
+Five common families of output patterns remain visible verbatim on screen (with the fifth exposing only its trailing half): values with no adjacent name (including an Agent repeating a secret it read), space-separated `name value` pairs outside netrc syntax, unquoted `name: value` pairs that are not single-line credential-named YAML entries (bare `key:` and `tls.key:` remain unmasked even on their own line), dotted names whose final segment is not an exact credential word, and the substring after `, ` when a dotted credential name's unquoted value itself contains a comma followed by whitespace.
+Concrete examples for each family and what timeline UIs fold by default are documented in [Activity Timeline · What remains visible in screen output and text](ACTIVITY.md#what-remains-visible-in-screen-output-and-text).
 
-**地址。** 和凭据分开的一类，计数也分开（时间线摘要 `masked.addresses`，按「显示成了什么」计）。命令、参数、错误文字都过这一条：
-- **站点自己的地址按值换名字。** 控制台读本机的站点配置（`multivac_rsi.site_profile.find_profiles`，git 忽略的那份），里面每个是地址的值——URL、`[user@]host[:port]`、逗号分隔列表里的每一项、镜像引用的仓库主机——在屏幕上显示成仓库里写它的那个占位：整个值显示成 `{site:NAME}`，值里面的主机显示成 `{site:NAME:host}`。路径、文件名不算地址。只按完整的词替换（`ctl.example.test.other` 不动）。一个只装着 `{site:…}` 的代理位置不再被遮成 `[REDACTED]`：看的人能知道是哪一个配置项。
-- **私网、共享（CGNAT）、链路本地的 IPv4 一律遮。** 10/8、172.16/12、192.168/16、100.64/10、169.254/16 里的地址显示成 `[ADDRESS]`，**端口留着**（`[ADDRESS]:22` 仍然看得出是 ssh）。回环、`0.0.0.0` 不遮；前后紧挨着数字或点的不当地址（`1.10.0.0.1` 这种版本号整个不动）。
-- **站点没声明的公网地址原样显示。** 平台分不出「本站自己的公网地址」和任何别的公网地址，遮所有 IPv4 又会误伤版本号和测试数据；要遮它，把它写进站点配置。
-- **IPv6 地址和内部主机名不按形状遮。** 形状规则只认 IPv4；`*.svc`、`*.cluster.local` 和各家的内部域名没有可靠的形状，按形状遮会误伤代码里的普通名字。它们只有写进站点配置才按值遮。
-- **站点配置的键名会显示在屏幕上**（`{site:NAME}` 的 `NAME`）。仓库里的配置用的键名本来就是公开的（在 `examples/sites/example.json` 里），但 `values` 可以起任意键名：别把主机名、人名或别的部署信息写进键名。
-- 找不到站点配置时只做形状那一条，并在摘要里写明（`masked.site_addresses`：`loaded`、`none on this machine`、`profile missing`、`unreadable (…)`），不默默少遮。
-- Monitor 本页的原始记录页不经过这一条（同上，Monitor 不用 `multivac_rsi.redaction`）。
+**Addresses.** Handled and counted as a category separate from credentials (`masked.addresses` in the timeline summary, tallied by replacement placeholder). Commands, arguments, and error text all pass through address masking:
+- **Site-owned addresses are replaced by value with their placeholder names.** The console loads the local machine's site profile (`multivac_rsi.site_profile.find_profiles`, git-ignored), and every address-valued entry—URLs, `[user@]host[:port]`, individual items in comma-separated lists, and registry hosts in container image references—is rendered using the repository placeholder syntax: `{site:NAME}` for a full-value match and `{site:NAME:host}` for the host portion inside a larger value. File paths and filenames are not treated as addresses. Replacements match whole tokens only (`ctl.example.test.other` is untouched). A proxy slot whose value has already been reduced solely to `{site:…}` is not re-masked as `[REDACTED]`, letting operators see which site profile entry is in use.
+- **Private, shared (CGNAT), and link-local IPv4 addresses are always masked.** Addresses in `10/8`, `172.16/12`, `192.168/16`, `100.64/10`, and `169.254/16` are rendered as `[ADDRESS]` **with the port preserved** (so `[ADDRESS]:22` is still recognizable as SSH). Loopback addresses and `0.0.0.0` are not masked; substrings immediately flanked by digits or dots are not treated as IPv4 addresses (version strings like `1.10.0.0.1` remain completely untouched).
+- **Public IPv4 addresses not declared in the site profile are displayed verbatim.** The platform cannot distinguish your site's own public IPs from arbitrary public addresses, and masking all IPv4 literals would corrupt version numbers and test fixtures; add any sensitive public IP to the site profile to mask it.
+- **IPv6 addresses and internal hostnames are not masked by shape.** Shape-based address masking recognizes IPv4 only; `*.svc`, `*.cluster.local`, and site-specific internal domains lack a collision-free shape, so shape-masking them would clobber ordinary dotted identifiers in code. They are masked by value only when listed in the site profile.
+- **Site profile key names appear on screen** (the `NAME` in `{site:NAME}`). Standard keys committed in repository templates (`examples/sites/example.json`) are already public, but `values` permits arbitrary custom keys: never embed hostnames, personal names, or sensitive deployment metadata inside a site-profile key name.
+- When no site profile can be loaded, only shape-based IPv4 masking runs, and the timeline summary explicitly records why (`masked.site_addresses`: `loaded`, `none on this machine`, `profile missing`, or `unreadable (…)`), never degrading silently.
+- The raw-records view of Monitor on this page does not apply address masking either (as noted above, Monitor does not run `multivac_rsi.redaction`).
 
 ## API
 
-- `GET /api/runs`：运行概览、最新事件、资源观测与分数组。
-- `GET /api/runs/{id}`：单运行观察投影。
-- `GET /api/runs/{id}/steps`：该运行所在层级栈的改进阶梯（`points`含`best`/`improved`/`label`/`rationale`，另有`pending`、`layers`、`total_tokens`）；同一栈缓存20秒。没有分数时`status`为`no_scores`，栈内有多个各自评测的运行时为`ambiguous`。
-- `GET /api/runs/{id}/sources`：允许读取的记录来源。
-- `GET /api/runs/{id}/sources/{source}?after=0&limit=100`：JSONL增量读取；返回generation与下一字节游标，后续传入generation检测轮转。
-- 原生归档同一路径不指定member时返回成员清单；指定`member=...&after=0`时分页读取原生JSONL，after为行号。
+- `GET /api/runs`: Run overview, latest event, resource observations, and score groups.
+- `GET /api/runs/{id}`: Single-run observation projection.
+- `GET /api/runs/{id}/steps`: Improvement step chart for the layer stack containing the run (`points` carrying `best` / `improved` / `label` / `rationale`, alongside `pending`, `layers`, and `total_tokens`); cached for 20 seconds per stack. Returns `status: "no_scores"` when no evaluation scores exist, or `status: "ambiguous"` when multiple runs in the stack maintain independent evaluations.
+- `GET /api/runs/{id}/sources`: Allowed log/trace sources available for reading.
+- `GET /api/runs/{id}/sources/{source}?after=0&limit=100`: Incremental JSONL read; returns `generation` and the next byte cursor so subsequent requests can pass `generation` to detect file rotation.
+- Calling the same source endpoint on a native archive without `member` returns the archive member list; passing `member=...&after=0` paginates the native JSONL member where `after` is a line number.
 
-所有接口只读，错误不返回原始异常正文。任意其他UI可以消费同一API。
+All API endpoints are strictly read-only, and error responses never return raw exception tracebacks. Any external UI can consume this same API.

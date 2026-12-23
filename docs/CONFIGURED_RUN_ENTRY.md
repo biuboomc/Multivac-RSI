@@ -1,136 +1,63 @@
-# 配置启动入口
+# Configured Run Entry Point
 
-> 当前版本不保留旧Host研究循环或旧实验格式兼容。只绑定显式现代评测接口；
-> resume manifest和Broker状态使用v2。旧launcher、旧policy和历史collector已删除。
+> The current release drops compatibility with the legacy Host research loop and legacy experiment formats. It binds exclusively to explicit modern evaluation interfaces; resume manifests and Broker state use v2. Legacy launchers, legacy policies, and historical collectors have been removed.
 
-RunIntent和EvaluationConfig也只接受`agent_owned`，省略ownership时默认该值；
-旧Host模式和agent_source_loop_host_replay在读取配置时拒绝。Task Package未显式
-给出RunIntent时，编译器同样使用Agent ownership，不再先生成Host模式后等启动拒绝。
+Both `RunIntent` and `EvaluationConfig` accept only `agent_owned` (and default to `agent_owned` when `ownership` is omitted); legacy Host mode and `agent_source_loop_host_replay` are rejected when loading configuration. When a Task Package does not explicitly specify a `RunIntent`, the compiler likewise defaults to Agent ownership rather than emitting a Host-mode intent only to reject it at startup.
 
-`multivac-rsi-run <config.json>` 把已有 Task Package、算力后端、配置评测器、Monitor 和真实 Harness 进程装配起来。Host 初始化一次；样本、源码、执行请求、评测请求与后续研究 prompt 由 Agent 产生。
+`multivac-rsi-run <config.json>` wires together an existing Task Package, compute backend, configured evaluator, Monitor, and live Harness process inside `Multivac-RSI`. The Host initializes once; samples, source modifications, execution requests, evaluation requests, and follow-up research prompts are all produced by the Agent.
 
-入口支持显式 `local_process` 和 `compute_worker` transport。本地进程仅支持 `dev-open`，与 Host 共用文件系统；不能用作管理凭据隔离或私有测试集保护证据。Compute worker 的隔离、网络和挂载由所选后端与 TaskSpec 决定；选择这个 transport 本身不提供隔离保证。不会将未知 transport 降级成本地进程。
+The entry point supports explicit `local_process` and `compute_worker` transports. `local_process` supports `dev-open` only and shares the filesystem with the Host; it cannot serve as evidence of administrative credential isolation or private test-split protection. Isolation, networking, and filesystem mounts for `compute_worker` are determined by the selected backend and `TaskSpec`; choosing that transport does not by itself guarantee isolation. Unknown transports are never silently downgraded to `local_process`.
 
-`--check` 只做配置、任务包与插件发现检查，不导入插件。可显式使用
-`--check-plugins`，导入所选 TaskSetup/DriverService factory 并绑定配置关键字
-参数，检查缺失和未知字段；不调用构造器、Hook、后端或模型。正常启动也在创建
-算力后端之前执行这个参数检查。插件需提供可检查签名；接受`**kwargs`的插件
-自行校验扩展字段。此检查不覆盖参数值语义、资产内容和实际环境能力。
-安装的插件属于受信任代码，模块导入应无资源或网络操作。
+`--check` validates configuration syntax, task package structure, and plugin discovery without importing third-party plugin code. Pass `--check-plugins` explicitly to import the selected `TaskSetup` and `DriverService` factories and bind configured keyword arguments, catching missing or unknown fields without invoking constructors, hooks, backends, or models. Normal startup runs this same signature check before instantiating any compute backend. Plugins must expose inspectable call signatures; plugins accepting `**kwargs` are responsible for validating their own extension fields. This check does not cover parameter value semantics, asset contents, or live environment capabilities. Installed plugins are trusted code whose module imports must not allocate external resources or perform network operations.
 
-`--check-plugins` 通过的意思是"这个运行能跑完"，不只是"配置能加载"（`multivac_rsi.launch_readiness`，
-结果写在检查输出的 `launch_readiness` 里）。在任何租约之前，它还会拒绝：
+Passing `--check-plugins` means "this run is launch-ready to completion," not merely "the configuration parses" (`multivac_rsi.launch_readiness`, written to `launch_readiness` in the check output). Before acquiring any lease, it also refuses:
 
-* **控制器环境缺凭据**：插件可以声明它从控制器环境读的变量——实现
-  `required_environment()`，返回变量名列表（Harbor 返回 `credential_files` 里路径为 `null`
-  的项，AAR 返回 monitor 与 judge 的 key 变量——transport 只计量、key 仍从控制器环境读）；`agent.driver.api_key_env`
-  也算。缺失或为空即拒绝，报错只列变量名和声明它的插件，从不打印值。
-  这个钩子对运行选中的每一类插件都是同一个形状：评测插件、TaskSetup、DriverService。
-  前两者在检查时已经构造出实例，DriverService 按设计在启动前不构造，所以它的声明要写成
-  `classmethod`（或 `staticmethod`）——写成普通方法会被当作插件缺陷拒绝，并说明该怎么写。
-* **产出与评测对不上**：运行配了 `training` 时，评测 gate 目标的 `candidate_kind`
-  必须在训练库声明的产出种类里，否则 `train.evaluate` 会拒绝每一个训练出的候选。
-  训练库名本身也在这里解析，写错的库名在检查时就失败。
-* **没有任何环节能产出评测要的候选**（上一条的反方向）：评测插件可以声明候选从哪来——
-  `required_candidate_producer()`，返回 `training_service`（只收运行自己训练服务的产出，
-  Harbor 与 GPQA 的 `candidate_source`）、`agent`（Agent 在自己工作区里训）或 `evaluation`
-  （插件自己训它所评的东西，AAR）。声明了 `training_service` 而运行没配 `training` 即拒绝。
-  此外，gate 的 `candidate_kind` 属于只有训练才产出的种类（`weights`、`final_model`）而
-  运行既没有 training、评测插件也没声明自己的租约、Agent 又没有任何可以持卡的可申请角色
-  （任务包的 `agent_requestable` 与各角色 `max_gpu`）时，同样拒绝——否则运行会跑到预算用尽、
-  gate 无候选可评。
-* **GPU 预算装不下配置自己的租约**：整段会话常驻的租约（托管 Driver 服务）加上按需租约
-  （训练、推理）同时所需的卡数超过 `max_concurrent_gpus`，或单个租约超过
-  `max_gpu_per_lease`。评测插件自己要的租约也计入——`required_gpu_leases()` 返回
-  `{"gpu", "role", "label"}`（Harbor 的 `serve.gpu` 是 deploy 租约，framework group 的
-  `execution: compute` 与 AAR 的原生合成各是一个 heval 租约，AI4AI 返回它配置里的 replay 租约），
-  因为这些卡数只在插件的选项里、`prepare` 之前看不到。网关的两个例外在这里照样成立
-  （单个 1 卡 heval 可以越过上限一卡、`deploy` 交接给 `deploy` 可以同时持两卡），
-  `max_concurrent_eval_gpus` 则是评测自己的一档上限，与工作租约互不相抵。
-  平台上限 `PLATFORM_MAX_CONCURRENT_GPUS = 8` 来自用户 11-19 的规则「每个运行最多八张单卡」，
-  是平台对单个运行的上限，不是站点值：任务包或运行声明的 `max_concurrent_gpus` 超过它，
-  在读预算时就拒绝（check-only 失败）；heval 越过上限一卡的例外也到它为止。
-  报错说明这个上限是任务包声明的（只能收紧，要改任务包或
-  `extra.budget_ceilings`）还是可以在 `overrides.budget` 里改。
-  评测插件同时跑 N 个评测（`max_parallel_evaluations`，Harbor 与 checked-plan-harness）时，
-  它声明的每个租约要 N 份；网关的两个例外都只给单个租约，N > 1 时都不适用。
-* **同时在用的租约数超过 `max_concurrent_leases`**：网关不分卡数，数所有在用的租约，超了就
-  拒（"max concurrent leases (N) reached"），0 卡租约也算。检查数的是：整段会话常驻的
-  租约（`agent.worker` 时 Agent 自己的 worker 租约、托管 Driver 服务）加上
-  N × 一个评测同时持有的租约（插件 `required_gpu_leases()` 的声明，`gpu` 可以是 0，比如
-  checked-plan-harness 会话用的 env 租约）；每个按需租约（训练、推理）也要能在常驻租约之外
-  再起一个。按需租约不与评测相加——配置没说它们会重叠，与 GPU 那一项一致；Agent 自己申请
-  的租约是它自己的选择，不计；没有 Agent 的运行（评测插件 `agentless`，比如 score_only 的 framework
-  group）不起会话，也就没有这两个常驻租约。拒绝信息逐项写出各占几个，结果在 `launch_readiness.leases`。
+* **Missing credentials in the controller environment**: plugins can declare environment variables they read from the controller process by implementing `required_environment()`, returning a list of variable names (Harbor returns entries in `credential_files` whose path is `null`; AAR returns monitor and judge API key variables — transport meters calls while keys are still read from the controller environment); `agent.driver.api_key_env` is checked as well. Any missing or empty variable triggers refusal, reporting only the variable name and declaring plugin while never printing secret values. This hook has the uniform shape across every plugin category selected by a run: evaluation plugins, `TaskSetup`, and `DriverService`. Because the first two are instantiated during checks whereas `DriverService` by design is not constructed prior to launch, `DriverService.required_environment` must be defined as a `classmethod` (or `staticmethod`) — defining it as an instance method is rejected as a plugin defect with an explicit remediation message.
+* **Mismatch between produced artifacts and evaluation targets**: when a run configures `training`, the evaluation gate target's `candidate_kind` must be among the output kinds declared by the selected training library; otherwise `train.evaluate` would reject every trained candidate. The training library name itself is resolved here so typos fail during preflight checks.
+* **No producer capable of generating the candidate kind required by evaluation** (the converse of the check above): an evaluation plugin may declare where its candidates originate via `required_candidate_producer()`, returning `training_service` (accepts only outputs from the run's own training service, as in Harbor and GPQA's `candidate_source`), `agent` (the Agent trains inside its own workspace), or `evaluation` (the plugin trains what it scores internally, as in AAR). Declaring `training_service` when the run configures no `training` triggers refusal. Furthermore, if the gate's `candidate_kind` belongs to kinds produced exclusively by training (`weights`, `final_model`), yet the run has no `training` configured, the evaluation plugin declares no GPU leases of its own, and the Agent has no GPU-capable requestable role (`agent_requestable` and per-role `max_gpu` in the task package), preflight likewise refuses — otherwise the run would burn through its budget with zero evaluable candidates at the gate.
+* **GPU budget too small for the configuration's own leases**: session-resident leases (managed Driver service) plus peak on-demand leases (training or inference) exceeding `max_concurrent_gpus` simultaneously, or any individual lease exceeding `max_gpu_per_lease`. Leases required by the evaluation plugin itself are included — `required_gpu_leases()` returns `{"gpu", "role", "label"}` dicts (Harbor's `serve.gpu` is a `deploy` lease; a framework group with `execution: compute` and AAR's native synthesis are each an `heval` lease; AI4AI returns its configured replay lease), surfacing GPU counts buried inside plugin options that would otherwise remain invisible prior to `prepare`. Both gateway exceptions apply here as well (a single 1-GPU `heval` lease may exceed the cap by one GPU, and a `deploy`-to-`deploy` handover may hold two GPUs concurrently), whereas `max_concurrent_eval_gpus` enforces a separate ceiling dedicated to evaluation that does not offset worker leases. The platform ceiling `PLATFORM_MAX_CONCURRENT_GPUS = 8` implements the November 19 rule ("at most eight single-GPU cards per run") as a hard platform cap per run rather than a site tunable: if a task package or run configuration declares `max_concurrent_gpus` above 8, budget loading fails immediately (including in check-only mode), and the +1 GPU `heval` exception never crosses 8 either. Refusal messages state whether the offending ceiling came from the task package (which overrides can only tighten, requiring edits to the task package or `extra.budget_ceilings`) or can be adjusted in `overrides.budget`. When an evaluation plugin runs `N` evaluations in parallel (`max_parallel_evaluations`, used by Harbor and `checked-plan-harness`), each lease it declares is multiplied by `N`; both gateway exceptions apply only to single leases and are disabled whenever `N > 1`.
+* **Concurrent leases exceeding `max_concurrent_leases`**: the gateway counts all active leases regardless of GPU count and refuses once the limit is reached (`"max concurrent leases (N) reached"`), 0-GPU leases included. Preflight counts session-resident leases (the Agent's own worker lease when `agent.worker` is set, plus any managed Driver service) together with `N` times the simultaneous leases held by one evaluation (`required_gpu_leases()`, where `gpu` may be `0`, such as environment leases in `checked-plan-harness` sessions); separately, each configured on-demand lease type (training, inference) must also fit alongside the session-resident leases. On-demand leases are not summed together with evaluation leases — configuration does not mandate that they overlap, matching the GPU check above; leases requested autonomously by the Agent are its own scheduling choice and are excluded; agentless runs (`agentless` evaluation plugins such as `score_only` framework groups) start no Agent session and therefore carry neither resident lease. Refusal messages itemize every lease contributor, and structured counts appear under `launch_readiness.leases`.
 
-上面两项拒绝的都是"跑不完"：常驻租约旁边每次再加一样东西。网关却是把所有在用的租约加在一起
-算的，所以检查还把最坏情况全部加总（`launch_readiness.worst_case`），超过上限时**告警、不拒绝**
-（`launch_readiness.warnings`）——几样东西会不会真的重叠，取决于 Agent 怎么排，到时网关拒的是
-越线的那一个租约，Agent 自己的请求按可重试拒绝。加总的各项：
+Both lease checks above refuse configurations that **cannot possibly finish** (adding one required activity at a time alongside resident leases). At runtime, however, the gateway sums **all** active leases at once, so preflight also computes the full simultaneous sum (`launch_readiness.worst_case`) and **emits warnings without refusing** (`launch_readiness.warnings`) when that sum exceeds a cap — whether everything actually overlaps depends on how the Agent schedules requests, and if overlap occurs the gateway simply denies the over-limit request as a retryable refusal for Agent-initiated calls. The worst-case sum includes:
 
-* 整段会话常驻的租约（Agent 的 worker 租约、托管 Driver）；
-* `training.max_parallel` 个训练租约，每个按配置里最大的训练库算卡数；
-* `inference.max_parallel` 个推理租约，每个按配置里最大的推理库算卡数；
-* N × 一个评测声明的租约（`max_parallel_evaluations`）。
+* Session-resident leases (Agent worker lease and managed Driver);
+* `training.max_parallel` training leases, each sized to the largest configured training library GPU count;
+* `inference.max_parallel` inference leases, each sized to the largest configured inference library GPU count;
+* `N` times the leases declared by one evaluation (`max_parallel_evaluations`).
 
-GPU 与 `max_concurrent_gpus` 比；设了 `max_concurrent_eval_gpus` 时 heval 单独与它比。网关
-"单个 1 卡 heval 越过上限一卡"的例外**不算**：网关只在 heval 是最后一个请求时才放行，最坏情况下
-任何一个租约都可能是最后申请的，heval 之后再来的训练租约照样在 `max_concurrent_gpus` 处被拒。
-租约数与 `max_concurrent_leases` 比。托管 Driver 每代只算一份：自迭代的每一代是一次独立的运行，
-上一代的 Driver 在下一代启动前就关掉了。但权重类评测（`harbor_weights`、`rsibench_gpqa_weights`）
-给每个候选再申请一个 deploy 租约，与 Driver 同时在；它按评测声明的租约计入。网关的 deploy 交接
-例外（上限抬到 `max(max_concurrent_gpus, 2)`）和拒绝那一项一样算：只在加总里持卡的恰好是常驻的
-1 卡 deploy 加一个 1 卡 deploy、且运行有 `rsi_id`（自迭代运行）时才抬。没有 Agent 的运行不持有
-托管 Driver，GPU 和租约两项检查都不算它。
-**没有上限的那一维**是 Agent 自己申请的持卡租约（任务包 `agent_requestable` 里 `max_gpu` > 0 的
-角色）：配置里除了这两个上限没有别的东西限制它们，所以不加总；运行自己的租约也要卡时，
-单独告警说它们会互相挤占。没有 Agent 的运行只加总评测。
-`launch_example.py --check-only` 的摘要把这些告警放在 `check_warnings`，`scripts/check_examples.py`
-的每一行放在 `warnings`；检查通过时它们照样出现。
+Total GPUs are compared against `max_concurrent_gpus`, and `heval` GPUs are additionally compared against `max_concurrent_eval_gpus` when set. The gateway's "single 1-GPU `heval` +1 GPU" exception **is not credited** in worst-case summation: the gateway grants it only when `heval` arrives last, whereas in the worst case any lease could be requested last and a training lease arriving after `heval` would still be refused at `max_concurrent_gpus`. Total lease count is compared against `max_concurrent_leases`. A managed Driver counts once per generation: each self-iteration generation executes as an independent run whose prior Driver shuts down before the next generation starts. Weight-based evaluations (`harbor_weights`, `rsibench_gpqa_weights`), however, allocate an additional `deploy` lease per candidate concurrently with the Driver, counted via the evaluation plugin's declared leases. The gateway's `deploy` handover exception (raising the ceiling to `max(max_concurrent_gpus, 2)`) follows the same rule as in hard refusal: it applies only when the GPU-holding contributors in the sum consist exclusively of a resident 1-GPU `deploy` plus one 1-GPU `deploy` in a self-iteration run carrying `rsi_id`. Agentless runs hold no managed Driver, so neither GPU nor lease checks count one.
+**The unbounded dimension** is GPU-bearing leases requested directly by the Agent (roles with `max_gpu > 0` in the task package's `agent_requestable`): nothing in configuration constrains how many the Agent may request beyond those two global ceilings, so they are omitted from the sum; when the run's own services also require GPUs, a separate warning notes potential contention. Agentless runs sum evaluation leases only.
+`launch_example.py --check-only` surfaces these warnings under `check_warnings` in its summary, and `scripts/check_examples.py` records them under `warnings` on each row, including when checks pass.
 
-所有这类拒绝一次报全，在检查输出里是 `refusal`。其他失败时，平台或插件代码自己写的报错
-文本放在 `error`（附 `error_raised_in`），按控制器持有的**真实密钥值**脱敏
-（启动器标记的凭据变量、插件声明的变量、以及名字像 KEY/TOKEN/SECRET/PASSWORD 的变量），
-运行期失败同样写进 `control/runtime_failure.json`、`run_aborted` 轨迹行和
-`control/result.json` 的 `failure_error`；第三方库或来历不明的异常文本仍然不记录
-（`multivac_rsi.failure_text`）。
+All launch-readiness refusals are reported together in a single pass under `refusal` in the check output. For other failures, error messages authored by platform or plugin code itself are recorded under `error` (with `error_raised_in`), redacted against **actual secret values** held by the controller (launcher-flagged credential variables, plugin-declared environment variables, and variables whose names match `KEY`/`TOKEN`/`SECRET`/`PASSWORD`). Runtime failures write the same redacted error text to `control/runtime_failure.json`, the `run_aborted` trajectory entry, and `failure_error` in `control/result.json`; exception messages from third-party libraries or unknown origins remain excluded (`multivac_rsi.failure_text`).
 
-## 本地开源库示例
+## Local open-source library example
 
-安装平台后，先检查配置：
+After installing the platform, validate the configuration first:
 
 ```bash
 multivac-rsi-run examples/run_configs/library_arc_cpu.json --check
 ```
 
-未安装 console script 时可用 `python -m multivac_rsi.run_config ...`。`--check` 检查配置、任务包与插件名称，不导入第三方插件、不申请算力、不解析密钥，也不证明模型服务或 evaluator 环境可用。
+If console scripts are not installed, invoke `python -m multivac_rsi.run_config ...`. `--check` validates configuration syntax, task package files, and plugin names without importing third-party plugins, acquiring compute, resolving secrets, or proving that the model endpoint or evaluator environment is reachable.
 
-示例通过原生 EleutherAI lm-evaluation-harness CLI 评测完整 `final_model`，ARC Easy test 两题、seed23；Agent 合成数据并执行两次训练后评测。控制模型来自用户自己的 OpenAI-compatible serve，与被训练的 `sshleifer/tiny-gpt2` 分开。
+This example evaluates a full `final_model` via the native EleutherAI `lm-evaluation-harness` CLI on two ARC Easy test items (`seed=23`); the Agent synthesizes training data and runs two training-and-evaluation cycles. The controller model is served from the user's own OpenAI-compatible endpoint, separate from the `sshleifer/tiny-gpt2` target model being trained.
 
-实际运行前：
+Before running for real:
 
-1. 准备 DSH Harness 及 evaluator 环境，按 `examples/task_packages/library_arc_cpu/requirements-evaluator.txt` 安装直接依赖。示例 evaluator 默认使用启动进程的 Python；独立环境可在 Task Package 的 `evaluator_runtime.python` 填入明确路径。
-2. 将配置中的 `driver.base_url/model` 改为可用服务；driver 也可用 `kind=openai_compatible` 接远程 API。两类服务使用同一 Agent Runtime。设置 `RSI_DRIVER_KEY`；无认证的本地兼容服务也需为 DSH 提供其接受的占位值。
-3. 指定新 `run_dir`，运行同一命令且去掉 `--check`。配置路径均相对于配置文件；backend options 支持 `{run_dir}`、`{config_dir}`。
+1. Prepare the DSH Harness and evaluator environment by installing direct dependencies from `examples/task_packages/library_arc_cpu/requirements-evaluator.txt`. By default, the example evaluator uses the Python interpreter of the launching process; to isolate it in a dedicated environment, set an explicit interpreter path in `evaluator_runtime.python` inside the Task Package.
+2. Point `driver.base_url` and `driver.model` in the run configuration at a live service; `driver` can also use `kind=openai_compatible` to connect to a remote API. Both service kinds run through the same Agent Runtime. Export `RSI_DRIVER_KEY`; even unauthenticated local OpenAI-compatible servers require a placeholder value accepted by DSH.
+3. Supply a fresh `run_dir` and re-run the command without `--check`. Relative paths in the configuration resolve relative to the configuration file itself; backend options support `{run_dir}` and `{config_dir}` placeholders.
 
-样例 fingerprint 是 LF 规范化的直接依赖文件 SHA256，标识声明的依赖；不保证本机已安装这些版本，也不是完整传递依赖锁或镜像摘要。部署者应核查并记录实际环境。当前新样例仅通过配置检查；历史真实 ARC 库/Agent 证据是另一条运行记录，不能替代这份配置的实际模型验证。
+The sample fingerprint is the SHA256 digest of the LF-normalized direct requirements file, identifying declared dependencies; it does not guarantee those exact versions are installed locally, nor is it a full transitive lockfile or container image digest. Operators should verify and record the actual runtime environment. This sample currently passes configuration checks; historical real-model ARC library/Agent runs exist under separate evidence records and do not substitute for live model verification of this configuration.
 
-## 用户自有算力和 evaluator
+## User-supplied compute and evaluator
 
-配套的可安装算力插件、任务生成器和操作步骤见
-[`examples/plugins/user_process/README.md`](../examples/plugins/user_process/README.md)。
-它与 json_accuracy 评测插件共同生成统一启动配置；用户指定自己的 Python、
-工作目录和 driver，研究 solver 与候选留给 Agent。这个 CPU 示例只声明
-dev-open 能力，不表示它能保护私有评测材料。
+A companion installable compute plugin, task generator, and step-by-step walkthrough are provided in [`examples/plugins/user_process/README.md`](../examples/plugins/user_process/README.md). Paired with the `json_accuracy` evaluation plugin, it produces a unified launch configuration where the user specifies their Python interpreter, working directory, and driver while leaving solver research and candidate generation to the Agent. This CPU example declares `dev-open` capabilities only and makes no claim of protecting private evaluation assets.
 
-DSH 可以通过 `agent.env.RSI_DSH_ESCALATION_FIELDS` 选择 `native`（默认）
-或 `disabled`。禁用模式在 Agent scope 中隐藏 SDK 原生工具的
-`sandbox_permissions` 和配对的 `justification`，并拒绝夹带这些字段的调用。
-正常调用仍交给原 SDK 执行器；不会修改权限预设、文件系统、网络或沙箱策略。
-这适用于部署不提供逐次权限升级的工具接口，不提供额外隔离能力，也不会
-让缺少沙箱后端的 `workspace-write` 请求变成不受限执行。
+DSH supports `agent.env.RSI_DSH_ESCALATION_FIELDS` set to `native` (the default) or `disabled`. In `disabled` mode, `sandbox_permissions` and its paired `justification` field are hidden from SDK-native tool schemas within Agent scope, and tool calls carrying either field are rejected. Normal calls still delegate to the underlying SDK executor without altering permission presets, filesystem boundaries, network rules, or sandbox policies. Use this in deployments that do not expose per-call privilege escalation on tool interfaces; it adds no extra isolation boundary and never turns a `workspace-write` request lacking a sandbox backend into unrestricted execution.
 
-在自己的 Python 包中声明 entry point：
+Declare entry points in your own Python package:
 
 ```toml
 [project.entry-points."multivac_rsi.backends"]
@@ -140,22 +67,19 @@ my-cluster = "my_package.compute:backend_factory"
 "evaluation_backend/my-evaluator" = "my_package.evaluation:backend_factory"
 ```
 
-运行配置显式选择 `plugins.compute=["my-cluster"]`、`plugins.adapters=["evaluation_backend/my-evaluator"]`，`compute.backend` 选择 `my-cluster`，Task Package 的 target.adapter 选择 `my-evaluator`。backend factory 接收 `compute.options`；evaluator factory 接收目标配置。两者分别实现已有 ComputeBackend 和 Evaluation Backend 契约。只有列出的已安装 entry point 会导入，缺失或歧义名称在导入前失败，算力插件不能覆盖内置后台名称。`AdapterRegistry` 的 Python 接入方式仍可用于需要 Host 上下文的任务插件。
+The run configuration explicitly selects `plugins.compute=["my-cluster"]` and `plugins.adapters=["evaluation_backend/my-evaluator"]`, sets `compute.backend` to `"my-cluster"`, and sets `target.adapter` in the Task Package to `"my-evaluator"`. The backend factory receives `compute.options`; the evaluator factory receives the target configuration. Each implements the existing `ComputeBackend` and `EvaluationBackend` contracts respectively. Only explicitly listed installed entry points are imported; missing or ambiguous names fail prior to import, and compute plugins cannot shadow built-in backend names. Python-level registration on `AdapterRegistry` remains available for task plugins requiring Host context.
 
-密钥只通过 `driver.api_key_env` 引用运行进程环境，不写进 `agent.env` 或配置快照。Host 在 `control/run_config.json` 保存启动选择，RunIntent 继续承载任务权威配置；此快照不等同于硬权限控制。
+Secrets are referenced exclusively from the launching process environment via `driver.api_key_env` and are never written into `agent.env` or configuration snapshots. The Host records launch selections in `control/run_config.json` while `RunIntent` remains authoritative for task policy; that snapshot is an audit record, not a hard access-control boundary.
 
-DSH 的文件工具组合可通过 `agent.env.RSI_DSH_FILE_TOOLS` 配置：默认 `native` 使用 SDK 原生文件工具；`shell` 通过 SDK loader 关闭 `tool-fs`，由 Agent 自行使用 shell 读写文件；`shell_with_read` 保留 `read` 与 `read_image`，对每个 agent 移除并拒绝 `write`/`edit`（写文件走 shell）。`shell`/`shell_with_read` 适用于不支持跨目录链接/重命名发布的环境，例如 Landlock ABI 1。在 ABI 1 下只有 `shell_with_read` 能把图像送到模型（`native` 的 `read_image` 也因跨目录硬链接失败）；`shell` 没有图像工具，带图像观测通道的运行会在预检时被拒绝。见 [image input](IMAGE_INPUT.md#dsh-under-the-lease-boundary)。它不改变运行时文件权限、任务目标、候选验证、评测协议或续跑要求。原生 search 工具与平台 Gate 仍可用；不要将这个配置视为修复所有原生文件工具。未知值或运行中被修改的配置补丁会拒绝执行。工具组合适配针对已核验的 `deepseek-harness-sdk==0.1.5rc1`，实际部署还应验证模型收到的工具列表及保护边界内的文件操作。
+DSH's file-tool suite is configurable via `agent.env.RSI_DSH_FILE_TOOLS`: the default `native` exposes SDK-native file tools; `shell` disables `tool-fs` via the SDK loader so the Agent reads and writes files through shell commands; `shell_with_read` retains `read` and `read_image` while removing and rejecting `write` and `edit` for every agent (file writes go through the shell). `shell` and `shell_with_read` address environments that forbid cross-directory link/rename publication, such as Landlock ABI 1. Under ABI 1, only `shell_with_read` can deliver images to the model (`native`'s `read_image` also fails on cross-directory hard links); because `shell` exposes no image tool, runs with image observation channels are refused during preflight. See [image input](IMAGE_INPUT.md#dsh-under-the-lease-boundary). Changing file-tool mode does not alter runtime filesystem permissions, task objectives, candidate validation, evaluation protocols, or resume requirements. Native search tools and the `Unified Gate` (`Agent Gate`) remain available; do not treat this setting as a blanket fix for every native file tool. Unknown values or mid-run mutations to configuration patches are refused. This tool-suite adaptation targets verified `deepseek-harness-sdk==0.1.5rc1`; production deployments should still verify the exact tool list delivered to the model as well as file operations inside the protection boundary.
 
-`agent.env.RSI_DSH_GATE_TOOLS=evaluation` 可选启用 DSH 原生 `rsi_eval_*` 工具，覆盖任务视图、提交、状态、等待、反馈和最终选择；默认 `none` 保留 CLI 路径。这些工具转发已有 `eval.*` 请求，不代选研究方案或直接执行评分。必须配合 worker 的 `unix_relay`；适配器只读取本地 Unix 地址，上游身份由 relay 绑定，调用者不能覆盖 `op` 或 `gate_token`。模型收到的参数仍由 Gate、Broker 和所选后端按任务权威配置验证。观察超时或取消本地连接不等于取消已经接受的评测；使用明确的评测取消操作并读取后端状态。原生插件及配置摘要随冻结平台快照保存。
+Setting `agent.env.RSI_DSH_GATE_TOOLS=evaluation` optionally enables native DSH `rsi_eval_*` tools covering task view, submission, status, wait, feedback, and final selection; the default `none` keeps the CLI path. These tools forward standard `eval.*` requests without choosing research directions or scoring candidates directly. They require `unix_relay` on the worker: the adapter connects only to the local Unix domain socket while upstream identity is bound by the relay, preventing callers from overriding `op` or `gate_token`. Arguments supplied by the model are still validated against authoritative task configuration by the `Unified Gate`, Broker, and selected backend. An observation timeout or cancelled local socket read does not cancel an already-accepted evaluation; use the explicit evaluation cancel operation and inspect backend status. Digests of native plugins and their configuration are archived alongside the frozen platform snapshot.
 
-公开进度投影的标准路径为候选工作区根目录的 `.rsi_iteration_status.json`，通过同目录原子替换发布。旧进度镜像已删除；只发布这个标准路径。进度文件是观察投影，次数、预算和最终选择仍以控制面及 Gate 为准；配置运行不会用 Agent 可修改的文件替代权威状态。投影不可用时 Monitor 记录可用性和错误类型，避免将一次已完成评分反复计入历史。
+The canonical path for the public progress projection is `.rsi_iteration_status.json` at the root of the candidate workspace, published via same-directory atomic replacement. Legacy progress mirrors have been removed; only this canonical path is published. The progress file is an observational projection — attempt counts, budgets, and final selection remain governed strictly by the control plane and `Unified Gate`, and configured runs never substitute an Agent-writable file for authoritative state. Whenever projection publication fails, the Monitor records availability and error type so a completed evaluation is never double-counted in history.
 
-## 运行级 placement
+### Run-level placement
 
-一个 run 通过不止一个算力规格租单元:顶层 `compute`、评测的 `evaluator_compute`、
-OSWorld 的 `container_compute`、ai4ai 的 `formal_compute`,分层时还有下层 run
-(`base_config`)自己的一套。它们互不继承,所以"避开某些节点""记到某个池子"以前要在每个
-规格里各写一遍,漏一处那个单元就落回坏节点或别的池子。现在在运行配置顶层写一次:
+A single run leases compute units across multiple compute specifications: top-level `compute`, evaluation's `evaluator_compute`, OSWorld's `container_compute`, ai4ai's `formal_compute`, and — in layered runs — a nested lower-layer run (`base_config`) with its own full set. Because those blocks do not inherit from one another, operational policies like "avoid faulty nodes" or "charge to a specific quota pool" previously had to be duplicated in every compute block; omitting even one caused that unit to land back on a bad node or charge the wrong pool. You can now declare placement once at the top level of the run configuration:
 
 ```json
 "placement": {
@@ -167,143 +91,91 @@ OSWorld 的 `container_compute`、ai4ai 的 `formal_compute`,分层时还有下�
 }
 ```
 
-每个 rjob 系单元(`rjob`、`rjob-container`、`rjob-gpu-render`)继承它自己没写的字段。优先级是
-**单元 > run > site 默认**:单元自己的 option 总是赢,run 的 placement 补单元没说的,
-site profile 的 `rjob_*` 值(`scripts/launch_example.py` 绑定)只补两者都没说的。
-`avoid_nodes`(逗号分隔或列表)变成单元的 `--negative-tags=` 提交参数,单元自己已写
-`--negative-tags` 时不动。内联的下层 run 继承上层的 placement,下层自己的 `placement`
-逐字段优先;以路径给出的下层 run 由层插件在启动时作为补丁传下去。`base_patch` 等合并补丁
-不是单元,在它所补的 run 加载时再继承。字段:`charged_group`、`namespace`、
-`ssh_namespace`、`private_machine`、`gpu_charged_group`、`gpu_namespace`、
-`gpu_ssh_namespace`、`gpu_private_machine`、`avoid_node_tag`、`avoid_nodes`、`placement_timeout_s`
-(见下文"放置超时");未知字段在加载时拒绝。
-实现见 `src/multivac_rsi/placement.py`,`control/run_config.json` 记录实际生效的 placement。
+Every `rjob`-family unit (`rjob`, `rjob-container`, `rjob-gpu-render`) inherits any field it does not explicitly set itself. Precedence is **unit > run > site default**: a unit's own `options` always win, run-level `placement` fills in what the unit omitted, and `rjob_*` defaults from the site profile (bound by `scripts/launch_example.py`) fill in only what neither specified. `avoid_nodes` (a comma-separated string or list) expands into `--negative-tags=` submission arguments unless the unit already specifies `--negative-tags` explicitly. An inline lower-layer run inherits the outer run's `placement`, with the lower layer's own `placement` overriding field by field; a lower-layer run referenced by file path receives the outer placement as a launch-time patch from the layer plugin. Merge patches such as `base_patch` are not compute units themselves and inherit placement when the target run they patch is loaded. Supported fields: `charged_group`, `namespace`, `ssh_namespace`, `private_machine`, `gpu_charged_group`, `gpu_namespace`, `gpu_ssh_namespace`, `gpu_private_machine`, `avoid_node_tag`, `avoid_nodes`, and `placement_timeout_s` (see "Placement timeout" below); unknown fields are rejected on load. See `src/multivac_rsi/placement.py` for the implementation; `control/run_config.json` records the effective resolved placement.
 
-**池子是一个整体,并按卡数分开,和 rjob 设备自己的配额一致。** rjob 设备把 0 卡租约记到
-`charged_group`/`namespace`/`private_machine`(ssh 用 `ssh_namespace`),把有卡租约记到各自的
-`gpu_*` 对应字段,没写对应字段时回退到 0 卡的值。由此两条规则:
+**Quota pools are inherited as atomic blocks and split between 0-GPU and GPU leases, matching how the `rjob` device itself accounts for quota.** The `rjob` device bills 0-GPU leases to `charged_group` / `namespace` / `private_machine` (using `ssh_namespace` for SSH) and bills GPU-bearing leases to their `gpu_*` counterparts, falling back to the 0-GPU fields when `gpu_*` is unset. Two inheritance rules follow:
 
-- 配额目标(组、namespace、private machine)按整块继承,两侧各自一块:单元写了
-  `charged_group`/`namespace`/`private_machine` 中任何一个,这三个都算它自己的,`gpu_*` 三个同理
-  (自己写了 GPU 组的单元不会拿到 run 的 CPU namespace)。ssh namespace 是 namespace 的
-  ssh 主体,所以单元只在跑在 run 的 `namespace`(`gpu_namespace`)里时才继承 run 的
-  `ssh_namespace`(`gpu_ssh_namespace`)。
-- run 的 0 卡字段只到达单元的 0 卡侧。单元从 run 拿到的每个 0 卡字段连同取到的值记在
-  `placement_zero_card_only`;`scripts/launch_example.py` 绑定 site 时在
-  `placement_carded_fallback` 里补上"没有 run placement 时这个字段本来的值"(site 的
-  `rjob_*` 值,否则设备默认值)。rjob 设备让会回退到这些字段的有卡租约改用后者,即原来的池子;
-  没有这个值(不经 site 绑定加载的配置)就拒绝该租约并点名字段,从不静默挪池。被记录的字段之后
-  若被改成别的值(例如下层 run 的 `base_patch` 写了单元自己的池子),它就重新算单元自己的。
+- Quota targets (charged group, namespace, private machine) inherit as a single atomic unit independently on the CPU side and the GPU side: if a unit sets **any** of `charged_group`, `namespace`, or `private_machine`, all three belong to the unit; the same holds for the `gpu_*` triad (a unit specifying its own GPU group never accidentally inherits the run's CPU namespace). Because `ssh_namespace` identifies the SSH principal for `namespace`, a unit inherits the run's `ssh_namespace` (`gpu_ssh_namespace`) only when running inside the run's `namespace` (`gpu_namespace`).
+- Run-level 0-GPU fields propagate **only** to a unit's 0-GPU side. Every 0-GPU field a unit inherits from run-level `placement` is recorded along with its inherited value in `placement_zero_card_only`; when `scripts/launch_example.py` binds a site profile, it populates `placement_carded_fallback` with "the value this field would have had without run-level placement" (the site's `rjob_*` value, or else the device default). Whenever a GPU-bearing lease on the `rjob` device would otherwise fall back to those inherited 0-GPU fields, it uses `placement_carded_fallback` instead — preserving the original GPU pool. If no fallback value is present (e.g., configurations loaded without site binding), the device refuses the GPU lease and names the missing field rather than silently shifting pools. If a recorded field is subsequently overwritten with a different value (for example, when a lower-layer `base_patch` sets the unit's own pool), it ceases to be treated as run-inherited and counts as the unit's own configuration again.
 
-例:`rjob_cpu_shared_pool` 套到 `ai4ai_dpo_configured` 上,`formal_compute` 的 0 卡侧进
-CPU 池,训练/打分的 1 卡租约仍记到 site 的池子。要让 run 的有卡租约进某个池子,显式写
-`gpu_charged_group`(以及需要时 `gpu_namespace`、`gpu_ssh_namespace`、`gpu_private_machine`)。
+For example, applying `rjob_cpu_shared_pool` to `ai4ai_dpo_configured` routes the 0-GPU side of `formal_compute` into the shared CPU pool while 1-GPU training and scoring leases continue billing to the site's GPU pool. To route a run's GPU-bearing leases into a specific pool, set `gpu_charged_group` explicitly (along with `gpu_namespace`, `gpu_ssh_namespace`, and `gpu_private_machine` as needed).
 
-### 放置超时(`placement_timeout_s`)
+#### Placement timeout (`placement_timeout_s`)
 
-租约在调度器队列里(`BackendState.PENDING`)等待放置的时间有上限,默认 **1800 秒**;有卡角色
-(`train`、`infer`、`worker`、`heval`)默认 **7200 秒**(`GPU_ROLE_PLACEMENT_TIMEOUT_S`,评测打分原来就等 7200 秒)
-(`multivac_rsi.compute.gateway.DEFAULT_PLACEMENT_TIMEOUT_S`,原来是一天;11-16 一个 AIME26 run 的
-Agent 租约被配额拒绝 60390 秒,控制端一直轮询)。超时后网关:先读调度器最后一条原因
-(rjob 设备读 `rjob events <job>`),再停掉作业并确认释放,租约记 FAILED(不计费、不换新租约重试,
-新提交会在同一个队列里等),账本记 `placement timeout` 注记;run 以 **`stop: placement_timeout`**
-结束,`monitor_result.json`、`runtime_failure.json` 和轨迹里的 `placement_timeout` 条目写明
-租约、角色、卡数、已等秒数、上限、调度器原因和释放是否确认(`release_confirmed`)。
-Host 自己等待的评测租约超时也一样结束 run;评测分类为 `infrastructure` 且 `retryable: false`。
+How long a lease may wait in a scheduler queue (`BackendState.PENDING`) for placement is bounded: the default is **1800 seconds**, while GPU-bearing roles (`train`, `infer`, `worker`, `heval`) default to **7200 seconds** (`GPU_ROLE_PLACEMENT_TIMEOUT_S`, matching the existing 7200-second evaluation scoring timeout) (`multivac_rsi.compute.gateway.DEFAULT_PLACEMENT_TIMEOUT_S`, previously 24 hours; on November 16 an AIME26 run's Agent lease sat quota-denied for 60390 seconds while the controller polled continuously). Upon timeout, the gateway reads the scheduler's latest reason (`rjob events <job>` on `rjob` devices), terminates the job and confirms release, marks the lease `FAILED` (unbilled, without retrying under a fresh lease that would simply stall in the same queue), and records a `placement timeout` note in the ledger. The run terminates with **`stop: placement_timeout`**, recording the lease ID, role, GPU count, elapsed wait seconds, timeout ceiling, scheduler reason, and `release_confirmed` flag across `monitor_result.json`, `runtime_failure.json`, and a `placement_timeout` trajectory entry. An evaluation lease awaited directly by the Host terminates the run identically on timeout, classified under evaluation as `infrastructure` with `retryable: false`.
 
-值是秒数,或按租约角色给秒数并用 `default` 兜底;`0` 关闭:
+The setting accepts either a single integer number of seconds or a per-role mapping with a `default` fallback (`0` disables the timeout):
 
 ```json
 "placement": {"placement_timeout_s": {"default": 1800, "train": 7200, "heval": 7200}}
 ```
 
-优先级 **单元 > run > site > 平台默认**,和其它 placement 字段一样:单元自己的
-`options.placement_timeout_s` 整块优先(写了就全部算它自己的);run 的 `placement` 段补没写的单元;
-再往下是 run 的 `task_setup.options.overrides.placement_timeout_s`(旧名 `queue_timeout_s`,
-单个秒数),然后是 site profile 的 `placement_timeout_s`,最后是默认值。同一层里没点名的角色用该层的
-`default`,该层没有 `default` 才落到下一层。和其它字段不同,它对所有后端生效(不只 rjob 系):
-`ComputeBackendResolver` 在构造后端前把它从 options 里取走交给网关。0 卡(CPU)和有卡(GPU)
-租约都受它约束。
+Precedence is **unit > run > site > platform default**, matching all other placement fields: a unit's own `options.placement_timeout_s` wins as an atomic block if present; run-level `placement` fills in units that omit it; below that sits `task_setup.options.overrides.placement_timeout_s` (legacy alias `queue_timeout_s`, scalar seconds), followed by `placement_timeout_s` in the site profile, and finally the platform defaults. Within any map layer, roles not explicitly named fall back to that layer's `default`, dropping to the next layer only when `default` itself is absent. Unlike `rjob`-specific fields, `placement_timeout_s` applies across **every** compute backend: `ComputeBackendResolver` extracts it from backend options and hands it to the gateway prior to constructing the backend. Both 0-GPU (CPU) and GPU-bearing leases are governed by it.
 
-`examples/config_fragments/rjob_avoid_nodes.json`、`rjob_avoid_failed_nodes.json`、
-`rjob_cpu_shared_pool.json` 现在只写这一段;原来按 run 形状分出的 `*_layer`、`*_osworld`
-变体已删除,`replacements.json` 指向它们的替代。
+`examples/config_fragments/rjob_avoid_nodes.json`, `rjob_avoid_failed_nodes.json`, and `rjob_cpu_shared_pool.json` now contain just this top-level `placement` block; legacy topology-specific variants (`*_layer`, `*_osworld`) have been removed, with `replacements.json` pointing to their unified replacements.
 
-## Compute worker 与任务准备插件
+## Compute worker and task setup plugins
 
-`examples/run_configs/rsibench_gpqa_configured.json` 展示相同入口如何启动远端 GPQA（其余四项任务同理，见 `examples/run_configs/README.md`）。用 `scripts/launch_example.py <example> <run_id>` 绑定站点（默认读本机的 `$XDG_CONFIG_HOME/multivac-rsi/site.json`，要指定别的才加 `--site <路径>`）：它填写新 `run_dir`、可从 worker 到达的 `gate.advertise_host` 与站点资产位置。该示例面向现有 H 集群环境；不是任意机器都可运行的默认配置。控制端启动命令仍是 `multivac-rsi-run config.json`。
+`examples/run_configs/rsibench_gpqa_configured.json` illustrates how the same entry point launches remote GPQA runs (and likewise for the other four reproduction tasks; see `examples/run_configs/README.md`). Bind site settings with `scripts/launch_example.py <example> <run_id>` (which reads `$XDG_CONFIG_HOME/multivac-rsi/site.json` by default; pass `--site <path>` only to override): it populates a fresh `run_dir`, a worker-reachable `gate.advertise_host`, and site asset paths. This example targets the existing H-cluster environment rather than serving as a portable zero-config default for arbitrary machines. On the controller, the launch command remains `multivac-rsi-run config.json`.
 
-`--patch startup_node` 让运行记录启动节点，`--from-node SOURCE_RUN_ID` 从已记录的节点开始新运行（`docs/RUN_NODES.md`）。站点的 `storage` 上限会写入运行配置，可用空间低于下限时拒绝启动（`docs/STORAGE.md`）。
+Passing `--patch startup_node` records a startup node for the run, while `--from-node SOURCE_RUN_ID` branches a new run from a previously recorded node (`docs/RUN_NODES.md`). Site `storage` thresholds are written into the resolved run configuration, refusing launch whenever free disk space falls below the configured floor (`docs/STORAGE.md`).
 
-H 集群当前目录约定为 `/mnt/shared-storage-user/account/rsi/source/` 保存源码及原始资产，`/mnt/shared-storage-user/account/rsi/runs/` 保存实验。每次运行选一个全新的 `runs/<run-id>`。样例的 `compute.options.rsi_host_root` 使用 `{run_dir}`，使 rjob worker 的共享目录也创建在本次运行内；`transfer_temp_root` 使用 `{run_dir}/transfer_temp`。rjob 适配器从配置的 Host GPFS 路径生成同一目录的 mount URI；其他 GPFS 映射可显式配置 `rsi_gpfs_prefix`。准备实验时不要复用旧 `run_dir`，也不要把运行输出写入 `source/`。
+On the H cluster, the directory convention places source trees and raw assets under `/mnt/shared-storage-user/account/rsi/source/` and experiment runs under `/mnt/shared-storage-user/account/rsi/runs/`. Every run must use a brand-new `runs/<run-id>` directory. Example configurations set `compute.options.rsi_host_root` to `{run_dir}` so shared directories for `rjob` workers are created inside that run directory, and set `transfer_temp_root` to `{run_dir}/transfer_temp`. The `rjob` adapter derives mount URIs for the same directory from the configured Host GPFS path; non-default GPFS mappings can set `rsi_gpfs_prefix` explicitly. Never reuse an old `run_dir` when preparing an experiment, and never write run outputs into `source/`.
 
-若希望启动配置和控制进程日志也直接放进本次运行目录，可先在新目录放置 `launch.json`，以及 `controller.stdout.log`、`controller.stderr.log` 两个日志文件，再以 `multivac-rsi-run <run_dir>/launch.json` 启动。平台只允许这三种预置文件；发现预算账本、权威快照、workspace 或其他先前状态时拒绝重启，避免重置旧运行。Agent worker 实际只挂载后端新建的 `run_dir/rsi-*` 子目录，看不到同级的控制日志和私有评测目录。
+To keep the launch configuration and controller process logs self-contained inside the run directory, pre-create only `launch.json`, `controller.stdout.log`, and `controller.stderr.log` inside the fresh directory before running `multivac-rsi-run <run_dir>/launch.json`. Those three pre-existing filenames are the only ones permitted; if the platform detects a budget ledger, authoritative snapshot, workspace, or any other prior state, it refuses startup rather than risking an accidental reset of a previous run. In practice, the Agent worker mounts only the backend-created `run_dir/rsi-*` subdirectory and cannot see sibling controller logs or private evaluation directories.
 
-Agent 的 `worker.image` 显式使用 digest pin；`resources` 只接受 CPU、内存、磁盘，初始研究 Agent worker 保持零 GPU。训练资源由 Agent 通过 Gate 另外申请。`python` 是 worker 中的解释器名称或路径；不会默认复制控制端解释器。`runtime_source_root` 可选，指定包含 `src/multivac_rsi` 的已审核源码，由现有平台运行时传输机制校验并安装。没有设置时使用镜像中的平台版本，部署者须确认版本兼容。
+The Agent's `worker.image` must be digest-pinned; `resources` accepts CPU, memory, and disk only, keeping the initial research Agent worker at zero GPUs. Training GPUs are requested separately by the Agent through the `Unified Gate`. `python` specifies the interpreter name or path inside the worker container and never defaults to copying the controller's interpreter path. Optional `runtime_source_root` points to an audited checkout containing `src/multivac_rsi`, verified and installed into the worker by the protected runtime transfer mechanism; when omitted, the platform version baked into the worker image is used and the operator is responsible for version compatibility.
 
-`gate.listen` 接受端口 0，由系统分配实际端口；`advertise_host` 必须是 worker 可到达的控制端地址。TCP Gate 令牌在本次进程内生成，通过执行通道传给 worker，不写入启动快照。它属于 Agent 平台访问身份；调度器凭据留在后端。控制端不依赖 Unix socket。当前 TCP 没有 TLS，应使用受信网络或由部署环境提供加密通道。
+`gate.listen` accepts port `0` for OS-assigned ephemeral ports, while `advertise_host` must be a controller address reachable from the worker. The TCP Gate token is generated fresh in-memory per run and delivered to the worker over the execution channel without ever being written into launch snapshots. It represents the Agent's platform access identity; scheduler credentials remain strictly inside the backend. The controller itself does not depend on Unix sockets. Because the TCP transport currently runs without built-in TLS, run over a trusted network or an encrypted tunnel provided by the deployment environment.
 
-`worker.tool_gate_transport` 选择工具怎样访问 Gate，默认 `unix_relay`。worker runner 在本机打开私有 Unix socket，转发进程在内存中持有上游的 Agent 令牌；shell 工具只继承 socket 地址，不需要令牌变量，也不需把令牌写入 wrapper 或 shell profile。所有调用仍进入同一个 Host Gate 的授权、预算与 Monitor 路径；转发不主动发起任何研究操作，并保留交互协议。显式 `direct` 沿用工具直接访问 TCP 的旧方式，要求 Harness 正确传递令牌。未知方式或缺少 Unix socket 能力时拒绝进入 Harness，不自动降级。Unix socket 的目录/节点权限分别为 0700/0600；这与 worker 内的用户身份隔离能力是两件事。
+`worker.tool_gate_transport` controls how tools inside the worker reach the `Unified Gate`, defaulting to `unix_relay`. The worker runner opens a private local Unix domain socket while an in-memory relay holds the upstream Agent token; shell tools inherit only the local socket path, requiring neither token environment variables nor wrapper scripts or shell profiles containing secrets. Every call still traverses the exact same Host Gate authorization, budget, and Monitor pipeline; the relay never initiates research actions on its own and preserves the interactive protocol. Setting `direct` explicitly retains legacy direct-TCP access from tools, requiring the Harness to forward the token variable cleanly. Unknown transport modes or environments lacking Unix domain socket support are refused prior to entering the Harness without silent fallback. Directory and socket permissions on the Unix relay are `0700` and `0600` respectively; note that filesystem permissions inside the container are distinct from multi-user UID isolation inside the worker.
 
-DSH 的实际 subprocess 层会删除继承变量名含 KEY/PASSWORD/SECRET/TOKEN 的值，因而只验证 SDK 进程收到令牌不足以证明 shell 接通。转发已有真实 DSH SDK 的纯基础设施测试：脚本 driver 返回一次 shell 工具调用，工具不持有 Gate/模型令牌，完成一次经认证的测试 Gate `ping`。此证据只验证工具接入，不证明真实模型自主研究或五轮复现。当前已经运行的 Gemini 会话继续使用其原配置和 Agent 自行生成的 wrapper，不在运行中替换平台代码。
+Because DSH's subprocess layer strips inherited environment variables whose names contain `KEY`, `PASSWORD`, `SECRET`, or `TOKEN`, verifying merely that the SDK parent process received a token does not prove shell tools can talk to the Gate. `unix_relay` is backed by a live DSH SDK infrastructure test: a scripted driver emits a shell tool call holding neither Gate nor model tokens and completes an authenticated test Gate `ping`. That evidence verifies tool connectivity only — not autonomous model research or five-task reproduction. Any already-running Gemini sessions continue under their original launch configuration and Agent-authored wrappers without hot-patching platform code mid-run.
 
-已安装 DSH SDK/runtime 的 Unix 环境可运行 `python scripts/probe_dsh_gate_transport.py /tmp/my-new-gate-probe`；路径必须全新且足够短以容纳 Unix socket。该工具使用脚本 HTTP driver 和独立测试 Host，输出 `probe_receipt.json`。它用独立 HOME 和 shell 启动环境，防止既有研究 Agent 的 shell profile 污染测试。安装了 SDK 不代表此检查必然通过，配置检查也不会自动执行它。
+On Unix environments with the DSH SDK and runtime installed, run `python scripts/probe_dsh_gate_transport.py /tmp/my-new-gate-probe` (using a nonexistent, sufficiently short path for the Unix socket filename limit). Using a scripted HTTP driver and a standalone test Host, the probe writes `probe_receipt.json` under an isolated `HOME` and clean shell startup environment so pre-existing Agent shell profiles cannot taint the check. Having the SDK installed does not guarantee the probe will pass, and `--check` does not invoke it automatically.
 
-任务准备代码通过已安装 entry point 接入：
+Task setup code integrates through installed entry points:
 
 ```toml
 [project.entry-points."multivac_rsi.task_setups"]
 my-task = "my_package.setup:setup_factory"
 ```
 
-配置选择 `task_setup.plugin="my-task"`，`task_setup.options` 传给 factory；不接受任意 Python 导入路径。插件实现 `TaskSetup`：
+Configuration selects `task_setup.plugin="my-task"` and passes `task_setup.options` to the factory; arbitrary Python import paths are rejected. A plugin implements `TaskSetup`:
 
-1. `prepare_package(package)` 返回最终任务包，发生在权威配置冻结前。
-2. `prepare_agent(host, package)` 返回只含 Agent 可见资产的 staging 目录。本地 transport 必须直接准备 `host.workspace`。
-3. `bind_worker(host, package, compute, lease)` 在 worker 就绪后、Agent 进程启动前绑定固定 evaluator、引用模型与候选空间。使用 `evaluation_binding="worker_ready"` 时，Host 延迟创建 Broker；插件必须完成绑定，否则拒绝启动 Agent。普通任务可声明 `"startup"`。
-4. `close(host)` 回收插件自己的资源；初始化失败时 host 可能为 None。平台另负责 Host 与 worker 租约的关闭。
+1. `prepare_package(package)` returns the finalized `TaskPackage` prior to freezing authoritative run configuration.
+2. `prepare_agent(host, package)` returns a staging directory containing exclusively Agent-visible assets. Under `local_process` transport, it must populate `host.workspace` directly.
+3. `bind_worker(host, package, compute, lease)` binds fixed evaluators, reference models, and candidate staging once the worker lease is ready and before the Agent process launches. When `evaluation_binding="worker_ready"` is declared, the Host defers Broker creation and refuses to start the Agent unless the plugin completes binding. Simpler tasks may declare `"startup"`.
+4. `close(host)` releases resources owned by the plugin itself (`host` may be `None` if initialization failed early). The platform separately closes Host services and worker leases.
 
-插件可额外实现 `finalize(host, package, report)`，在 Agent 返回会话报告后执行启动前确定的固定收尾协议，返回含布尔 `ok` 的报告。它不能替 Agent 选择候选或编排下一轮研究。初始化或 transport 抛出异常时不会执行 finalize；`close` 仍负责清理。收尾失败使总报告失败，即使 Agent 本身正常退出。未实现该方法的现有插件保持原行为。
+A plugin may optionally implement `finalize(host, package, report)` to run a fixed, pre-declared post-session protocol after the Agent returns its session report, returning a report dict containing boolean `ok`. It must never select a candidate on the Agent's behalf or orchestrate another research iteration. `finalize` is skipped if initialization or transport raises an exception (`close` still runs for cleanup). A `finalize` failure marks the overall run report failed even when the Agent process itself exited cleanly. Existing plugins omitting `finalize` retain their current behavior.
 
-受信任任务插件通过 `host.evaluation_session()` 读取已绑定的 Broker，未绑定时返回 `None`。`broker.selected_attempt_id` 是只读选择状态；`selected_payload_path()` 只返回 Agent 已经通过 `request_final` 选择的候选，没有选择时明确失败，不隐式选择最近一次评测。该 Host 服务不属于 Agent RPC 接口，不能把 Broker 或其私有信息投影给 Agent。
+Trusted task plugins inspect the bound Broker via `host.evaluation_session()`, which returns `None` before binding. `broker.selected_attempt_id` exposes read-only selection state, and `selected_payload_path()` returns a path only for a candidate explicitly finalized by the Agent via `request_final`, failing explicitly when no selection exists rather than implicitly picking the latest attempt. This Host service is excluded from the Agent RPC surface and must never project the Broker or private scoring state to the Agent.
 
-最终选择必须显式提供`attempt_id`，CLI的`--attempt-id`为必填；Broker不再默认
-选择最近一次评测。`eval.status`提供安全的`selected_attempt_id`，不会因此把反馈
-标为已读。尝试次数上限限制新评测提交；Agent可以按自己写出的continuation
-继续比较反馈和选择最终候选，不允许新增评测。达到次数上限且已读反馈、已选择
-候选后会话收尾；主动停止但没有选择时返回`selection_missing`。时间/总预算截止
-仍然严格终止会话，Runner不会把没有选择的超时会话报告为成功。Host不填补缺失
-的续轮指令，也不挑选候选。
+Final candidate selection requires an explicit `attempt_id` (`--attempt-id` is mandatory on the CLI); the Broker no longer defaults to the most recent evaluation. `eval.status` safely reports `selected_attempt_id` without prematurely marking unread feedback as read. Reaching the maximum evaluation attempt limit blocks new submissions while still allowing the Agent, following its own continuation state, to compare previously returned feedback and submit final selection without running new evaluations. Once the attempt cap is reached, feedback has been read, and a candidate is selected, the session concludes cleanly; stopping voluntarily without a selection returns `selection_missing`. Wall-clock and total budget deadlines terminate the session strictly, and the Runner never reports an unselected timed-out session as successful. The Host never synthesizes missing continuation prompts or picks candidates.
 
-这些是可信控制端插件，不是 Agent 可改脚本。插件只做固定环境准备和协议绑定，不主动评分或编排研究下一轮。GPQA 插件的公开模型复制、trainer、共享挂载和评分器绑定已从旧 launcher 迁出；旧脚本已删除。该插件当前要求 rjob 分配的共享 RSI 目录，换物理环境需替换/适配任务准备插件。其他远端任务也须确保 evaluator 使用同一冻结候选来源；默认 staging 并不会自动把远端写入同步回 Host workspace。
+Task setups are trusted controller-side plugins, not Agent-editable scripts. They perform deterministic environment staging and protocol binding without initiating scoring or steering research turns. Public model copying, trainer wiring, shared mounts, and scorer binding for GPQA have migrated into its `TaskSetup` plugin, and legacy launcher scripts have been deleted. That GPQA plugin currently assumes an `rjob`-allocated shared RSI directory; moving to a different physical cluster requires adapting or replacing the `TaskSetup` plugin. Other remote tasks must likewise ensure the evaluator reads from the exact frozen candidate source, as default staging does not automatically sync remote worker writes back to the Host workspace.
 
-本示例沿用 Gemini 3.8 Flash driver，与 MiniCPM target 分开。用户本地 serve 可以通过 `driver.kind/base_url/model` 替换，且无需改 worker 生命周期；可达性和实际工具调用能力仍需实跑验证。代理通过 `agent.env` 显式配置，不从 Host 的环境自动继承。示例没有实际调用模型，配置检查不证明五轮研究闭环。
+The GPQA example uses a Gemini 3.8 Flash driver decoupled from the MiniCPM target model. You can swap in a local model server via `driver.kind`, `driver.base_url`, and `driver.model` without changing the worker lifecycle, though network reachability and live tool-calling fidelity must still be verified in an actual run. HTTP proxies are configured explicitly through `agent.env` rather than inherited implicitly from the Host environment. Checking the example configuration invokes no live model and does not constitute proof of a five-iteration closed research loop.
 
-`driver.api_key_env` 指控制端的凭据来源变量。配置入口读取后，使用内部的 `RSI_AGENT_DRIVER_API_KEY` 传入 worker，再交给所选 Harness。原始自定义变量名不会被复制到 worker；网关继续过滤保留的 `OPENAI_*` 执行变量。快照只保存来源变量名，值不写入配置。该内部变量仍属于 driver，不能替代调度器或 evaluator 凭据。
+`driver.api_key_env` names the credential source environment variable on the controller. After reading its value, the configured entry point passes it into the worker under the internal variable `RSI_AGENT_DRIVER_API_KEY` and hands it to the selected Harness. The caller's custom variable name is not copied into the worker, and the gateway continues filtering reserved `OPENAI_*` execution variables. Snapshots record only the source variable name, never the secret value. That internal variable belongs strictly to the Agent driver and cannot substitute for scheduler or evaluator credentials.
 
-配置入口同时从 Host 冻结的 RunIntent 注入 `agent_owned` 与停止规则。Runner 使用这份控制配置选择自主循环和次数/时间/自主停止模式；工作区 inventory 是提示投影，改它不能切回旧的 Host 续提示循环或改变生效停止规则。旧 Host 循环及其 inventory 回退已删除；直接 runner 调用也不支持 Host 研究控制。
+The configured entry point also injects `agent_owned` ownership and authoritative stop rules from the Host-frozen `RunIntent`. The Runner uses this control configuration to drive the autonomous loop and enforce attempt, deadline, or self-stop modes; the workspace inventory file is an informational prompt projection, and modifying it cannot revert execution to the deleted legacy Host prompt-replay loop or alter effective stop criteria. Neither the configured entry point nor direct runner invocation supports Host-driven research control.
 
-## 原生会话证据
+## Native session evidence
 
-`agent.evidence` 接受 `native_trace="disabled"|"optional"|"required"` 和正整数 `max_bytes`，`max_bytes` 默认 64 MiB。**`native_trace` 不写时的默认值跟随引擎声明**（`multivac_rsi.agent_process.agent_evidence_spec`）：声明了 `native_trace_export` 的引擎默认 `required`，没声明的默认 `optional`。两头都有理由：一个以证据为产物的平台不该在引擎本可以导出的情况下安静地跑完一个没有 Agent 自身轨迹的运行；但不声明导出的引擎上 `required` 会在进入研究会话前被拒，一刀切的 `required` 会让这类引擎根本跑不起来。内置五个引擎全都声明了 `native_trace_export`，所以它们在不写时都是 `required`；弱一点的那个值留给确实无法导出轨迹的引擎（仓内或仓外）。`AgentEvidenceSpec` 这个 dataclass 自身的字段默认仍是 `optional`——那是代码里手上没有引擎时构造出来的 spec 拿到的值，不是配置运行读到的默认。只有正式复现示例和证据留存示例显式 required：前者是 `examples/task_packages/five_reproduction_registry.json` 所列五个任务的 `examples/run_configs/<task>_configured.json`，后者是把两份归档摘要写入 `docs/evidence` 的 `examples/minimal_agent_loop`；其余示例均显式写 optional，导出失败不使运行失败——但**会被记下来**：`native_trace_retained` 轨迹行带 `ok: false`、`mode`（这次会话跑的策略）和 `error_type`/`reason`，`agent_process/report.json` 的 `native_evidence` 带同一份回执（含 `error` 文本），`control/result.json` 的 `evidence.native_trace` 给出 `retained`、`sessions_missing_trace` 和每个会话一行。在这之前 `optional` 下丢掉 Agent 自身轨迹完全不算失败、也没有任何地方说，aisle-color4targets-smoke-20261118a 和 aisle-color001-gen5cont-20261118a 就是这样跑的。调用者不能用 `agent.env` 覆盖这一控制配置。required 要求 Harness 声明 `native_trace_export` 并实现 `trace_sources(session_id)`；不支持时在进入研究会话前拒绝。`native_checkpoint` 同理：Harness 类声明 `native_checkpoint_export`（与 `native_trace_export`、`prompt_delivery` 一样逐引擎声明，见 `multivac_rsi.harness_engine`；内置五个引擎中只有 DSH 声明），Worker 只对声明了它的引擎导出、Host 只对声明了它的引擎留存 checkpoint，平台不再按引擎名判断。未声明的引擎上 `native_checkpoint="required"` 在 `--check-only`/启动前拒绝（含分层的下层 run）；`optional` 时不尝试导出，留存回执与 `native_checkpoint_retained` 轨迹行记为 `status: not_applicable`（引擎不导出 native checkpoint），不是留存失败。
+`agent.evidence` accepts `native_trace="disabled"|"optional"|"required"` and a positive integer `max_bytes` (defaulting to 64 MiB). **When `native_trace` is omitted, its effective default follows the engine declaration** (`multivac_rsi.agent_process.agent_evidence_spec`): engines declaring `native_trace_export` default to `required`, whereas engines without it default to `optional`. Both halves of this rule are deliberate: an evidence-producing platform should never quietly finish a run missing the Agent's own native trajectory when the engine was capable of exporting it, yet forcing a blanket `required` on an engine lacking export support would refuse every run before entering the research session. Because all five built-in engines declare `native_trace_export`, omitting the field defaults to `required` on every built-in engine, reserving the weaker default for in-tree or external engines that genuinely cannot export traces. Note that the field default on the `AgentEvidenceSpec` dataclass itself remains `optional` for programmatic callers constructing a spec without an engine in hand — configured runs always resolve through `agent_evidence_spec`. Among repository examples, only the five formal reproduction configs listed in `examples/task_packages/five_reproduction_registry.json` (`examples/run_configs/<task>_configured.json`) and `examples/minimal_agent_loop` (which writes archived digests into `docs/evidence`) set `required` explicitly; other examples explicitly set `optional` so export failures do not fail the run — **while still recording every failure**: the `native_trace_retained` trajectory entry logs `ok: false`, `mode`, and `error_type`/`reason`, `native_evidence` in `agent_process/report.json` carries the matching receipt (including `error` text), and `evidence.native_trace` in `control/result.json` reports `retained`, `sessions_missing_trace`, and a per-session breakdown. Previously, dropping native traces under `optional` neither failed nor left any diagnostic record (as happened in `aisle-color4targets-smoke-20261118a` and `aisle-color001-gen5cont-20261118a`). Callers cannot override `agent.evidence` via `agent.env`. `required` checks that the Harness declares `native_trace_export` and implements `trace_sources(session_id)`, refusing before the research session starts if unsupported. `native_checkpoint` follows the exact same engine-declared pattern: Harness classes declare `native_checkpoint_export` alongside `native_trace_export` and `prompt_delivery` (see `multivac_rsi.harness_engine`; among the five built-in engines, only DSH declares it), so the Worker exports and the Host retains checkpoints solely according to engine capability rather than hardcoded engine-name checks. Setting `native_checkpoint="required"` on an engine without `native_checkpoint_export` fails during `--check-only` and pre-launch checks (including nested lower-layer runs); under `optional`, no export is attempted and both the retention receipt and `native_checkpoint_retained` trajectory row record `status: not_applicable` rather than a retention failure.
 
-Harness adapter 声明当前会话的 JSONL/zstd JSONL 来源及标签。DSH 使用其 SDK 事件文件及对应原生 session 文件；exporter 不扫描整个 profile。Worker 在 Harness 结束后导出，按已知进程凭据和凭据字段脱敏，记录来源/保留字节摘要、行数、engine/session。Host 在同一 Compute lease 释放前取回并验证，再保存到 `agent_process/native_trace`（目录 0700、文件 0600）；Monitor 记录摘要与 session 的关联。上限覆盖解压源与保留数据，不能通过截断获得“完整”标记。
+Each Harness adapter declares the JSONL or zstd-compressed JSONL source files and labels for the active session. DSH exports only its SDK event file and matching native session file without scanning the entire user profile. After the Harness exits, the Worker exports and redacts traces against known process secrets and credential fields, recording digests of source and retained bytes, line counts, engine ID, and session ID. Before releasing the compute lease, the Host retrieves and verifies the archive, stores it under `agent_process/native_trace` (directory mode `0700`, file mode `0600`), and logs digest-to-session linkage in the Monitor. `max_bytes` governs both uncompressed source files and retained archives; truncated files are never marked complete.
 
-**控制端停止（SIGTERM）。** 会话自身的导出在会话结束时才运行，而停止会先释放 lease：`aisle-pka-smoke-20261117c` 在 Agent 第一个 DSH 轮次进行 17 分钟时被停止，`agent_process/` 里既无记录也无轨迹。现在停止时，控制端在释放 lease 前，在会话旁边运行一次有界的 `multivac_rsi.runner.main --export-native-trace`（只读取会话的追加写文件，不启动 Harness、Gate 或模型，至多 180 秒），再执行与正常结束相同的留存，结果写入 `agent_process/native_trace/stop_export.json`；`agent_process/` 写入 `report.json`（`stop: controller_stop`，`host_authored: true`）、`stdout.log`（一行同样的主机记录：runner 自身的报告和输出随 lease 一起释放，取不回）和 `agent_session_end` 轨迹行。第二次信号仍立即终止。检查点（`native_checkpoint`）在停止时不另行导出，只采用运行中已拉取的快照。
+**Controller stop (`SIGTERM`).** Normal in-session trace export runs only when the session exits cleanly, whereas an external stop previously released the lease first: when `aisle-pka-smoke-20261117c` was stopped 17 minutes into the Agent's first DSH turn, `agent_process/` ended up with neither a report nor a trace. Now, upon receiving `SIGTERM` and before releasing the lease, the controller runs a bounded sidecar command `multivac_rsi.runner.main --export-native-trace` alongside the session (reading append-only session files only, without starting a Harness, Gate, or model, bounded to at most 180 seconds), performs standard Host retention, and writes the outcome to `agent_process/native_trace/stop_export.json`. Simultaneously, it writes `agent_process/report.json` (`stop: controller_stop`, `host_authored: true`), a single-line Host note in `stdout.log` (because the runner's own report and stdout vanish when the lease is released), and an `agent_session_end` trajectory entry. A second signal terminates immediately. Native checkpoints (`native_checkpoint`) are not exported during forced stop; only mid-run snapshots already pulled beforehand are kept.
 
-已知缺口：运行中的轨迹快照只在轮次结束时写入（`after_turn`，至多每 `stream_interval_s` 一次），所以一个很长的单一轮次在结束前没有快照；若停止时的导出也失败（例如 lease 已不可达），这样的会话仍会没有轨迹。`agent.evidence.live_stream_interval_s`（默认 20 秒，`0` 关掉，否则 5–300 的整数）管的是另一件事：dsh 和 pi 在轮次进行中按这个周期送出的流式块（pi 的会话文件在轮次中途就增长，这一点按代码注释，尚未实测），只给界面看，不是证据，补不上这个缺口（见 `docs/ACTIVITY.md` 的「turn 还没结束时：流式块」）。两个键分工：`stream_interval_s` 只管 `after_turn` 快照，含义和默认值 300 都没变。
+Known gap: mid-run trajectory snapshots are written only at turn boundaries (`after_turn`, throttled to at most once every `stream_interval_s`), so a single long-running turn has no snapshot until it finishes; if stop-time sidecar export also fails (for instance, because the lease node became unreachable), that session will still lack a native trace. `agent.evidence.live_stream_interval_s` (default `20` seconds, `0` to disable, otherwise an integer in `5..300`) governs something distinct: live streaming chunks pushed mid-turn by `dsh` and `pi` (where `pi`'s session file grows mid-turn per code comments, pending live verification) purely for UI observability rather than archival evidence, so it does not close this evidentiary gap (see `"Before a turn finishes: streaming chunks"` in `docs/ACTIVITY.md`). The two intervals remain separate: `stream_interval_s` governs `after_turn` archival snapshots exclusively, keeping its meaning and `300`-second default unchanged.
 
-required 导出或验证失败使运行报告失败，同时保留原始 Agent 报告；不会因日志缺失重开研究。optional 保存失败回执，disabled 不采集。原生文件的脱敏归档仍为 Host 私有证据，不是可直接交给 Agent/父层的安全重放投影。此功能不证明 Agent 无法篡改自身原生日志，跨层字段 ACL 仍需后续实现。
+Under `required`, any export or verification failure fails the overall run report while preserving the raw Agent session report, never reopening research automatically due to missing logs. `optional` retains a failure receipt; `disabled` collects nothing. Even after redaction, archived native trace files remain Host-private evidence rather than a sanitized replay projection safe to hand directly to an Agent or outer layer. Native trace retention does not prove an Agent could not tamper with its own local session files inside the worker, and cross-layer field-level ACLs remain future work.
 
-## 当前限制与验证
+## Current limitations and verification
 
-非空 `run_dir` 拒绝普通重启，避免覆盖旧证据或重置预算。入口现已提供
-`--resume <manifest.json>` 的显式 DSH checkpoint 续跑：验证原失败会话、
-固定启动配置、checkpoint 与保留工作区，再创建新 worker 延续同一研究会话。
-它要求 `compute_worker`、支持保留工作区恢复的后端及可验证 checkpoint；
-不支持 `local_process`，也不是重接仍在运行的旧 worker。恢复记录保存在
-`control/resumes`，原失败记录保留；已完成回执与累计预算不清零。
-`--check --resume` 验证恢复输入，不能证明后续真实运行一定成功。
-多 target 装配、live reconnect、多层 RSI 和五任务最终验收仍需继续。
+A non-empty `run_dir` refuses ordinary restarts to prevent overwriting prior evidence or resetting budgets. Explicit DSH checkpoint resumption is available via `--resume <manifest.json>`, which verifies the prior failed session, frozen launch configuration, native checkpoint, and preserved workspace before provisioning a fresh worker to continue the same research session. Resumption requires `compute_worker`, a backend supporting preserved-workspace recovery, and a verifiable native checkpoint; it does not support `local_process`, nor does it reattach to a still-running worker. Resume records are stored under `control/resumes` while preserving prior failure artifacts, completed evaluation receipts, and cumulative budget consumption. `--check --resume` validates resume inputs offline without guaranteeing that the subsequent live run will succeed. Multi-target wiring, live worker reconnect, multi-layer RSI, and final five-task reproduction sign-off remain ongoing work.
 
-相关检查覆盖路径解析、未知字段/transport 拒绝、凭据引用、显式插件加载、配置留存、一次真实 command evaluator 评分/最终选择、旧目录保护、包变换/worker 绑定顺序、资源与解释器传递、TCP 身份校验、错误清理及失败报告保真。测试中的 Agent transport 是脚本替身，仅证明装配，不证明模型自主性。
+Automated test coverage exercises path resolution, unknown-field and unknown-transport rejection, credential reference handling, explicit plugin loading, configuration retention, end-to-end command-evaluator scoring and final selection, non-empty `run_dir` protection, package transformation and worker-binding order, resource and interpreter forwarding, TCP Gate authentication, error cleanup, and failure-report fidelity. Agent transports in unit tests use scripted doubles that verify platform wiring rather than autonomous model capability.

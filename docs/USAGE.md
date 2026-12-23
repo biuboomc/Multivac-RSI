@@ -1,221 +1,185 @@
-# 使用文档
+# Usage Guide
 
-这一页是**怎么用**：装、自检、启动一次运行、看它、读分数、回收空间。
-外部使用者（自己的算力、自己的任务）从 [用户手册](USER_MANUAL.md) 开始：那一页按要做的事排，给的是不安装也能用的 `python3 -m multivac_rsi.…` 形式；本页给的是安装后的 `multivac-rsi-run` 等名字，两者是同一个入口，对照表在手册附录 A。
-读之前先知道两件事：
+This page covers **day-to-day operation**: installing, running self-checks, launching a run, inspecting it, reading scores, and reclaiming disk space.
+External users running on their own compute and custom tasks should start with the [User Manual](USER_MANUAL.md): that guide is organized by workflow and uses the zero-install `python3 -m multivac_rsi.…` invocation form, whereas this page uses installed console scripts such as `multivac-rsi-run`. Both invoke the exact same entry points; Appendix A of the manual provides the full cross-reference table.
+Keep two things in mind before proceeding:
 
-1. **有两个命令行，给两种人用。** `multivac-rsi` 是**Agent 侧**的——它只跟 Host 的
-   agent gate 说话（`RSI_AGENT_GATE`），从不直接调度器。`python -m multivac_rsi.runs`
-   和 `scripts/launch_example.py` 是**操作者侧**的。把两者混起来是最常见的误用。
-2. **发布说明和已知问题要先读。** 这一页只讲怎么操作，不讲哪些结论被证明了。
-   未被证明的部分在 [发布说明](RELEASE_NOTES.md)（9 条披露），
-   会遇到的缺陷在 [已知问题](KNOWN_ISSUES.md)（12 条）。
+1. **There are two CLIs for two distinct audiences.** `multivac-rsi` is **Agent-side** — it communicates exclusively with the Host's `Agent Gate` (`RSI_AGENT_GATE`) and never talks directly to the cluster scheduler. `python -m multivac_rsi.runs` and `scripts/launch_example.py` are **operator-side**. Mixing up the two is the single most common operational mistake.
+2. **Read the Release Notes and Known Issues first.** This page explains how to operate `Multivac-RSI`, not which scientific or systems claims have been proven. Unproven areas are disclosed in [Release Notes](RELEASE_NOTES.md) (9 disclosures), and known defects you may encounter are cataloged in [Known Issues](KNOWN_ISSUES.md) (12 items).
 
-## 1. 装与自检
+## 1. Installation and Self-Check
 
 ```bash
 pip install -e .[dev]
-python3 -m multivac_rsi.snapshot_metadata     # 生成 src/multivac_rsi.egg-info，不能省
+python3 -m multivac_rsi.snapshot_metadata     # generates src/multivac_rsi.egg-info; required
 python -m pytest
 ```
 
-`src/multivac_rsi.egg-info` 是 **gitignored** 的，所以一个新 checkout 或一份
-`git archive` 快照里都没有它。少了它，套件在收集阶段就中断，看起来像代码坏了
-——这是[已知问题](KNOWN_ISSUES.md)第 3 条。**不要**用 `pip install -e .` 去绕，
-用上面那条 `snapshot_metadata`。
+`src/multivac_rsi.egg-info` is **gitignored**, so neither a fresh checkout nor a `git archive` snapshot contains it. Without it, the test suite aborts during collection and looks as if the codebase is broken — this is item 3 in [Known Issues](KNOWN_ISSUES.md). Do **not** try to work around it with `pip install -e .`; run `snapshot_metadata` as shown above.
 
-## 2. 站点配置
+## 2. Site Configuration
 
-站点值（集群名、网关、存储根、镜像仓库、凭据文件路径）**不进仓库**。
-它们住在这台机器自己的一份 profile 里：`$XDG_CONFIG_HOME/multivac-rsi/site.json`
-（默认 `~/.config/multivac-rsi/site.json`，建议 0600）。
-配置文件里写的是占位符 `{site:NAME}`，启动时才绑定。
-模板是 `examples/sites/example.json`。
+Site-specific values (cluster names, gateways, storage roots, container registries, credential file paths) **never enter the repository**.
+They live in a machine-local profile at `$XDG_CONFIG_HOME/multivac-rsi/site.json` (defaulting to `~/.config/multivac-rsi/site.json`; mode `0600` is recommended).
+Run configurations contain `{site:NAME}` placeholders that are bound only at launch time.
+A template is provided at `examples/sites/example.json`.
 
-不给站点配置就预检，拒绝文本会点出缺的字段名：
+If you run preflight without a site profile, the rejection output names every missing site field:
 
 ```bash
-multivac-rsi-run examples/run_configs/<名字>.json --check
+multivac-rsi-run examples/run_configs/<name>.json --check
 ```
 
-`--check` 只验配置与任务包，不导入插件；`--check-plugins` 还会导入被选中的
-task/service 工厂并校验参数，但不构造服务。
-**`--check-only` 通过不代表运行起得来**——这是[已知问题](KNOWN_ISSUES.md)第 9 条，
-只改配置的提交也要跑一次真实启动。
+`--check` validates only the configuration and task package without importing plugins; `--check-plugins` additionally imports the selected task and service factories and validates their arguments without constructing live services.
+**Passing `--check-only` does not guarantee that a run will actually start** — this is item 9 in [Known Issues](KNOWN_ISSUES.md), so even configuration-only commits must be verified with a real launch.
 
-## 3. 启动一次运行
+## 3. Launching a Run
 
-两条路，用途不同：
+There are two launch paths for different purposes:
 
 ```bash
-# 操作者常用：从一个示例配置启动，自动做只读快照并记下 launch 输入
-python3 scripts/launch_example.py <示例名> <运行号>
+# Standard operator workflow: launch from an example config, creating a read-only snapshot and recording launch inputs
+python3 scripts/launch_example.py <example-name> <run-id>
 
-# 直接从一份配置启动（不做快照、不记 launch 输入）
-multivac-rsi-run <配置路径>
+# Launch directly from a config file (no snapshot, no recorded launch.json)
+multivac-rsi-run <config-path>
 ```
 
-`launch_example.py` 做的事值得知道：它用 `git archive HEAD` 把当前提交导出成一份
-**只读快照**（`chmod -R a-w`），把站点 profile 绑进去，把绑定结果记进
-`launch.json`，再从那份快照启动控制器。所以运行目录旁边会出现
-`platform-snapshot-<提交短号>`。常用参数：
+What `launch_example.py` does under the hood is worth knowing: it uses `git archive HEAD` to export the current commit into a **read-only snapshot** (`chmod -R a-w`), binds the site profile into the configuration, writes the bound result to `launch.json`, and starts the controller from that immutable snapshot. That is why a `platform-snapshot-<short-sha>` directory appears alongside the run directory. Common flags:
 
-| 参数 | 作用 |
+| Flag | Purpose |
 |---|---|
-| `--site` | 换一份站点 profile；默认是这台机器自己的那份 |
-| `--check-only` | 写出 `launch.json` 并跑 `--check-plugins`，不启动控制器 |
-| `--patch` | 合入 `examples/config_fragments/<名字>.json`，可重复，按给出顺序 |
-| `--parent-run` | 这次运行续的是哪一代已完成的运行 |
-| `--from-node` | 从某次运行记录的某个节点开始：`来源运行号[:节点]` |
+| `--site` | Use an alternate site profile instead of this machine's default profile |
+| `--check-only` | Write `launch.json` and run `--check-plugins` without starting the controller |
+| `--patch` | Merge `examples/config_fragments/<name>.json`; repeatable and applied in the order given |
+| `--parent-run` | Record which completed prior-generation run this run continues |
+| `--from-node` | Start from a specific recorded node of an earlier run: `source-run-id[:node]` |
 
-`multivac-rsi-run` 自己的参数：`--check`、`--check-plugins`、
-`--resume <清单>`（按原生检查点续跑，会重建一个 worker）、
-`--overlay <文件>`（JSON merge patch，可重复，按顺序合成一维片段）。
+`multivac-rsi-run` flags: `--check`, `--check-plugins`, `--resume <manifest>` (resume from a native checkpoint by reconstructing a worker), and `--overlay <file>` (JSON Merge Patch; repeatable, composed in order into a flat overlay).
 
-## 4. 看运行
+## 4. Inspecting Runs
 
-### 运行控制台（终端与网页是同一个）
+### Runs Console (Shared Terminal and Web Views)
 
 ```bash
-python -m multivac_rsi.runs                 # 终端控制台（curses）
-python -m multivac_rsi.runs --list          # 只打一次表就退出
-python -m multivac_rsi.runs --web           # 同一批事实的网页形态
+python -m multivac_rsi.runs                 # terminal console (curses)
+python -m multivac_rsi.runs --list          # print the table once and exit
+python -m multivac_rsi.runs --web           # web interface over the exact same facts
 ```
 
-网页上有四屏：`runs`（列表与某个运行的详情）、`tasks`（任务汇总）、
-`compare`（勾选的运行画在同一条轴上）、`storage`（卷的余量、store 的对象数、
-collect 的计划与取回）。详情里的 **“the journal itself”** 展开的是
-`monitor_trajectory.jsonl` 的原始行——每行自己的每个字段，按在文件中的位置编号，
-可以只看某一种事件，也可以从文件任意一端翻；终端里同一份东西在观察屏按 `J`。
+The web view provides four screens: `runs` (run list and per-run detail view), `tasks` (per-task summary), `compare` (checked runs plotted on a shared axis), and `storage` (volume headroom, store object counts, garbage-collection plans, and retrieval). Inside the detail view, **"the journal itself"** expands raw lines from `monitor_trajectory.jsonl` — displaying every field of each line numbered by its position in the file, filterable by event type and scrollable from either end of the file; in the terminal console, press `J` on the run-inspection screen for the same view.
 
-终端里的按键，就是它自己页脚那一行。列表屏：
+Terminal keybindings match the footer displayed at the bottom of each screen. On the list screen:
 
 ```
-enter 观察 · d 回收 · p 钉住 · P 保留 · g collect · G 取回 · s 排序 · t 分组
-  · / 过滤 · z 体积 · n 新建 · x 停止 · y 再来一次 · c 勾选 · C 比较 · T 任务
-  · w 网页 · ? 连接帮助 · r 重载 · q 退出
+enter inspect · d reclaim · p pin · P retain · g collect · G retrieve · s sort · t group
+  · / filter · z sizes · n new · x stop · y rerun · c check · C compare · T tasks
+  · w web · ? connect help · r reload · q quit
 ```
 
-观察一个运行时（`Enter` 进去）是另一行：
+When inspecting a single run (after pressing `Enter`):
 
 ```
-v 发生了什么 · J 原始轨迹 · b 花了什么 · l 环的位置 · m 测了什么
-  · d 回收 · p 钉住 · P 保留一个节点 · r 重载 · q 返回
+v what happened · J raw journal · b what was spent · l loop position · m what was measured
+  · d reclaim · p pin · P retain a node · r reload · q back
 ```
 
-`j`/`k` 或方向键移动，`/` 按运行名、任务或模型过滤。**`n` 是新建一次运行**，
-不是“跳到下一个匹配”——本文档此处长期写错，而按下去会打开启动对话框。
-过滤本身就是列表的筛选，没有“下一个匹配”这个键。
+Use `j`/`k` or the arrow keys to move and `/` to filter by run ID, task, or model. **`n` launches a new run** — it does *not* jump to the next filter match (earlier versions of this document misstated this, and pressing `n` opens the launch dialog). Filtering narrows the table directly; there is no "next match" key.
 
-**写操作是两个独立权限，默认都关**：
+**Write operations are gated behind two separate opt-in flags, both disabled by default**:
 
-| 参数 | 打开什么 |
+| Flag | What it enables |
 |---|---|
-| `--web-allow-release` | 让页面回收存储，走同一套守卫和同一句打字确认；不给就是只读 |
-| `--web-allow-launch` | 让页面启动、停止、重复运行。它花的是站点的算力，所以和回收**是分开的权限** |
-| `--web-behind-proxy` | 路径里不带密钥，交给前面做认证的代理；只绑回环 |
-| `--web-port` | 回环端口，默认 8765；SSH LocalForward 要用同一个端口 |
+| `--web-allow-release` | Allows the web UI to reclaim storage, enforcing the exact same guards and typed confirmation phrase as the terminal console; read-only when omitted |
+| `--web-allow-launch` | Allows the web UI to launch, stop, and rerun jobs. Because launching spends cluster compute, it is **a separate permission** from storage reclamation |
+| `--web-behind-proxy` | Omits the URL capability token when running behind an authenticating reverse proxy; binds exclusively to loopback |
+| `--web-port` | Loopback port (default `8765`); use the same port in SSH `LocalForward` |
 
-其他有用的：`--group {none,task,driver,agent}` 按任务 / 驱动 / harness 分组；
-`--sizes` 量每个运行占了多少、回收能释放多少（**它要读运行根下每个文件，要几分钟**）；
-`--quiet-s` 多久之内动过证据的运行不许回收。
+Other useful flags: `--group {none,task,driver,agent}` groups runs by task, driver model, or harness; `--sizes` measures total disk usage and reclaimable bytes per run (**this walks every file under the runs root and takes several minutes**); `--quiet-s` blocks reclamation of any run whose evidence files were touched within the specified window.
 
-### Monitor 控制台
+### Monitor Console
 
 ```bash
-multivac-rsi-monitor --runs-root <运行根> --port <端口>
+multivac-rsi-monitor --runs-root <runs-root> --port <port>
 ```
 
-**只读**。运行概览、最近动作、评测曲线与回执、改进阶梯图、预算与租约观测。
-只绑回环，远端用 SSH 隧道。细节见 [Monitor 控制台](MONITOR_CONSOLE.md)。
+**Read-only.** Displays run overviews, recent actions, evaluation curves and receipts, improvement step charts, and budget/lease telemetry. Binds strictly to loopback; access remote hosts over an SSH tunnel. See [Monitor Console](MONITOR_CONSOLE.md) for details.
 
-### 直接读运行目录
+### Reading a Run Directory Directly
 
-一个运行目录里值得知道的几处：
+Key files inside a run directory:
 
-| 路径 | 是什么 |
+| Path | Contents |
 |---|---|
-| `monitor_trajectory.jsonl` | 事件流。`event=="submit"` 的 `aggregate` 是**那一次提交的分数**（一个裸浮点数，不是字典）；`event=="method"` 的 `declared` 是 Agent 自己说的理由 |
-| `ledger.jsonl` | 账本，计费与记事 |
-| `compute_device.jsonl` | 租约与设备事件 |
-| `control/run_config.json` | 这次运行真正用的配置（绑定后的） |
-| `control/monitor_result.json` | 结局：`ok` / `stop` |
-| `control/layer/` | 分层运行的层记录：`activations.jsonl`、`versions/versions.jsonl`、`laps.jsonl`、`history.json` |
-| `agent_process/report.json` | 会话的 `stop` / `agent_stop` / `returncode` |
+| `monitor_trajectory.jsonl` | Event stream. On `event=="submit"`, `aggregate` is **that submission's score** (a bare float, not a dictionary); on `event=="method"`, `declared` records the Agent's self-reported rationale |
+| `ledger.jsonl` | Accounting ledger for resource billing and audit entries |
+| `compute_device.jsonl` | Compute lease and device lifecycle events |
+| `control/run_config.json` | Concrete configuration actually executed by this run (post-site-binding) |
+| `control/monitor_result.json` | Terminal run outcome: `ok` / `stop` |
+| `control/layer/` | Layer records for hierarchical runs: `activations.jsonl`, `versions/versions.jsonl`, `laps.jsonl`, `history.json` |
+| `agent_process/report.json` | Agent session report: `stop` / `agent_stop` / `returncode` |
 
-## 5. 读分数
+## 5. Reading Scores
 
-**三件事必须分清**，否则会把一个数读成另一个意思：
+**Three concepts must be kept strictly separate**, or one number will be misread as another:
 
-1. **gate 分**是改进侧看得见的那一套实例上的分，它会被反复提交。
-   它在 `monitor_trajectory.jsonl` 里 `event=="submit"` 的 `aggregate`。
-2. **留出分**是封存集合上的分，一次运行只出一次。
-   它在 `final_evaluation/selected/receipt.json` 的 `metrics` 里；
-   **ai4ai 这个任务例外，它在 `formal_evaluation/selected/`**——
-   按 `final_evaluation` 去 find 会找不到，看起来像「没有分数」。
-   同目录的 `baseline-solver/receipt.json`（或 `artifact_provenance.baseline`）
-   是**同一次运行内重测的基线**，和留出分是可比的。
-3. **gate 好不代表留出好。** 在 `epfl6` 的配对对照里，gate 更好的那一臂留出更差，
-   两个名次完全相反。所以不要把 gate 上的改善说成任务上的改善。
+1. **The gate score** is the score on the split visible to the improvement loop and is submitted repeatedly.
+   It lives in `monitor_trajectory.jsonl` under `aggregate` on `event=="submit"` records.
+2. **The held-out score** is the score on the sealed split and is produced at most once per run.
+   It lives under `metrics` in `final_evaluation/selected/receipt.json` — **except for `ai4ai`, where it lives under `formal_evaluation/selected/`** (searching only for `final_evaluation` will miss it and make the run appear unscored).
+   Alongside it in the same directory, `baseline-solver/receipt.json` (or `artifact_provenance.baseline`) is **the baseline re-evaluated within the exact same run**, making it directly comparable to the held-out score.
+3. **A higher gate score does not imply a higher held-out score.** In the `epfl6` paired control experiment, the arm that scored higher on the gate scored lower on the held-out split, reversing the ranking completely. Never report an improvement on the gate split as an improvement on the underlying task.
 
-**分层运行要读两层**：顶层 `control/monitor_result.json` 说的是**父层会话**，
-真正的研究运行在 `children/l001-*/run/` 下，它有自己的
-`control/monitor_result.json`。父层 `ok: false` 和下层 `ok: true` 同时成立是可能的，
-而且发生过。
+**For layered runs, check both levels**: the top-level `control/monitor_result.json` reports the outcome of the **parent layer session**, whereas the actual base research run lives under `children/l001-*/run/` with its own `control/monitor_result.json`. It is entirely possible — and has occurred in practice — for the parent layer to end with `ok: false` while the child run finishes with `ok: true`.
 
-**报分数一定要带尺度。**已经量过的：`epfl6` 留出的 seed 间散布是 **0.0775**
-（所以每臂 3 个 seed 时，两臂差值的标准误约 0.065，比这小的效应分辨不了）；
-ai4ai 留出 413 个样本，单次准确率的标准误约 **0.024**。
+**Always report scores alongside their measurement scale.** Empirically measured benchmarks: on `epfl6`, the held-out inter-seed spread is **0.0775** (so with 3 seeds per arm, the standard error of a two-arm difference is roughly `0.065`, making smaller effects unresolvable); on `ai4ai`, the held-out split has 413 examples, giving a single-run accuracy standard error of roughly **0.024**.
 
-## 6. 回收存储
+## 6. Reclaiming Storage
 
-在运行控制台里按 `d`，或者给网页加 `--web-allow-release`。两条路走同一套守卫和
-同一句打字确认。`--quiet-s` 之内动过证据的运行不会被回收。
-用 `--sizes` 先看回收能释放多少（它会读整棵树，慢）。
-上限与策略见 [存储上限与回收](STORAGE.md)。
+Press `d` in the runs console, or start the web console with `--web-allow-release`. Both paths enforce the exact same safety guards and require typing the same confirmation phrase. Any run whose evidence was modified within `--quiet-s` is protected from reclamation.
+Pass `--sizes` first to inspect how much space reclamation would free (slow, as it walks the entire directory tree).
+For storage quotas and retention policies, see [Storage Caps and Reclamation](STORAGE.md).
 
-## 7. 会撞上的几件事
+## 7. Common Pitfalls
 
-| 现象 | 真正的原因 |
+| Symptom | Actual Cause |
 |---|---|
-| 套件在收集阶段中断，像代码坏了 | 新 checkout / 快照里没有 `src/multivac_rsi.egg-info`（已知问题 3）。跑 `python3 -m multivac_rsi.snapshot_metadata` |
-| `--check-only` 过了但运行起不来 | 预检不导入引擎，引擎会当场拒的配置它放得过（已知问题 9） |
-| 运行以 `transport_lost` 结束 | 会话一直在写心跳但传输被远端切断。**原因仍不明**，已排除配置超时和通道空闲（已知问题 12）。这和 `missing_session_report`（会话从没说过话）是两件事 |
-| 运行以 `missing_session_report` 结束 | 会话没有写出任何报告，连心跳也没有 |
-| 一圈循环被整个跳过，一行都没记 | 这个循环只声明了 `nobody` 和 Agent，没有排好的工作（已知问题 10） |
-| 轨迹里的列表只有 8 项 | 日志把列表字段截到 8 项，现在会同行写 `truncated_fields` 说明真实条数；**2026-11-11 之前**写下的行没有这个字段，那样的八项仍然有歧义（已知问题 6） |
-| 失败记录里没有异常消息 | 这是故意的（已知问题 11） |
-| 提交被推送钩子挡下 | 被推送的提交里有站点值。先跑 `python3 -I scripts/site_leak_check.py` |
+| Test suite aborts during collection as if code is broken | Fresh checkout or snapshot lacks `src/multivac_rsi.egg-info` (Known Issue 3). Run `python3 -m multivac_rsi.snapshot_metadata` |
+| `--check-only` succeeds, yet the run fails immediately on launch | Preflight does not import execution engines, letting configurations through that the engine rejects on startup (Known Issue 9) |
+| Run terminates with `transport_lost` | The session was actively writing heartbeats when the transport connection was severed remotely. **Root cause remains unknown**, though configured timeouts and channel idle limits have been ruled out (Known Issue 12). Distinct from `missing_session_report` (where the session never spoke at all) |
+| Run terminates with `missing_session_report` | The session wrote no report whatsoever — not even a single heartbeat |
+| An entire loop lap is skipped without logging a single line | That loop declared only `nobody` and the Agent, with no scheduled work (Known Issue 10) |
+| A list field in the trajectory contains exactly 8 items | The logger truncates list fields to 8 elements and now writes `truncated_fields` on the same record with the true length; records written **before 2026-11-11** lack `truncated_fields`, so 8-element lists in older logs remain ambiguous (Known Issue 6) |
+| Failure records contain no exception message | Intentional redaction by design (Known Issue 11) |
+| Commit rejected by the push hook | One or more pushed commits contain site-specific values. Run `python3 -I scripts/site_leak_check.py` locally first |
 
-## 8. 分层运行的 Agent 侧命令
+## 8. Agent-Side Commands for Layered Runs
 
-一个上层 Agent 看自己和下层，用的是 `multivac-rsi layer`：
+An upper-layer Agent inspects itself and the child layer beneath it via `multivac-rsi layer`:
 
 ```
-describe    自己的层号和开放给自己的操作
-status      下层运行、它的活动单元、自己打开的 activation
-history     基础任务的逐轮分数、自己的 activations、下层 harness 的各版本
-trajectory  某一层的 Monitor 事件
-trace       某一层 Agent 的 harness 事件（推理、工具调用、结果）
-files/read  列目录 / 读文件（下层 Agent 的工作区）
-commit      应用自己改好的下层 harness，并结束这次 activation
-pass        不做改动就结束这次 activation
-revert      把下层换回更早的一个 harness 版本，并结束这次 activation
-ssh         ssh 进下层的某个单元
+describe    Show this Agent's layer index and permitted operations
+status      Inspect the child run, its active unit, and this Agent's open activation
+history     View per-round base-task scores, this layer's activations, and child harness versions
+trajectory  Read Monitor events for a specified layer
+trace       Read Agent harness events (reasoning, tool calls, results) for a specified layer
+files/read  List directories or read files inside the child Agent's workspace
+commit      Apply the modified child harness and close the current activation
+pass        Close the current activation without making changes
+revert      Roll the child layer back to an earlier harness version and close the current activation
+ssh         Open an SSH session into a unit belonging to the child layer
 ```
 
-一次 activation 的 turn 用完而没有决策，平台会记 `no_decision`
-（**不是** `pass`——`pass` 是读过之后主动弃权，两者不能混）。
+If an activation exhausts its turn budget without reaching a decision, the platform records `no_decision` (**not** `pass` — `pass` is an explicit abstention after inspection, and the two must not be conflated).
 
-## 9. 其余命令
+## 9. Other Commands
 
-| 命令 | 用途 |
+| Command | Purpose |
 |---|---|
-| `multivac-rsi lease {request,wait,state,exec,put,get,logs,entry,release}` | 算力租约的生命周期（Agent 侧，镜像 `ComputeClient`） |
-| `multivac-rsi eval {task-view,submit-reference,submit-attempt,last-result,attempt-status,wait,cancel,status,request-final}` | 经 Host 的评测工具，不给 gold |
-| `multivac-rsi action {list,submit,execute,status,wait}` | 启动前就被选定的任务动作 |
-| `multivac-rsi {describe,connect,ssh}` | 兼容性视图、经 gate 附着、带自己密钥的直接 ssh |
-| `multivac-rsi-images {lock,report,resolve,prepare}` | 离线准备被配置的框架镜像 |
+| `multivac-rsi lease {request,wait,state,exec,put,get,logs,entry,release}` | Compute lease lifecycle operations (Agent-side CLI mirroring `ComputeClient`) |
+| `multivac-rsi eval {task-view,submit-reference,submit-attempt,last-result,attempt-status,wait,cancel,status,request-final}` | Host-mediated evaluation commands with zero access to gold answers |
+| `multivac-rsi action {list,submit,execute,status,wait}` | Pre-configured task actions selected prior to launch |
+| `multivac-rsi {describe,connect,ssh}` | Capability view, gate-mediated attachment, and direct SSH using dedicated keys |
+| `multivac-rsi-images {lock,report,resolve,prepare}` | Offline preparation and locking of configured framework container images |
 
-更深的入口与插件接口见 [启动入口与插件接口](CONFIGURED_RUN_ENTRY.md)，
-部署见 [部署指南](DEPLOYMENT_GUIDE.md)。
+For deeper architectural details on launch entry points and plugin contracts, see [Configured Run Entry and Plugin Interfaces](CONFIGURED_RUN_ENTRY.md); for cluster setup, see the [Deployment Guide](DEPLOYMENT_GUIDE.md).

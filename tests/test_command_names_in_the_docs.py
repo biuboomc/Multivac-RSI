@@ -37,7 +37,8 @@ PAGES = ("docs/", "skills/", "README.md")
 #: Records of what was true when they were written, and the two pages whose subject is
 #: the names themselves (they print the old and the new spelling next to each other).
 NOT_INSTRUCTIONS = ("docs/evidence/", "docs/progress/", "docs/development_records/", "docs/superpowers/",
-                    "docs/MIGRATION_MULTIVAC_RSI.md", "docs/RELEASE_NOTES.md")
+                    "docs/MIGRATION_MULTIVAC_RSI.md", "docs/RELEASE_NOTES.md",
+                    "docs/zh/MIGRATION_MULTIVAC_RSI.md", "docs/zh/RELEASE_NOTES.md")
 PACKAGE = "multivac_rsi"
 #: A name of this project's own family -- anything else in a command position belongs to
 #: another tool and is not this test's business.

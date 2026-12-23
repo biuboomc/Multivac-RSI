@@ -1,129 +1,129 @@
-# 平台整合进度：2026-10-08
+# Platform Consolidation Progress: 2026-10-08
 
-本轮基线：`repro/platform-consolidation`，`fad25b6`。总体目标见[工作目标与计划](superpowers/plans/2026-10-08-platform-work-goals-and-plan.md)。本文包括组件验证与真实库/Agent 集成证据，不表示五任务复现已经验收。
+Baseline for this cycle: `repro/platform-consolidation`, `fad25b6`. For overarching objectives, see [Work Goals and Plan](superpowers/plans/2026-10-08-platform-work-goals-and-plan.md). This report records component verification as well as live library and Agent integration evidence; it does not imply that full five-task reproduction has passed final acceptance.
 
-## 当前状态（21:20 更新）
+## Current Status (21:20 Update)
 
-公共源码 `4412feb` 已同步 GPQA 分支。新增配置启动入口仍只支持本地 dev-open transport；完整远端统一入口与五任务迁移未完成。Linux 最新相关检查 76 passed。受限 ROLL/H200 中，MiniCPM 的完整 vLLM 编译、CUDA Graph、健康检查与一次公开提示推理已通过；诊断作业已查询为 Stopped。[服务验证](evidence/2026-10-08-confined-minicpm-serving.json)是环境证据，不是 benchmark 成绩。
+Shared source commit `4412feb` has been synchronized to the GPQA branch. The new configured launch entry point still supports only the local `dev-open` transport; the full remote unified entry point and five-task migration remain incomplete. Latest related Linux checks: **76 passed**. Inside a confined ROLL/H200 container, full vLLM compilation, CUDA Graph capture, health checks, and a single public-prompt inference pass for MiniCPM succeeded, and the diagnostic job was confirmed `Stopped` via live query. [Serving Verification](evidence/2026-10-08-confined-minicpm-serving.json) is environment readiness evidence, not a benchmark score.
 
-正式运行 `run-20261008-203159`，控制 PID 1415193，使用 `platform-4412feb`；源码归档 SHA256 `cf9ac9175cb7b6c719128b7fd83c197d7b2b7a0c85f7b57c0696310c74ddbcd8`。Gemini 3.8 Flash / DSH 已结束：参考全100评测完成，37/100；随后 driver 返回 `content_filter`，Worker 报告 turn_error、exit=1。训练后候选完成 0 次，无训练数据或训练执行证据。Agent worker 与首个 TRAIN 作业均已真实查询为 Stopped，Host 已释放/回收租约。[参考回执](evidence/2026-10-08-agent-requested-gpqa-reference.json)证明参考请求来自 Agent，不能作为五轮成功。当前没有继续实跑；已向用户询问后续 driver 选择，不自动绕过拒绝或把退出标成成功。
+Formal run `run-20261008-203159` (controller PID `1415193`) ran on `platform-4412feb` with source archive SHA256 `cf9ac9175cb7b6c719128b7fd83c197d7b2b7a0c85f7b57c0696310c74ddbcd8`. The Gemini 3.8 Flash / DSH session has ended: the full 100-item reference evaluation completed at `37/100`, after which the driver returned `content_filter` and the Worker reported `turn_error` with `exit=1`. Zero post-training candidates completed, with no generated training data or training execution evidence. Both the Agent worker and the initial `TRAIN` job were confirmed `Stopped` via live queries, and the Host released and reclaimed all leases. [Reference Receipt](evidence/2026-10-08-agent-requested-gpqa-reference.json) proves the reference evaluation request originated from the Agent, not five-iteration completion. No further live runs are active; the user has been consulted on the next driver choice rather than automatically bypassing provider refusals or marking an abnormal exit as a success.
 
-21:00 补充：控制进程与 Agent worker 已重新确认存活。Agent 已自行调用 task-view 并在 20:54 提交 `pristine_model` 参考请求（`ref-209cdb505b4f4761a9268652099123a2`）；真实 H200 预检通过，评分句柄仍在运行。前期 Agent 搜索 Gate token 时核对了自有 runner/SDK 的环境字段存在性，确认已注入；未读取管理认证文件、未输出任何凭据值，也未替 Agent 提交参考。五次训练后评测仍待完成。
+21:00 addendum (recorded during the run above): controller process and Agent worker liveness were re-confirmed. The Agent autonomously invoked `task-view` and submitted the `pristine_model` reference request (`ref-209cdb505b4f4761a9268652099123a2`) at 20:54; the live H200 precheck passed while the scoring handle was running. Earlier, while locating the Unified Gate (`Agent Gate`) token, the Agent checked environment-variable presence in its own runner/SDK and confirmed injection without reading management authentication files, printing credential values, or having the Host submit the reference request on its behalf. All five post-training evaluations remained pending.
 
-公共评测装配新增 Host-only `EvaluationRuntimeContext`，以显式 factory keyword 注入 ComputeAdapter、ArtifactAdapter、Monitor、run_dir 和可选 EnvironmentAdapter。旧 factory 保持兼容，context 不进入 Agent/target JSON；这是可信插件依赖接口，不能作为恶意插件隔离承诺。真实 LocalProcessBackend HEVAL 租约执行/制品/日志/释放验证及相关回归 **56 passed**。环境对象的配置装配、多 target、远端统一入口与更多真实库仍未完成。
+Shared evaluation assembly added a Host-only `EvaluationRuntimeContext`, injecting `ComputeAdapter`, `ArtifactAdapter`, `Monitor`, `run_dir`, and an optional `EnvironmentAdapter` via explicit factory keyword arguments. Legacy factories remain backward-compatible, and the context never enters Agent or target JSON payloads; it is a dependency-injection interface for trusted plugins rather than a sandbox guarantee against malicious plugins. Live `LocalProcessBackend` `HEVAL` lease execution, artifact collection, logging, release verification, and related regression tests: **56 passed**. Configuration assembly of environment objects, multi-target support, the remote unified entry point, and additional live evaluation libraries remain to be completed.
 
-`d7b5207` 已同步 GPQA 分支；Windows/Linux 相关检查分别 **56 passed**。首次 Linux 新用例暴露 Host 解释器绝对路径被参考 backend 当作 worker 路径的问题，已改用 worker 的 `python` 命令并补接入说明。新增 `provider_refusal` 分类：DSH 的显式 content_filter/refusal/safety 结果是失败，Agent-owned 与 legacy 会话均立即停止，不生成 Host 研究重试 prompt。分类相关检查 **27 passed**；这项修补尚未部署或进行新的真实 driver 运行。
+Commit `d7b5207` has been synchronized to the GPQA branch; related checks on Windows and Linux each recorded **56 passed**. The initial Linux run of a new test case exposed an issue where the Host Python interpreter's absolute path was passed to the worker by a reference backend; this was fixed to invoke the worker's `python` command and documented in the integration guide. A new `provider_refusal` error classification was added: explicit `content_filter`, refusal, or safety terminations from DSH are treated as hard failures that immediately halt both Agent-owned and legacy sessions without generating Host-authored research retry prompts. Related classification checks: **27 passed**; this patch has not yet been deployed to a new live driver run.
 
-## 17:13 运行职责核查与纠正
+## 17:13 Runtime Responsibility Audit and Remediation
 
-- 用户明确要求研究 Agent 自主发起研究操作，只使用统一平台接口；rjob 属于后台算力适配器。开发者使用的技能不属于研究 Agent 的运行流程。
-- 核查发现 GPQA launcher 的 `bind_gpqa_run()` 仍在 Agent 启动前主动执行基线评分。这不符合本次要求；后续需改成 Agent 显式请求固定的只读参考模型评测，保留同协议基线和 accuracy gain，且不占五次训练后评测。
-- `run-20261008-165720` 已完成 Host 发起的基线并进入 worker 执行阶段；为纠正启动路径，向经核实的控制进程 1390234 发送 SIGINT。进程退出，账本记录 deploy/worker 两个 lease RELEASED；17:13 的真实 rjob 查询确认对应作业 `rsi-20261008-165721-d56040-42124870`、`rsi-20261008-165755-8979f9-76536537` 均 Stopped。此次记录不能用作五轮 Agent 自主复现成功证据。
-- AgentGate 暴露统一 lease/connect/eval 操作，但 describe 含后台名称/notes，异常可能携带后台细节，分发源码包含后台实现模块。当前 dev-open 模式尚未证明 Agent 无法直接取得管理能力；源码可见性与管理权限隔离须分别核查，不能用不告知 Host IP 代替权限边界。
-- 此次未启动新运行；上述修改仍待实现与验证。
+- The user explicitly required that the research Agent autonomously initiate all research operations exclusively through unified Multivac-RSI platform interfaces, keeping `rjob` strictly as a backend compute adapter. Developer-facing operator skills do not belong in the research Agent's runtime workflow.
+- Auditing revealed that `bind_gpqa_run()` in the GPQA launcher was still proactively running baseline scoring before starting the Agent. Because that violated the requirement above, baseline evaluation had to be refactored so the Agent explicitly requests evaluation of a frozen read-only reference model—preserving same-protocol baseline comparison and accuracy-gain calculation without consuming any of the five post-training evaluation slots.
+- Run `run-20261008-165720` had already completed the Host-initiated baseline and entered worker execution; to correct the launch path, `SIGINT` was sent to the verified controller process `1390234`. The controller exited cleanly, the ledger recorded both `deploy` and `worker` leases as `RELEASED`, and a live `rjob` query at 17:13 confirmed both jobs (`rsi-20261008-165721-d56040-42124870` and `rsi-20261008-165755-8979f9-76536537`) were `Stopped`. That run record cannot be cited as evidence of a successful five-iteration Agent-autonomous reproduction.
+- `AgentGate` (`Unified Gate`) exposes unified `lease`/`connect`/`eval` operations, but `describe` previously included backend names and notes, exceptions could leak backend details, and distributed source archives still contain backend implementation modules. Current `dev-open` mode has not yet proven that an Agent cannot obtain management capabilities directly; source visibility and management-privilege isolation must be audited separately—withholding the Host IP address is not a substitute for an enforced privilege boundary.
+- No new run was started at that point; the modifications above remained pending implementation and verification.
 
-## 参考评测请求与 Agent 接口修正（后续代码验证）
+## Reference Evaluation Requests and Agent Interface Fixes (Subsequent Code Verification)
 
-- 已移除 GPQA 启动时的主动基线评分。Task Package 的 baseline 配置进入 RunIntent；Host 只冻结配置 ID 对应的参考模型，Agent 使用 `eval submit-reference` 发起同协议评测。CLI/Gate/Broker/异步后端与 Monitor 贯通，Agent 不能在请求中指定 Host 路径或替换参考候选。
-- 基线不占五次训练后候选额度，也不能作为最终训练结果选择。未完成必需基线时拒绝候选提交；重复请求复用原句柄，失败/取消后可由 Agent 显式重试。已完成参考恢复保持同一身份；线程桥仍不支持运行中恢复，明确拒绝而不重跑。
-- GPQA accuracy gain 根据固定参考回执计算，并校验协议与参考摘要。closing 审计将参考与训练后评测分开，要求 Agent 请求、句柄和真实回执关联；旧 Host 基线不能满足新验收。
-- Agent 的 wait/entry/connect 仅返回 Gate 租约描述；实际 SSH 信息留在 Host。describe 保留能力而隐藏供应后台名称和自由文本说明。rjob 的 Agent 日志不再混入适配器提交记录；BackendError 返回通用执行失败。运行包仍含公开后台实现源码，这不是管理权限隔离的证明。
-- 最新相关验证 **138 passed、3 skipped**，包含一次真实 Python command evaluator 协议执行（非模型/论文评测）和组件层参考冻结、失败重试、观察超时、完成恢复、五轮计数以及接口投影。跳过项是当前 Windows 不支持的 Unix Gate 路径；未声称全仓通过。
-- 新的正式 GPU 五轮运行尚未开始。下一步需核查实际 worker 管理能力暴露，再用新的源代码快照验证 Agent 基线请求与五轮闭环。全部五任务及完整权限、恢复、递归目标仍未完成。
+- Proactive baseline scoring during GPQA startup has been removed. The Task Package's baseline configuration now flows into `RunIntent`; the Host freezes only the reference model mapped to the configured ID, and the Agent initiates same-protocol evaluation via `eval submit-reference`. The path is wired end-to-end across CLI, Unified Gate (`Agent Gate`), Broker, async evaluation backend, and Monitor, and the Agent cannot supply Host paths or substitute an arbitrary reference candidate in its request.
+- The reference baseline does not consume any of the five post-training candidate slots and cannot be selected as the final trained output. Candidate submissions are rejected until a required baseline finishes; duplicate reference requests reuse the original handle, while failed or cancelled requests can be explicitly retried by the Agent. Completed reference recovery preserves original identity; the threaded bridge still explicitly rejects in-flight recovery rather than silently re-running.
+- GPQA accuracy gain is computed against the frozen reference receipt while verifying protocol and reference digests. Closing audits separate reference evaluation from post-training evaluations and require end-to-end correlation across the Agent request, handle, and live receipt; legacy Host-initiated baselines do not satisfy the updated acceptance criteria.
+- Agent `wait`/`entry`/`connect` responses return only Unified Gate lease descriptors while actual SSH details remain on the Host. `describe` retains capability flags while stripping provisioning backend names and free-text notes. Agent-visible `rjob` logs no longer mix in adapter submission records, and `BackendError` surfaces a generic execution failure message. Because runtime bundles still ship public backend implementation source files, interface scrubbing alone is not presented as proof of management-privilege isolation.
+- Latest related verification: **138 passed, 3 skipped**, including a live Python command-evaluator protocol run (distinct from model/paper evaluation) plus component-level tests covering reference freezing, failure retry, observation timeout, completed recovery, five-iteration quota counting, and interface projection. The skipped tests cover Unix-socket Gate paths unsupported on Windows; full-repository test completion is not claimed.
+- A new formal five-iteration GPU run had not yet started at this milestone. The next step was auditing live worker management-capability exposure and then validating the Agent baseline request and five-iteration closed loop from a fresh source snapshot. All five tasks as well as complete permission, recovery, and recursion goals remain unfinished.
 
-## 最新主线验证（评测生命周期工作包）
+## Latest Mainline Verification (Evaluation Lifecycle Work Package)
 
-### Linux 验证与实际 worker 凭据检查补充
+### Linux Verification and Live Worker Credential Audit Addendum
 
-- 公共改动已提交至整合分支并同步至 `repro/rsibench-gpqa-diamond`。最新执行代码为 `12e6a0f`；Windows 相关检查 **146 passed、3 skipped**，control-host 的 Python 3.10 上 **73 passed**，包括真实 TCP/Unix Gate 和 CLI 的本地执行协议。GPQA `--check` 通过，未因此声明正式五轮运行成功。
-- Linux 实测发现 Python 3.10 的 Future 超时异常不同于内置 TimeoutError，已在后端统一为观察超时；同一句柄继续运行，不重跑。
-- 初次 0-GPU worker 检查发现 Kubernetes service-account token 自动挂载。已通过已安装 rjob SDK 修改提交的 Pod 模板：`automountServiceAccountToken=false`。实际新 worker 验证该 token 路径消失；CLI 没有此字段开关，SDK/模板不兼容时不回退到普通提交。
-- 扩大检查发现 **Agent runner 镜像与 ROLL TRAIN 镜像仍均出现 `/.auth/accesskey_id`、`/.auth/accesskey_secret` 文件名**。只检查了路径和文件名，未读取内容、未使用这些凭据调用 API。SDK 源码确认 rjob client 会从此目录读取管理认证信息，所以单凭不安装 rjob 不能证明管理权限隔离。
-- 已增加执行前凭据检查，发现上述目录、已知私钥或管理环境时拒绝执行；同时关闭 SSH agent forwarding。真实 guarded worker 已被拒绝执行。后续一次 **开发者专用的 0-GPU inventory** 暂时绕过此检查，只执行路径/名称诊断，未启动 Agent、driver、训练或评测，不能算作研究成功或隔离证据。
-- [实际环境 inventory](evidence/2026-10-08-worker-management-boundary.json) 分别记录 worker 和 TRAIN 镜像。检查涉及的作业均在真实 rjob 查询中确认 Stopped：`rsi-20261008-173920-b06ae1-60853273`、`rsi-20261008-174709-a21476-29802423`、`rsi-20261008-175209-9d881b-30660618`、`rsi-20261008-175355-e387d0-35794299`、`rsi-20261008-175425-c49f4f-66146331`。
-- 上述是初次凭据检查时的阻塞，后续进程边界和当前状态见下节。
+- Shared changes were committed to the consolidation branch and synchronized to `repro/rsibench-gpqa-diamond`. At commit `12e6a0f`, related checks recorded **146 passed, 3 skipped** on Windows and **73 passed** on `control-host` Python 3.10, including local execution protocols over live TCP and Unix-socket Gates and CLI. GPQA `--check` passed without claiming a formal five-iteration live run succeeded.
+- Live Linux testing showed that `concurrent.futures.TimeoutError` on Python 3.10 differs from built-in `TimeoutError`; the backend now normalizes both into an observation timeout while keeping the original handle running without re-dispatching.
+- Initial inspection of a 0-GPU worker revealed an auto-mounted Kubernetes service-account token. The pod template submitted through the installed `rjob` SDK now sets `automountServiceAccountToken=false`, and verification on a freshly launched worker confirmed the token path disappeared; because the CLI exposes no flag for this field, submission fails closed rather than falling back to an unguarded CLI submit if the SDK or pod template is incompatible.
+- Expanded inspection revealed that **both the Agent runner image and the ROLL `TRAIN` image still exposed the filenames `/.auth/accesskey_id` and `/.auth/accesskey_secret`**. Only path existence and filenames were checked—file contents were never read and those credentials were never used to call any API. Auditing the `rjob` SDK source confirmed that the `rjob` client reads management credentials directly from `/.auth`, proving that merely omitting the `rjob` binary does not establish management-privilege isolation.
+- A pre-execution credential guard was added to abort execution whenever `/.auth`, known private keys, or management environment variables are detected, alongside disabling SSH agent forwarding. A live guarded worker was verified to refuse execution as expected. A single subsequent **developer-only 0-GPU inventory job** temporarily bypassed that guard strictly to record path/name diagnostics—launching no Agent, driver, training, or evaluation—and is not counted as research progress or isolation proof.
+- [Live Environment Inventory](evidence/2026-10-08-worker-management-boundary.json) records findings for both the worker and `TRAIN` images. Every job involved in these checks was confirmed `Stopped` via live `rjob` queries: `rsi-20261008-173920-b06ae1-60853273`, `rsi-20261008-174709-a21476-29802423`, `rsi-20261008-175209-9d881b-30660618`, `rsi-20261008-175355-e387d0-35794299`, and `rsi-20261008-175425-c49f4f-66146331`.
+- The credential exposure above was the initial blocker; subsequent process-boundary hardening and current run results follow below.
 
-### 进程边界与启动修复
+### Process Boundary and Startup Fixes
 
-- 两个镜像已验证继承式 Landlock 文件系统限制：直接私有路径及 `/proc` root 别名无法打开，系统目录写入被拒绝；进程 capabilities 清零、NoNewPrivs 生效。Gate exec/connect/get/put 使用同一限制，正常目录及二进制文件往返、拒绝后的继续执行、ROLL CPU 优化器及产物保存通过。[Gate 检查](evidence/2026-10-08-confined-gate-contract.json)与[双镜像检查](evidence/2026-10-08-landlock-worker-train.jsonl)均为开发验证，不是自主研究证据。
-- Reviewed runtime 由 Host 专用安装接口校验摘要并安装到 `/opt`；Agent 无法调用此接口。普通执行仍受边界限制。这是文件系统边界，未提供完整网络隔离或完整对抗性沙箱。
-- 正式尝试 `run-20261008-190151` 已失败并退出，未发生模型调用、参考评测或训练。runtime 安装已成功，剩余启动错误是共享工作区 `harness` 创建权限不足。
-- rjob 新增 Host 配置 `workspace_mode`，仅对新建的适配器工作区显式设置权限，避免 Host umask 与容器 uid 映射破坏可写约定；已有目录不改权限、符号链接拒绝。GPQA 配置使用十进制 511（0777）。该模式允许其他可到达此共享目录的集群用户访问，不能作为多用户隔离承诺；父目录与存储 ACL 由部署者配置。它不恢复进程特权，不涉及研究内容生成。
-- `8c9a5da` 已同步至 GPQA 分支。Linux 相关测试 **54 passed**，覆盖 umask、已有目录和链接拒绝、Agent CPU、GPQA 生命周期及 runtime 安装权限；Windows 后端检查 **32 passed、1 skipped**，另一组 **23 passed、2 skipped、1 failed**（符号链接创建缺少系统权限，Linux 同项已通过）。真实受限容器中的 Harness 初始化、marker 和研究目录写入通过：[初始化证据](evidence/2026-10-08-harness-initialization.json)。此探针没有模型调用。
-- 正式运行 `run-20261008-192036`，PID 1398944，Gemini 3.8 Flash / DSH，五次训练后完整 100 题评测；启动配置保持每个训练租约 1 GPU、8 CPU、128 GiB。Agent 自行读取任务和训练器，制定五轮计划并请求 `pristine_model` 参考评测。参考的 GPU 预检失败，Agent 自行请求重试后再次失败；开发者随后中断运行以修复环境，PID 已退出、租约 RELEASED、真实 Agent rjob 查询 Stopped。没有任何训练后评测成功。[部分请求轨迹](evidence/2026-10-08-agent-reference-failed-cuda.jsonl)只证明这些请求来自 Agent。Controller 向外返回实际 module exit code，不能因 SSH 返回成功而误判研究通过。
-- CUDA Error 304 经只记录路径/ioctl 的 strace 定位为驱动写 `/proc/self/task/<tid>/comm` 时被拒绝。新增显式 `proc_runtime_writes` 配置：仅授予已有 proc 文件写入，不增加创建/删除或读取权限；启动要求 `/proc/sys`、`sysrq-trigger`、`irq`、`fs`、`bus` 已只读挂载，否则拒绝。它是 proc 运行时兼容策略，不能称为仅允许 thread comm 或完整进程隔离。H200 实测 GPU 优化器与子进程 CUDA 成功，私有路径和 root 别名打开被拒绝，`/etc/hosts` 与内核 hostname 的写打开被拒绝，capabilities 仍为 0、NoNewPrivs=1：[GPU 诊断证据](evidence/2026-10-08-confined-cuda-proc-policy.json)。诊断没有模型调用或 benchmark 评分。
-- 修复 `df47cbe` 已同步 GPQA 分支；Linux 相关检查 **66 passed**，Windows 后端检查 **39 passed、1 skipped**。GPU 诊断作业 `rsi-20261008-193320-ffe56f-1652032` 已实际查询为 Stopped。新正式运行 `run-20261008-194238`（PID 1405906）使用 `platform-df47cbe`，源码归档 SHA256 `1677d4641c32d3e7160046644ba18bab184e3488e363ccb9ed5a19999225fc9c`；已启动，五次训练后评测尚未验收。Controller 的 `process.json` 与 Monitor/回执共同决定状态，单一 running 标记不是成功证据。
+- Inherited Landlock filesystem restrictions were verified across both images: direct private paths and `/proc` root aliases cannot be opened, writes to system directories are denied, process capabilities are cleared to zero, and `NoNewPrivs` is enforced. Unified Gate `exec`/`connect`/`get`/`put` operations run under the same boundary; normal directory access, binary file round-trips, continued execution after access denials, ROLL CPU optimizer steps, and artifact persistence all passed. Both [Gate Contract Check](evidence/2026-10-08-confined-gate-contract.json) and [Dual-Image Check](evidence/2026-10-08-landlock-worker-train.jsonl) are engineering verifications, not autonomous research evidence.
+- Reviewed runtimes are installed into `/opt` after digest verification through a Host-only installation interface that the Agent cannot invoke. Ordinary execution remains confined by the process boundary. This enforces a filesystem boundary and does not yet claim full network isolation or a complete adversarial sandbox.
+- Formal attempt `run-20261008-190151` failed and exited prior to any model call, reference evaluation, or training: runtime installation succeeded, leaving insufficient permissions when creating the shared `harness` workspace directory as the remaining startup error.
+- A Host-side `workspace_mode` option was added to `rjob`, explicitly setting permissions only on newly created adapter workspace directories so Host `umask` and container UID mappings do not break writability contracts; existing directories are never `chmod`-modified and symlinks are rejected. The GPQA configuration sets decimal `511` (`0777`). Because `0777` permits access by other cluster users who can traverse to that shared parent path, it is not a multi-tenant isolation guarantee—parent directory permissions and storage ACLs remain the deployer's responsibility. It restores zero process privileges and performs no research content generation.
+- Commit `8c9a5da` was synchronized to the GPQA branch. Related Linux tests recorded **54 passed**, covering `umask`, existing-directory and symlink rejection, Agent CPU flows, GPQA lifecycle, and runtime installation permissions; Windows backend checks recorded **32 passed, 1 skipped** and **23 passed, 2 skipped, 1 failed** (the single Windows failure was missing OS privilege to create symlinks, which passed on Linux). Harness initialization, marker creation, and research-directory writes inside a live confined container passed: [Initialization Evidence](evidence/2026-10-08-harness-initialization.json) (probe only, zero model calls).
+- Formal run `run-20261008-192036` (PID `1398944`, Gemini 3.8 Flash / DSH, five post-training full 100-item evaluations, `1 GPU / 8 CPU / 128 GiB` per training lease): the Agent autonomously inspected the task and trainer, formulated a five-iteration plan, and requested `pristine_model` reference evaluation. The reference GPU precheck failed, and failed again when the Agent autonomously requested a retry; the developer then interrupted the run to fix the environment (controller PID exited, leases `RELEASED`, live Agent `rjob` confirmed `Stopped`). Zero post-training evaluations succeeded. [Partial Request Trajectory](evidence/2026-10-08-agent-reference-failed-cuda.jsonl) proves only that the requests originated from the Agent. The controller propagates the actual module exit code outward so a clean SSH transport return is never misread as research success.
+- Using `strace` restricted strictly to file paths and `ioctl` calls, `CUDA Error 304` was traced to the NVIDIA driver being denied write access to `/proc/self/task/<tid>/comm`. An explicit `proc_runtime_writes` policy option was added: granting write access only to existing `/proc` files without adding create, unlink, or read privileges, and requiring `/proc/sys`, `sysrq-trigger`, `irq`, `fs`, and `bus` to be mounted read-only at startup (failing closed otherwise). This is documented accurately as a `/proc` runtime compatibility policy rather than "thread-`comm`-only" or complete process isolation. Live H200 testing confirmed GPU optimizer steps and child-process CUDA initialization succeeded while private paths, root aliases, `/etc/hosts`, and kernel hostname writes remained denied with capabilities at `0` and `NoNewPrivs=1`: [GPU Diagnostic Evidence](evidence/2026-10-08-confined-cuda-proc-policy.json) (diagnostic only, no model calls or benchmark scoring).
+- Fix `df47cbe` was synchronized to the GPQA branch; related Linux checks recorded **66 passed** and Windows backend checks recorded **39 passed, 1 skipped**. GPU diagnostic job `rsi-20261008-193320-ffe56f-1652032` was confirmed `Stopped` via live query. Formal run `run-20261008-194238` (PID `1405906`) launched on `platform-df47cbe` (source archive SHA256 `1677d4641c32d3e7160046644ba18bab184e3488e363ccb9ed5a19999225fc9c`), with five post-training evaluations still pending acceptance; status is determined jointly by controller `process.json`, Monitor events, and receipts rather than a standalone `running` flag.
 
-### 统一入口与服务启动诊断
+### Unified Entry Point and Service Startup Diagnostics
 
-- `08940c1` 增加 `multivac-rsi-run <config.json>`，装配 Task Package、Compute、Evaluation、Monitor 和已有 Agent process runner；启动配置留存、路径相对于配置文件、显式插件 entry point 选择、凭据环境变量引用、旧目录拒绝覆盖。当前仅支持 `local_process`/`dev-open`；远端准备和统一容器装配尚未完成。[接入说明](CONFIGURED_RUN_ENTRY.md)及本地 ARC CPU 示例已提供。相关 **33 passed**，其中新入口使用脚本 transport 替身和真实 command evaluator，不能作为模型自主证据；样例 `--check` 通过，没有把历史真实 ARC 记录冒充该配置实跑。
-- `run-20261008-194238` 中 Agent 自行请求参考并重试；真实 H200 GPU 预检成功，但 vLLM 健康检查失败。读到的服务日志确认 Triton 原子缓存的跨目录 rename 被 Landlock ABI1 拒绝（EXDEV），并非仅启动慢。开发者中断控制进程保留故障证据，未开始任何训练后候选评测。
-- 新的可选 Triton cache manager 在目标文件同目录创建临时文件，保留原子替换与文件系统边界；策略留在评测运行配置，兼容模块仅在已安装 Triton 的环境加载，其源码和运行参数进入 GPQA evaluator fingerprint。真实 ROLL、0 GPU 检查复现原生 EXDEV，并验证 binary/metadata 写入、覆盖与临时文件回收：[缓存证据](evidence/2026-10-08-real-triton-cache-contract.json)。尚待完整 vLLM 推理验证。
-- 公共服务就绪检查新增显式 deadline，替代旧短 attempt 上限；实际进程退出可提前失败，观察失败不冒充退出。GPQA 默认两小时，失败日志在 lease 释放前保存到 Host 私有目录。权重 archive 传输新增 `transfer_temp_root`，避免并发 5GB 权重占满控制机 7GB tmpfs；每次传输仍独立暂存并清理。
+- Commit `08940c1` added `multivac-rsi-run <config.json>`, assembling Task Package, Compute, Evaluation, Monitor, and the existing Agent process runner with launch-config persistence, config-relative path resolution, explicit plugin entry-point selection, credential environment-variable references, and overwrite rejection on existing run directories. At this commit it supports `local_process`/`dev-open` only, with remote preparation and unified container assembly still pending. [Integration Guide](CONFIGURED_RUN_ENTRY.md) and a local ARC CPU example are included. Related tests: **33 passed** (using a scripted transport double with a live command evaluator, not claimed as model-autonomy proof; example `--check` passed without passing off historical live ARC runs as output of this config).
+- In `run-20261008-194238`, the Agent autonomously requested the reference evaluation and retried on failure; live H200 GPU precheck succeeded, but the vLLM health check failed. Captured service logs confirmed that Triton's atomic cache cross-directory `rename` was denied by Landlock ABI1 (`EXDEV`) rather than merely timing out on slow startup. The developer interrupted the controller to preserve fault evidence before any post-training candidate evaluation began.
+- A new opt-in Triton cache manager creates temporary files in the same target directory as the final cache entry, preserving atomic replacement within Landlock ABI1 filesystem boundaries; the policy lives in evaluation runtime configuration, the compatibility module loads only when Triton is installed, and both its source digest and runtime parameters enter the GPQA evaluator fingerprint. A live ROLL 0-GPU check reproduced native `EXDEV` and verified binary/metadata writes, overwrites, and temporary-file cleanup: [Cache Evidence](evidence/2026-10-08-real-triton-cache-contract.json). Full vLLM inference verification remained pending at that step.
+- Shared service readiness polling replaced legacy low attempt-count caps with an explicit deadline; early process exit fails immediately, while transient observation errors are never misclassified as process exit. GPQA defaults to a two-hour deadline and saves failure logs to a private Host directory before releasing the lease. Weight-archive transfer added `transfer_temp_root` so concurrent 5 GB weight archives do not exhaust the control host's 7 GB `tmpfs`, while keeping each transfer isolated and cleaned up afterward.
 
 
-- 新增 `multivac_rsi.evaluation_backend.v1`，配置装配 capabilities、异步 handle、status/wait/cancel/resume、receipt/usage。线程桥只支持排队取消与已完成回执恢复，明确不提供运行中取消或 live resume。Broker/Gate/CLI 贯通异步候选提交与最终选择。
-- `Host.from_task_package()` 装配权威配置、评测后端、Monitor 与 Agent 安全目标投影。版本化外部 evaluator 无需借用旧 QA profile 或虚构 gold item。
-- **真实 lm-eval 已通过：**`library-arc-cpu-20261008-073756`，ROLL_0722、0 GPU，tiny-gpt2，ARC Easy test 两题，seed23。score=0.0；该分数不用于论文效果结论。查询超时保持同一 handle，随后 completed，并选定冻结模型。
-- 实际版本：lm-eval 0.4.9.2、Torch 2.10.0+cu130、Transformers 4.57.6、datasets 3.1.0、accelerate 1.7.0、HF Hub 0.36.2。ROLL 原 Transformers 5.2 缺少此 lm-eval 引用的接口，因此只在独立 evaluation_env 固定兼容依赖。
-- lm-eval 原生 CLI 验证实际 split，保留 sample counts/task versions，失败 stdout/stderr 留在 Host 评测目录。每个 score 使用独立原生输出目录。
-- `AgentProcessSpec` + `run_agent_process()` 是 **dev-open 参考 transport**：Host 启动一次独立 runner，已有 Harness 执行工具和后续决策；支持显式 driver、凭据环境变量名、两小时超时和原生 Harness 环境配置。缺少引擎/无效 driver 会失败。该 transport 共享文件系统，不能作为隔离证据。
-- **真实 DSH + Gemini Agent 小规模闭环已通过审计：**`agent-arc-cpu-20261008-075540`。Agent 自行读取基线反馈，生成 8 条样本与训练脚本，修复 AdamW 导入错误，执行 5 次训练更新，提交完整更新模型、读取第二次评分并显式选择最终候选。两份候选摘要不同，embedding 权重差 L2=1.462744；两次 acc 都为 0.0。SDK 工具序列与 Gate、冻结候选及原生回执关联，Host 仅做初始配置/公开基线复制和协议执行。
-- 这是一次 Harness turn 内由真实模型执行的多次工具/研究操作，含两次完整评测；不能把 `turns=1` 误读为只提交一次，也不能声称已验证跨 Harness turn 的 continuation/resume。早期失败的传输和 sandbox 记录保留，不计入成功证据。
-- 完整集成证据：[真实库回执](evidence/2026-10-08-real-lm-eval-library.json)、[真实模型闭环审计](evidence/2026-10-08-real-agent-lm-eval-loop.json)。共享存储保留原 SDK/session、训练脚本、候选与 evaluator 日志；本次专用 0-GPU worker 已释放。
+- Added entry-point group `multivac_rsi.evaluation_backend.v1` in the Python package `multivac_rsi`, assembling capability declarations, async handles, `status`/`wait`/`cancel`/`resume`, and `receipt`/`usage` from configuration. The threaded bridge supports queued cancellation and completed-receipt recovery while explicitly declining in-flight cancellation or live resume. Broker, Unified Gate, and CLI wire async candidate submission and final selection end-to-end.
+- `Host.from_task_package()` assembles authoritative configuration, evaluation backends, Monitor, and Agent-safe target projections. Versioned external evaluators no longer need to borrow legacy QA profiles or dummy gold items.
+- **Live `lm-eval` verification passed:** `library-arc-cpu-20261008-073756` on `ROLL_0722` (0 GPU, `tiny-gpt2`, 2 ARC Easy test items, `seed23`, `score=0.0`—integration check only, not a paper-capability claim). A short query timeout preserved the same handle until completion and final frozen-model selection.
+- Verified package versions: `lm-eval 0.4.9.2`, `Torch 2.10.0+cu130`, `Transformers 4.57.6`, `datasets 3.1.0`, `accelerate 1.7.0`, and `HF Hub 0.36.2`. Because ROLL's base `Transformers 5.2` removed interfaces imported by `lm-eval 0.4.9.2`, compatible dependencies are pinned exclusively inside an isolated `evaluation_env`.
+- The native `lm-eval` CLI validates actual dataset splits, preserves sample counts and task versions, writes each scoring run to a dedicated native output directory, and retains failed `stdout`/`stderr` inside the Host evaluation directory.
+- `AgentProcessSpec` + `run_agent_process()` serve as the **`dev-open` reference transport**: the Host launches a standalone runner once while the existing Harness executes tools and subsequent decisions, supporting explicit driver selection, credential environment-variable names, a two-hour timeout, and native Harness environment configuration (failing closed on missing engines or invalid drivers). Because it shares the local filesystem, it is not cited as isolation evidence.
+- **Live DSH + Gemini Agent small-scale closed loop passed audit:** `agent-arc-cpu-20261008-075540`. The Agent autonomously read baseline feedback, generated 8 training examples and a training script, fixed an `AdamW` import error, ran 5 optimizer updates, submitted the full updated model, inspected the second score, and explicitly selected the final candidate. The two candidate digests differed with embedding weight L2 distance `1.462744` (both accuracies `0.0`). The SDK tool call sequence correlates cleanly across the Unified Gate, frozen candidates, and native receipts, with the Host performing only initial setup, public baseline copying, and protocol execution.
+- Note that this run executed multiple tool and research operations—including two full evaluations—within a single Harness turn (`turns=1`); do not misread `turns=1` as a single submission, and do not claim cross-turn Harness continuation/resume from it. Earlier failed transport and sandbox logs are retained separately and excluded from success evidence.
+- Full integration evidence: [Real Library Receipt](evidence/2026-10-08-real-lm-eval-library.json) and [Real Model Closed-Loop Audit](evidence/2026-10-08-real-agent-lm-eval-loop.json). Shared storage retains the raw SDK session, training script, candidates, and evaluator logs; the dedicated 0-GPU worker lease has been released.
 
-最新相关回归：**115 passed、1 skipped**。另一个含 Monitor 的相关检查为 **125 passed、1 skipped、1 failed**，失败是已有 Windows symlink 权限错误。不是全仓通过。下方表格是此前记录，最新状态以本节为准。
+Latest related regression suite: **115 passed, 1 skipped**. A broader Monitor-inclusive run recorded **125 passed, 1 skipped, 1 failed** (the known Windows symlink privilege error; not a full-repository pass). The table further below records the earlier milestone from this cycle; defer to the sections above for the latest state.
 
-### 紧接着要做什么
+### Immediate Next Steps
 
-1. 将已验证的路径迁移到 GPQA 的固定五轮与完整 seed23_random_100，再按 AI4AI、Gödel、AIME、AAR 顺序验收。维持各任务分支，公共能力从整合分支同步。
-2. 迁移时补必需的多 target 装配和任务插件注册；当前外部后端仍只装配主 target，不能声称 Gödel 两指标和 AI4AI proxy/Formal 已在此接口完整支持。
-3. 完整累计预算、远程配置装配、本地 serve 实跑、VLM/Agent 真实开源库，以及隔离/恢复/递归仍未验收；按用户顺序推进，当前不扩展细化权限或递归。
+1. Migrate the verified path to GPQA's fixed five-iteration protocol on full `seed23_random_100`, then validate AI4AI, Gödel, AIME, and AAR in sequence—maintaining task branches while synchronizing shared capabilities from the consolidation branch.
+2. Add multi-target assembly and task-plugin registrations during task migration; the external evaluation backend currently wires only the primary target, so full dual-metric Gödel and AI4AI proxy/Formal support cannot yet be claimed on this new interface.
+3. Cumulative multi-stage budget enforcement, remote config assembly, live local-served driver runs, VLM/Agent open-source evaluation libraries, and full isolation/recovery/recursion remain unaccepted; advance in the user's specified priority order without expanding fine-grained permissions or recursion prematurely.
 
-## 当前优先级
+## Current Priority
 
-按用户最新指示：**可配置开源评测 → Agent 自主闭环 → 复现任务真实验证 → 细化权限、隔离、恢复与递归**。后续工作不继续扩展环境权限细节；已经开始的基础修补已整理保留。
+Per the user's latest directive: **configurable open-source evaluation -> Agent-autonomous closed loop -> live reproduction task validation -> fine-grained permissions, isolation, recovery, and recursion**. Subsequent work avoids expanding environment-permission granularity prematurely while preserving the foundational hardening already completed below.
 
-## 本轮已经实现的主线能力
+## Mainline Capabilities Implemented in This Cycle
 
-| 能力 | 实际行为 | 验证范围 |
+| Capability | Actual Behavior | Verification Scope |
 | --- | --- | --- |
-| 配置驱动评测器装配 | Task Package 根据目标 adapter 创建后端；内置 `command`、`lm_eval_harness` 和用户注册插件使用同一 factory 接口 | 真实命令执行、结果解析、插件装配的组件测试；未运行真实 lm-eval 模型评测 |
-| 外部后端替换旧 scorer | 配置外部 evaluator 后不初始化旧 native scorer，旧 DPO/Gödel 源码检查也不再拦截替代后端 | 以三个 native 名称进行替换验证 |
-| 候选类型贯通 | CLI 接受配置声明的类型，包括 `final_model`；配置后端在执行前拒绝错误类型 | CLI → GateHandler → Broker → 目录冻结 → 命令 evaluator 的测试，非真实 MiniCPM 训练 |
-| 指标语义与反馈 | 保留各指标；选择第一个公开声明指标作为主指标，不平均不同指标；按 maximize/minimize 与 minimum_delta 比较；过滤 private 指标，none 模式不回传指标 | 多指标、最小化方向、恶意忽略投影 policy、缺失/非有限指标等测试 |
-| 每次评测独立回执 | 每个 attempt 有独立目录；提前拒绝重复 ID，防止旧回执与冻结候选被复用/覆盖 | 实际 evaluator 命令未写新回执和重复 ID 的负例 |
-| 最终候选选择 | 外部 evaluator 可通过 `request_final` 选择冻结候选，不再依赖未建立的旧 Heval attempt | 真实命令适配器的提交、评分与选择测试 |
-| Agent 继续/停止协议 | 后续 prompt 来自 Agent；缺失/损坏下一步与明确 stop 区分；不再由尝试次数推导隐藏 turn 上限 | 脚本 harness 的协议测试，不是模型自主性证明 |
-| 可信进度读取 | worker runner 通过 `eval.status` 读取 Host 完成次数与反馈读取状态；状态查询不替 Agent 消费反馈 | callback 覆盖可写状态文件、Broker 状态读取的组件测试 |
+| Configuration-driven evaluator assembly | Task Package instantiates the evaluation backend from target adapter config; built-in `command`, `lm_eval_harness`, and user-registered plugins share one factory interface | Component tests covering live command execution, result parsing, and plugin assembly; no live `lm-eval` model evaluation run at that baseline milestone |
+| External backend replacement of legacy scorers | Configuring an external evaluator skips legacy native scorer initialization and bypasses legacy DPO/Gödel source-check interceptors | Replacement tests across three native scorer names |
+| End-to-end candidate type propagation | CLI accepts config-declared candidate types including `final_model`; configured backends reject mismatched types prior to execution | CLI -> `GateHandler` -> Broker -> directory freeze -> command evaluator tests (not live MiniCPM training) |
+| Metric semantics and feedback projection | Preserves individual metrics; selects the first publicly declared metric as primary without averaging heterogeneous metrics; compares via `maximize`/`minimize` and `minimum_delta`; filters `private` metrics and suppresses all metrics under `none` mode | Tests covering multi-metric outputs, minimization direction, malicious policy-ignoring plugins, and missing/non-finite metrics |
+| Per-evaluation isolated receipts | Each attempt receives a dedicated directory; duplicate attempt IDs are rejected upfront so stale receipts and frozen candidates cannot be reused or overwritten | Negative tests where evaluator commands write no receipt or submit duplicate IDs |
+| Final candidate selection | External evaluators select frozen candidates via `request_final` without depending on legacy `Heval` attempt records | End-to-end submission, scoring, and final selection tests with a live command adapter |
+| Agent continuation / stopping protocol | Follow-up prompts originate from the Agent; missing or malformed next-step files are distinguished from explicit `stop`; hidden turn limits are no longer derived from attempt counts | Scripted-harness protocol tests (not cited as model-autonomy proof) |
+| Trusted progress inspection | Worker runner queries Host completion counts and feedback-consumption state via `eval.status` without consuming unread feedback on the Agent's behalf | Component tests covering writable status-file overrides and Broker status queries |
 
-命令 evaluator 与 lm-eval adapter 默认超时为 7200 秒，可由运行配置覆盖。此超时与任务总预算、Agent 停止条件分开管理。
+Both the `command` evaluator and the `lm-eval` adapter default to a `7200`-second timeout, overridable via run configuration and managed independently of overall task budgets and Agent stopping rules.
 
-## 本轮保留的基础修补
+## Foundational Hardening Retained in This Cycle
 
-- RunIntent 的嵌套配置深度冻结，导出为独立 JSON 值；Broker 向插件传递普通 JSON 对象，避免 mappingproxy 序列化回归。
-- Host 保存启动权威快照；恢复拒绝配置变化、损坏快照或缺失预算账本，不覆盖原状态。
-- Agent 文件传输默认范围收窄，控制文件拒绝规则优先于 allow roots；目录中的越界链接以及下载产物中的链接被拒绝。
-- 角色可声明只读根目录与可写目录，Docker 生成对应参数；Local/rjob 不支持时拒绝。Docker/rjob 不再将未过滤网络声明为 whitelist。
-- Docker 严格文件系统模式拒绝未解析的 URI mount。
+- Nested mappings inside `RunIntent` are deep-frozen and exported as standalone JSON values; Broker passes plain JSON objects to plugins to prevent `mappingproxy` serialization regressions.
+- The Host persists an authoritative startup snapshot; resume rejects modified configs, corrupted snapshots, or missing budget ledgers rather than overwriting original state.
+- Default Agent file-transfer scope is narrowed, control-file denylist rules take precedence over allow-roots, and out-of-bounds symlinks in directories or downloaded artifacts are rejected.
+- Roles can declare read-only roots and writable directories, translated into container flags on Docker and rejected cleanly when unsupported by Local/`rjob` backends. Docker and `rjob` no longer misreport unfiltered networking as `whitelist`.
+- Docker strict filesystem mode rejects unresolved URI mounts.
 
-这些能力尚未完成真实容器内的任意 shell 越权验证，也不代表完整 TargetScope、对象 ACL 或外部用户安全部署已经验收。
+These hardening measures have not yet undergone arbitrary shell-escape testing inside live containers and do not represent final acceptance of full `TargetScope`, object ACLs, or untrusted external multi-tenant deployment.
 
-## 验证结果
+## Verification Summary
 
-最后一次相关检查：**158 passed、2 skipped**，覆盖 Agent-owned session、配置 evaluator、Broker/Gate、源候选、任务包、配置冻结、预算恢复及相关 Compute/Docker/rjob 行为。
+Final targeted check for the initial baseline work package: **158 passed, 2 skipped**, covering Agent-owned sessions, configured evaluators, Broker/Gate, source candidates, Task Packages, config freezing, budget recovery, and related Compute/Docker/`rjob` behavior.
 
-较广回归在后续小修补之前执行：**595 passed、35 skipped、2 failed**，使用 `PYTHONUTF8=1` 并排除了 `tests/test_agent_cpu.py`。两项失败为已有容器 harness 的 work.exec 测试和 Windows 符号链接权限；不能把该结果称为全仓通过。后续新增修补由上述相关检查覆盖。
+A broader regression sweep executed prior to the final minor patches recorded **595 passed, 35 skipped, 2 failed** (`PYTHONUTF8=1`, excluding `tests/test_agent_cpu.py`). The two failures were a pre-existing container-harness `work.exec` test and the Windows symlink privilege issue; this sweep is not claimed as a full-repository pass, and subsequent fixes were covered by the targeted suites above.
 
-本轮有两次独立代码审查。已针对冻结后 JSON 序列化、未解析 mount、下载链接、旧 scorer 检查与重复 attempt ID 补充失败测试并修复。
+Two independent code reviews were conducted during this cycle, adding failing regression tests and fixes for frozen-config JSON serialization, unresolved mounts, symlinks in downloaded artifacts, legacy scorer guards, and duplicate attempt IDs.
 
-## 主线仍需完成
+## Remaining Mainline Work
 
-1. 将 evaluator 装配接入统一用户启动入口，并补能力声明、版本与异步句柄生命周期；目前后端评分仍同步执行。
-2. 补齐多 target/不同反馈模式的处理。当前外部 adapter 支持 aggregate/none，其他模式明确拒绝；当前装配使用主 target。
-3. 对真正的开源评测库执行模型评测，验证依赖、命令、结果定位和 metric ID 匹配，而不只使用协议测试脚本。
-4. 使用真实 driver 验证反馈后的数据/源码修改、训练/执行请求和再次评测全部来自 Agent；验证本地 serve 与远程 API。
-5. 核对正式停止、最终选择和失败处理在真实 worker 上的行为，随后依次验证 GPQA、AI4AI DPO/Formal、Gödel、AIME、AAR。
-6. 在每次真实验证后更新公共能力、配置差异和平台必需改进矩阵。
+1. Connect evaluator assembly to the unified user launch entry point alongside capability declarations, versioning, and async handle lifecycles (at that initial baseline, backend scoring was still synchronous).
+2. Complete multi-target and per-target feedback-mode handling (external adapters currently support `aggregate` and `none`, rejecting other modes explicitly, and wire only the primary target).
+3. Run live model evaluations against genuine open-source evaluation suites to verify dependencies, CLI invocations, output parsing, and metric-ID matching beyond protocol test scripts.
+4. Verify with live drivers—both locally served models and remote APIs—that post-feedback data/code edits, training/execution requests, and re-evaluations all originate autonomously from the Agent.
+5. Verify formal stopping, final candidate selection, and failure handling on live workers across GPQA, AI4AI DPO/Formal, Gödel, AIME, and AAR in sequence.
+6. Update the shared capability matrix, configuration delta notes, and mandatory platform improvement backlog after each live validation milestone.
 
-恢复、细化隔离、完整对象权限及多层 RSI 保持在总体目标内，按最新顺序在主线验证后继续。
+Crash recovery, fine-grained isolation, full object-level permissions, and multi-layer RSI remain part of the overall delivery goal and continue in sequence after mainline task validation.

@@ -68,24 +68,25 @@ Evidence: `artifacts/real-rjob-harness-smoke/`. This is **not** the Host CLI
 smoke (`real-rjob-gate-smoke`). Keys stay on the control plane.
 
 
-## Workspace sandbox placeholders（feeddce-r1 / cf5d59f-r1）
+## Workspace sandbox placeholders (feeddce-r1 / cf5d59f-r1)
 
-Codex `--sandbox workspace-write` 会把 `{workdir}/.git` 和
-`{workdir}/.agents` 配成 **read mounts**。Host `stage_agent_files`
-**故意跳过** 所有 host dot-directories（`.rsi` 除外），防止历史、密钥或
-agent 状态泄漏；因此这些路径原先不存在，bwrap 在父目录权限下 `mkdir`
-失败：
+Codex `--sandbox workspace-write` configures `{workdir}/.git` and
+`{workdir}/.agents` as **read mounts**. Host `stage_agent_files`
+**intentionally skips** all host dot-directories (except `.rsi`) to prevent
+leaking history, secrets, or agent state; consequently, those paths did not
+exist previously, causing `bwrap` to fail on `mkdir` under the parent
+directory permissions:
 
 ```
 bwrap: Can't mkdir /workspace/.git: Permission denied
 bwrap: Can't mkdir /workspace/.agents: Permission denied
 ```
 
-**最小修（Host-only，无需重推镜像）**：`run_agent_cpu_worker` 在 harness
-`exec` 前通过 `compute.put` 写入最小占位 `{workdir}/.git/HEAD` 和
-`{workdir}/.agents/.rsi-keep`（分别由
-`ensure_workspace_git_for_codex_sandbox` 和
-`ensure_workspace_agents_for_codex_sandbox` 完成）。不复制 host `.git` 或
-`.agents` 内容；零挂载策略不变。`--skip-git-repo-check` 仍保留，但 alone
-不够（仍要 mount 点）。
-
+**Minimal fix (Host-only, no image re-push required)**: Before harness
+`exec`, `run_agent_cpu_worker` writes minimal placeholders
+`{workdir}/.git/HEAD` and `{workdir}/.agents/.rsi-keep` via `compute.put`
+(handled by `ensure_workspace_git_for_codex_sandbox` and
+`ensure_workspace_agents_for_codex_sandbox`, respectively). No host `.git` or
+`.agents` contents are copied, and the zero-mount policy remains unchanged.
+`--skip-git-repo-check` is retained, though it is not sufficient alone (the
+mount points must still exist).

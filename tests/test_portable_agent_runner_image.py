@@ -711,6 +711,7 @@ EMPTY_DIGEST_SEGMENTS = frozenset({
 #: the runner refuse it. Pinned with the file, so an invented digest cannot spread from here.
 NOT_AN_IMAGE = {
     ("docs/AGENT_RUNNER_IMAGE.md", "a398b660725806ccd42a6d3b9c7cf9d2967d1d5f8b7f02654b1b8c9026ae8677"),
+    ("docs/zh/AGENT_RUNNER_IMAGE.md", "a398b660725806ccd42a6d3b9c7cf9d2967d1d5f8b7f02654b1b8c9026ae8677"),
     ("examples/sites/example.json", "0" * 64),
     ("tests/test_env_nail_delivery.py", "deadbeef"),
 }
@@ -731,6 +732,7 @@ NOT_AN_IMAGE = {
 REFERENCES_THAT_RESOLVE_NOWHERE = {
     (RUNNER_REPOSITORY, PRE_RENAME_RUNNER): {
         "docs/DIRECT_SSH.md": 1,
+        "docs/zh/DIRECT_SSH.md": 1,
         "examples/task_packages/ai4ai_dpo_preference_alignment/task_spec.json": 3,
         "examples/task_packages/anthropic_aar_sycophancy/task_spec.json": 1,
         "examples/task_packages/epfl_lut6_synthesis/task_spec.json": 2,
@@ -1151,7 +1153,7 @@ def runner_references():
     for relative in sorted(filter(None, listing.stdout.split("\0"))):
         if relative.startswith(RUNNER_HISTORY) or "/development_records/" in relative:
             continue
-        if relative == "docs/RELEASE_NOTES.md":
+        if relative in ("docs/RELEASE_NOTES.md", "docs/zh/RELEASE_NOTES.md"):
             continue
         path = ROOT / relative
         if path.is_symlink() or not path.is_file():

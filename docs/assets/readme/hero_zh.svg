@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 148" width="1280" height="148" role="img" aria-labelledby="hero_zh_t hero_zh_d">
+<title id="hero_zh_t">Multivac-RSI — 基于统一循环与统一门控的通用递归自我改进平台</title>
+<desc id="hero_zh_d">Multivac-RSI 中文版题头横幅：以一环 应万变，统一循环与统一门控。</desc>
+<defs>
+  <linearGradient id="hero_zh_bg" x1="0%" y1="0%" x2="100%" y2="100%">
+    <stop offset="0%" stop-color="#0B1120"/>
+    <stop offset="55%" stop-color="#0F172A"/>
+    <stop offset="100%" stop-color="#131C31"/>
+  </linearGradient>
+  <radialGradient id="hero_zh_glow" cx="10%" cy="50%" r="45%">
+    <stop offset="0%" stop-color="#F59E0B" stop-opacity="0.14"/>
+    <stop offset="60%" stop-color="#38BDF8" stop-opacity="0.05"/>
+    <stop offset="100%" stop-color="#0B1120" stop-opacity="0"/>
+  </radialGradient>
+  <clipPath id="hero_zh_clip"><rect x="1" y="1" width="1278" height="146" rx="14"/></clipPath>
+</defs>
+<g clip-path="url(#hero_zh_clip)">
+  <rect x="1" y="1" width="1278" height="146" rx="14" fill="url(#hero_zh_bg)"/>
+  <rect x="1" y="1" width="1278" height="146" rx="14" fill="url(#hero_zh_glow)"/>
+  <rect x="1" y="1" width="426" height="3" fill="#F59E0B"/>
+  <rect x="427" y="1" width="426" height="3" fill="#F8FAFC" opacity="0.85"/>
+  <rect x="853" y="1" width="426" height="3" fill="#38BDF8"/>
+</g>
+<rect x="1" y="1" width="1278" height="146" rx="14" fill="none" stroke="#1E293B" stroke-width="1.5"/>
+
+<!-- Signature Multivac-RSI Ring Emblem -->
+<g transform="translate(82, 75)">
+  <circle cx="0" cy="0" r="46" fill="none" stroke="#38BDF8" stroke-width="2.2" stroke-dasharray="14 6" opacity="0.72"/>
+  <path d="M -29.5 -21.5 A 36.5 36.5 0 0 1 29.5 -21.5" fill="none" stroke="#F59E0B" stroke-width="6.2" stroke-linecap="round"/>
+  <path d="M 35.8 -6.5 A 36.5 36.5 0 0 1 6.5 35.8" fill="none" stroke="#F8FAFC" stroke-width="6.2" stroke-linecap="round"/>
+  <path d="M -6.5 35.8 A 36.5 36.5 0 0 1 -35.8 -6.5" fill="none" stroke="#64748B" stroke-width="6.2" stroke-linecap="round"/>
+  <circle cx="33.5" cy="-14.2" r="2.2" fill="#38BDF8"/>
+  <circle cx="0" cy="36.5" r="2.2" fill="#38BDF8"/>
+  <circle cx="-33.5" cy="-14.2" r="2.2" fill="#38BDF8"/>
+  <g transform="scale(1.65) translate(-666.0, -111.0)"><path d="M666.00 97.62 L667.63 97.81 L669.22 98.17 L670.76 98.71 L672.20 99.42 L673.55 100.28 L674.79 101.29 L675.89 102.43 L676.85 103.67 L677.66 105.01 L678.30 106.43 L678.78 107.89 L679.08 109.40 L679.20 110.92 L679.15 112.43 L678.93 113.92 L678.54 115.36 L678.00 116.74 L677.30 118.04 L676.46 119.24 L675.50 120.33 L674.43 121.30 L673.26 122.13 L672.01 122.82 L670.70 123.36 L669.35 123.73 L667.97 123.96 L666.59 124.02 L665.22 123.92 L663.88 123.66 L662.58 123.26 L661.35 122.72 L660.20 122.04 L659.14 121.24 L658.19 120.34 L657.36 119.33 L656.65 118.25 L656.07 117.10 L655.64 115.90 L655.34 114.67 L655.19 113.42 L655.19 112.18 L655.32 110.95 L655.60 109.75 L656.01 108.61 L656.54 107.52 L657.19 106.52 L657.94 105.60 L658.78 104.78 L659.71 104.07 L660.70 103.48 L661.75 103.01 L662.83 102.66 L663.94 102.45 L665.05 102.36 L666.16 102.40 L667.24 102.57 L668.29 102.86 L669.29 103.26 L670.23 103.77 L671.09 104.38 L671.87 105.08 L672.56 105.85 L673.15 106.70 L673.64 107.59 L674.01 108.53 L674.27 109.49 L674.42 110.47 L674.45 111.45 L674.37 112.41 L674.18 113.35 L673.89 114.25 L673.50 115.11 L673.02 115.90 L672.46 116.63 L671.82 117.28 L671.13 117.85 L670.38 118.32 L669.58 118.70 L668.76 118.99 L667.92 119.17 L667.08 119.26 L666.24 119.25 L665.41 119.14 L664.62 118.94 L663.86 118.66 L663.15 118.29 L662.49 117.85 L661.90 117.34 L661.38 116.78 L660.93 116.16 L660.56 115.51 L660.27 114.82 L660.07 114.12 L659.95 113.41 L659.92 112.70 L659.96 112.00" fill="none" stroke="#FBBF24" stroke-width="1.15" stroke-linecap="round" opacity="0.82"/></g>
+  <circle cx="0" cy="0" r="5.2" fill="#F8FAFC"/>
+  <circle cx="-1.5" cy="-1.5" r="1.8" fill="#FFFFFF"/>
+</g>
+
+<!-- Brand Title, Chinese Motto & Architectural Subtitle -->
+<text x="154" y="56" fill="#F8FAFC" font-size="31" font-weight="800" font-family="-apple-system,BlinkMacSystemFont,'Inter','Segoe UI','PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Microsoft YaHei',sans-serif" letter-spacing="-0.4" dominant-baseline="middle">Multivac-RSI</text>
+<line x1="364" y1="42" x2="364" y2="68" stroke="#334155" stroke-width="1.5"/>
+<text x="382" y="56" fill="#FBBF24" font-size="21" font-weight="700" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei',sans-serif" letter-spacing="1.2" dominant-baseline="middle">以一环 应万变</text>
+<text x="154" y="99" fill="#CBD5E1" font-size="14.5" font-weight="500" font-family="-apple-system,BlinkMacSystemFont,'Inter','PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Microsoft YaHei',sans-serif" dominant-baseline="middle">基于<tspan fill="#F8FAFC" font-weight="700">统一循环（Unified Loop）</tspan>与<tspan fill="#7DD3FC" font-weight="700">统一门控（Unified Gate）</tspan>的通用递归自我改进平台</text>
+
+<!-- Right Status Pills -->
+<rect x="1032" y="38" width="212" height="28" rx="14" fill="#1E293B" stroke="#F59E0B" stroke-opacity="0.55" stroke-width="1.2"/>
+<text x="1138" y="52.5" fill="#FCD34D" font-size="10.8" font-weight="700" font-family="'JetBrains Mono',SFMono-Regular,Menlo,Consolas,monospace" letter-spacing="0.5" text-anchor="middle" dominant-baseline="middle">RELEASE AC002 · MIT</text>
+
+<rect x="1032" y="80" width="212" height="28" rx="14" fill="#1E293B" stroke="#38BDF8" stroke-opacity="0.55" stroke-width="1.2"/>
+<text x="1138" y="94.5" fill="#7DD3FC" font-size="10.8" font-weight="700" font-family="'JetBrains Mono',SFMono-Regular,Menlo,Consolas,'PingFang SC','Noto Sans CJK SC',monospace" letter-spacing="0.5" text-anchor="middle" dominant-baseline="middle">41 项适配扩展 · SCP-LAB</text>
+</svg>

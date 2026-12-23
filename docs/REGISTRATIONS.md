@@ -1,314 +1,182 @@
-# 三类注册，其余都是配置
+# Three Kinds of Registration; Everything Else Is Configuration
 
-使用者面对这套平台，只有**三件事叫注册**：
+Facing `Multivac-RSI`, only **three things count as registration**:
 
-1. **设备注册**——接入一种算力，一个后端就是一台设备；
-2. **库注册**——把一个外部库适配到平台的循环上；
-3. **算法注册**——`multivac_rsi.loop_operations`。
+1. **Device registrations** — integrating a compute substrate, where one backend is one device;
+2. **Library registrations** — adapting an external library onto the platform's `Unified Loop`;
+3. **Algorithm registrations** — `multivac_rsi.loop_operations`.
 
-除此之外，使用者写下的每一样东西都是**配置**：任务包、运行配置、本机的站点配置。
-挑一个已经注册好的插件的名字，不是注册它。本仓库早先的文档把不少配置也称作"注册"，
-这一页是更正。
+Everything else a user writes is **configuration**: task packages, run configurations, and the machine-local site profile. Picking the name of an already-registered plugin is not registering it. Earlier documentation in this repository referred to many configuration choices as "registration"; this page corrects that terminology.
 
-本页写三类注册各自的入口和它们今天的真实状态，最后给出两个数字：代码按组名真正
-读取的 entry point 组有多少个，`pyproject.toml` 声明的有多少个。两个数字不一样，
-差在哪里也写在那里。
+This document describes the entry point and current state of each of the three kinds of registration, and closes with two numbers: how many entry-point groups the codebase actually reads by group name, and how many `pyproject.toml` declares. Those two numbers differ, and the exact gap is accounted for below.
 
-## 一、设备注册
+## 1. Device registrations
 
-一个算力后端就是一台设备。要接入的东西要实现的是
-`src/multivac_rsi/compute/backend.py` 里那一个协议：`provision` / `lease` / `wait` /
-`exec` / `logs` / `put` / `get` / `release` / `usage`，外加一个如实的
-`capabilities()`。网关拿解析后的策略和这份能力声明比对，做不到就拒绝，不静默降级
-（`src/multivac_rsi/compute/gateway.py`）。它之上的东西——网关、租约、服务、循环——都不
-知道这台设备底下是 Docker 兄弟容器、Slurm 上的 Apptainer 作业、rjob/rlaunch pod、
-k8s Pod、某个沙箱服务，还是一次根本没有容器的训练 API 调用。
+A compute backend is a device. Whatever you connect implements the single protocol in `src/multivac_rsi/compute/backend.py`: `provision` / `lease` / `wait` / `exec` / `logs` / `put` / `get` / `release` / `usage`, plus an honest `capabilities()` declaration. The gateway compares the resolved policy against that capability declaration and refuses unsupported requests rather than silently degrading (`src/multivac_rsi/compute/gateway.py`). Nothing above it — gateway, leases, services, or the `Unified Loop` — knows whether the device underneath is a sibling Docker container, an Apptainer job on Slurm, an `rjob`/`rlaunch` pod, a Kubernetes Pod, a sandbox service, or a containerless training API call.
 
-接入方式有两条，两条都是设备注册：
+There are two integration paths, and both are device registrations:
 
-* 进程内注册：`multivac_rsi.compute.backends.register("name", factory)`；
-* entry point 组 `multivac_rsi.backends`：由 `src/multivac_rsi/compute/backends/__init__.py`
-  （`ENTRY_POINT_GROUP`）动态自动发现（`available()` / `get_backend()`），运行配置可直接
-  在 `compute.backend` 按名字使用已安装的扩展后端，无需再在 `plugins.compute` 重复声明；
-  `plugins.compute` 仍保留用于显式指定或通过 `plugin_reference` 加载任务包自带后端。
+* In-process registration: `multivac_rsi.compute.backends.register("name", factory)`;
+* Entry-point group `multivac_rsi.backends`: dynamically auto-discovered (`available()` / `get_backend()`) by `src/multivac_rsi/compute/backends/__init__.py` (`ENTRY_POINT_GROUP`), allowing a run configuration to reference installed extension backends directly by name in `compute.backend` without repeating them in `plugins.compute`; `plugins.compute` remains supported for explicit allowlisting or loading a backend bundled inside a task package via `plugin_reference`.
 
-平台自己带的后端在 `src/multivac_rsi/compute/backends/__init__.py` 的 `_BUILTINS`
-（`builtin_backends()`）里，按名字是 `local`、`docker`；`rjob`、`rjob-container`、
-`rjob-gpu-render`、`mock-rjob`、`mock-sandbox` 等调度器后端由独立插件发行包
-（如 `plugins/multivac-rsi-runtime-rjob/`）经 entry point 提供；扩展 entry point 与
-`plugins.compute` 均不能覆盖这些内置后端名。
-`pyproject.toml` 在 `multivac_rsi.backends` 里什么也不声明——这个组纯粹是扩展点，
-给平台不带的后端用。
+The platform's built-in backends live in `_BUILTINS` (`builtin_backends()`) in `src/multivac_rsi/compute/backends/__init__.py`, named `local` and `docker`; scheduler backends such as `rjob`, `rjob-container`, `rjob-gpu-render`, `mock-rjob`, and `mock-sandbox` are provided via entry points by standalone plugin distributions (such as `plugins/multivac-rsi-runtime-rjob/`). Neither extension entry points nor `plugins.compute` may shadow those built-in backend names. `pyproject.toml` declares nothing under `multivac_rsi.backends` — this group is a pure extension point for backends not shipped in core.
 
-单元或宿主机的命名设备能力词表（`src/multivac_rsi/compute/devices.py`）同样支持扩展：
-内置设备 `kvm`、`container`、`egl` 定义在 `BUILTIN_DEVICE_SPECS`，额外设备规格（`DeviceSpec`）
-可通过 `register_device_spec()` 进程内注册，或通过纯扩展 entry point 组 `multivac_rsi.devices`
-动态发现（`pyproject.toml` 同样不声明它）；无本机设备节点且无自定义 `detector` 的远程设备在
-`detect_host_devices()` 中默认按未检出处理（fail-closed）。
+The named device-capability vocabulary for units and hosts (`src/multivac_rsi/compute/devices.py`) is extensible in the same way: built-in devices `kvm`, `container`, and `egl` are defined in `BUILTIN_DEVICE_SPECS`, while additional device specifications (`DeviceSpec`) can be registered in-process via `register_device_spec()` or dynamically discovered through the pure-extension entry-point group `multivac_rsi.devices` (which `pyproject.toml` likewise leaves undeclared). Remote devices without local device nodes and without a custom `detector` default to undetected (fail-closed) in `detect_host_devices()`.
 
-### 今天只有一个设备类
+### Today there is only one device class
 
-每个后端都被包成一台 SCP-Lab 设备：统一的设备描述、状态机、执行记录和错误码，
-执行记录落在 `<run_dir>/compute_device.jsonl`
-（`src/multivac_rsi/compute/scp_profile.py`、`device_runtime.py`，协议见
-[SCP-Lab 设备 profile](SCP_LAB_COMPUTE_PROFILE.md)）。
+Every backend is wrapped as an SCP-Lab device with a uniform device descriptor, state machine, execution journal, and error codes, recording execution events to `<run_dir>/compute_device.jsonl` (`src/multivac_rsi/compute/scp_profile.py`, `device_runtime.py`; see [SCP-Lab Compute Device Profile](SCP_LAB_COMPUTE_PROFILE.md) for the protocol).
 
-设备类写在 `src/multivac_rsi/compute/scp_profile.py` 的 `DEVICE_CLASS`，值是
-`compute_backend`。**这是平台存在的唯一一个设备类。** 设备这一层在设计上也能描述别的
-东西——一台仪器、一个机械臂、一个仿真器——但那是设计允许，不是已经验证过的事实：
-第二种设备从来没有被接进来过，所以这条通用性没有被任何一次运行执行过。读这一层的
-人应该按"今天它承载一个算力后端"来用它。
+The device class is defined in `DEVICE_CLASS` in `src/multivac_rsi/compute/scp_profile.py` with the value `compute_backend`. **This is the only device class that exists in the platform.** By design, the device layer could describe other things — a laboratory instrument, a robotic arm, a simulator — but that is an architectural allowance, not a verified fact: a second device class has never been integrated, so that generality has never been exercised by any run. Readers of this layer should treat it according to what it actually carries today: a compute backend.
 
-## 二、库注册
+## 2. Library registrations
 
-库注册是把一个**外部库**适配到平台的循环上，让它的各个部件对得上平台的位置。
-适配发生在**库**这一级，不是算法这一级：一个库被适配好之后，这个库里的算法就都
-能用了，不需要为每个算法再做一次适配。
+A library registration adapts an **external library** onto the platform's `Unified Loop` so that its components line up with the platform's execution slots. Adaptation happens at the **library** level, not the individual algorithm level: once a library is adapted, every algorithm inside that library becomes usable without writing a separate adapter per algorithm.
 
-一个库落在哪个契约上，由它干什么决定（`src/multivac_rsi/library_catalog.py` 的 `ROLES`）：
-`train`、`infer`、`eval`、`perf`、`base`、`algorithm`。平台自己不装任何库：
-一次运行选中某个适配器，Host 侧的一步把那个适配器的依赖装进它自己的定版镜像
-（[框架镜像准备](FRAMEWORK_IMAGE_PREPARATION.md)）。所以这份目录不是"哪里装了什么"
-的清单，而是"一份配置可以点名要什么"的清单，每条带一个诚实的状态。
+Which contract a library binds to is determined by what it does (`ROLES` in `src/multivac_rsi/library_catalog.py`): `train`, `infer`, `eval`, `perf`, `base`, or `algorithm`. The platform itself installs none of these libraries: when a run selects an adapter, a Host-side preparation step installs that adapter's dependencies into its own pinned image ([Framework Image Preparation](FRAMEWORK_IMAGE_PREPARATION.md)). Consequently, the catalog is not an inventory of "what is installed where," but a catalog of "what a configuration can ask for by name," each carrying an honest status.
 
-逐库状态见[库支持矩阵](LIBRARY_SUPPORT.md)，数量和各自卡在哪里见
-[交付状态](DELIVERY_STATE.md)。目录和文档由 `tests/test_library_catalog.py`
-对齐，凡是声明"有代码"的状态，它的 entry point 必须真的能解析。
+For per-library status, see [Library Support Matrix](LIBRARY_SUPPORT.md); for aggregate counts and current blockers, see [Delivery State](DELIVERY_STATE.md). The catalog and documentation are kept aligned by `tests/test_library_catalog.py`, and every entry claiming a code-backed status must have an entry point that actually resolves.
 
-### 模型服务是同一类注册
+### Managed model services are the same kind of registration
 
-给一次运行的 Driver 起一个 OpenAI 兼容端点的"托管模型服务"，也是库注册。契约是
-`src/multivac_rsi/driver_services/contract.py` 的 `ManagedModelService`，它与任何
-serving 库无关：DEPLOY 租约、权重传输、平台运行时的落地、地址观测、就绪等待、
-进程身份绑定、请求边界探针、固定的一 token 结算、经审查的回执，全在契约里。
-留给实现的只有真正属于那个库自己的部分——启动它的服务器的 argv、它的模型列表
-怎么确认给定的上下文长度、证明它确实执行那个边界的探针。
+Spinning up an OpenAI-compatible endpoint as a "managed model service" for a run's Driver is also a library registration. The contract is `ManagedModelService` in `src/multivac_rsi/driver_services/contract.py`, which is agnostic to any serving library: the `DEPLOY` lease, weight transfer, staging of the platform runtime, address observation, readiness polling, process identity binding, request-bound probing, fixed one-token settlement, and audited receipt all live inside the contract. Only the parts genuinely specific to the serving library remain for the implementation: the `argv` that launches its server, how its model listing confirms the configured context length, and the probe proving that it enforces that bound.
 
-于是再加一个 serving 库，就是 `multivac_rsi.driver_services` 里多一行 entry point，
-指向 `ManagedModelService` 的一个子类，平台不用改。今天注册了两个：
-`managed-vllm` 和 `managed-sglang`。见[托管模型服务](MANAGED_DRIVER_SERVICES.md)。
+Adding another serving library therefore means adding one entry-point line under `multivac_rsi.driver_services` pointing to a `ManagedModelService` subclass, with zero changes to the platform. Today two are registered: `managed-vllm` and `managed-sglang`. See [Managed Driver Services](MANAGED_DRIVER_SERVICES.md).
 
-## 三、算法注册
+## 3. Algorithm registrations
 
-算法注册是 entry point 组 `multivac_rsi.loop_operations`
-（`src/multivac_rsi/loop_runner.py` 的 `OPERATION_GROUP`）。一个算法对象是放在
-[改进循环的某个位置](IMPROVEMENT_LOOP_STEPS.md)上的一个操作。
+Algorithm registration is the entry-point group `multivac_rsi.loop_operations` (`OPERATION_GROUP` in `src/multivac_rsi/loop_runner.py`). An algorithm object is an operation placed at [a position in the improvement loop](IMPROVEMENT_LOOP_STEPS.md).
 
-这个组本来是**故意空着**的：平台提供流水线，不提供方法。在它上面跑过的算法——
-RSIHub 的 hill climb、FlashRSI 的 OPRO、RSIHub 的 hyperagents——都是从任务包里用
-`plugin_reference` 的 `package:` 形式选出来的，跟任务一起发，不跟平台一起发
-（见[插件引用](PLUGIN_REFERENCES.md)和 `examples/algorithm_packages/`）。
+This group was originally **left empty on purpose**: the platform provides the pipeline, not the search method. The algorithms that have run on top of it — RSIHub's hill climb, FlashRSI's OPRO, RSIHub's hyperagents — are selected from task or algorithm packages using the `package:` form of `plugin_reference` and ship alongside the task rather than with the platform (see [Plugin References](PLUGIN_REFERENCES.md) and `examples/algorithm_packages/`).
 
-现在它有**一条**条目，只因为有一样东西本来不是平台的能力却被写成了平台的能力：
-分层。`src/multivac_rsi/loop_operations/layer.py` 是那一条，注册名 `layer`。这条不是
-对上面那条规则的例外，而是那条规则本身：平台恰好带着的算法，照样登记在算法登记的
-地方，照样用任务包里自带的操作那一套方式被选中。会破坏这条规则的是为了平台自己
-省事而塞进来的**方法**——一个变异算子、一条选择规则、一个 gate 策略。目前没有。
+Today the group contains **one** entry, solely because something that was not an inherent platform capability had previously been hardcoded as one: layering. `src/multivac_rsi/loop_operations/layer.py` is that single entry, registered under the name `layer`. This is not an exception to the rule above — it is the rule itself: an algorithm that happens to ship with the platform is still registered where algorithms are registered and selected through the exact same mechanism as operations bundled in a task package. What would violate the rule is stuffing **methods** into core for convenience — a mutation operator, a selection rule, or a gate policy. There are none today.
 
-### 两个适配过来的竞品算法在 `loop_operations/` 里，而且**故意没有注册**
+### Two adapted baseline algorithms live in `loop_operations/` and are **deliberately unregistered**
 
-`src/multivac_rsi/loop_operations/` 下另有三个模块，它们**不在任何 entry point 组里**：
+Three additional modules reside under `src/multivac_rsi/loop_operations/` and **do not appear in any entry-point group**:
 
-| 模块 | 是什么 |
+| Module | What it is |
 | --- | --- |
-| `rsihub.py` | RSIHub 的九个 stage。位置不由 stage 名字决定，由 `loop_structure.RSIHUB_STAGE_POSITIONS` 给定：select / rollout / analyze 在 observe 的填充，mutate 在 change 的填充，novelty / validate 在 change→experiment，reflect / gate / record 在 experiment→observe |
-| `flashrsi.py` | FlashRSI 的一个粗粒度 `evolve`。它**一次执行**覆盖 observe / change / experiment 三个位置（`covers`），而不是被调用三次 |
-| `part_edit.py` | 两者都需要、而两者都不该各写一遍的那件事：一个 part 常常是一个**目录**。EPFL 的 solver part 就是 `solver/`，checker 跑的是 `sh {solver}/run.sh`，所以只放一个文本文件进去等于交一个跑不起来的候选。这个模块改写 part 里由配置点名的那一个文件，交的是整个 part 的副本 |
+| `rsihub.py` | RSIHub's nine stages. Loop positions are determined not by stage names, but by `loop_structure.RSIHUB_STAGE_POSITIONS`: `select` / `rollout` / `analyze` fill `observe`, `mutate` fills `change`, `novelty` / `validate` sit on `change->experiment`, and `reflect` / `gate` / `record` sit on `experiment->observe`. |
+| `flashrsi.py` | FlashRSI's coarse-grained `evolve`. A **single execution** spans all three positions — `observe`, `change`, and `experiment` (`covers`) — rather than being invoked three separate times. |
+| `part_edit.py` | The shared helper both algorithms need and neither should duplicate: a candidate part is often a **directory**. EPFL's solver part is `solver/`, and the checker runs `sh {solver}/run.sh`, so dropping a single text file in place submits an unrunnable candidate. This module rewrites the single file named by configuration inside the part and submits a copy of the entire part directory. |
 
-**为什么没有注册。** `pyproject.toml` 在 `multivac_rsi.loop_operations` 上的注释说这个组
-应当保持空着——平台提供流水线，不提供方法。一个适配过来的竞品算法恰恰就是"方法"，
-注册它就会让上一节那条规则第一次失效。所以两份配置用
-[插件引用](PLUGIN_REFERENCES.md)的**可导入属性**形式直接点名它们的代码，例如
+**Why they are not registered.** The comment on `multivac_rsi.loop_operations` in `pyproject.toml` states that this group should stay empty — the platform provides the pipeline, not the method. An adapted external baseline algorithm is the very definition of a "method," and registering it would break the rule in the previous section for the first time. Instead, the two validation run configurations address their code directly via the **importable attribute** form of [Plugin References](PLUGIN_REFERENCES.md), for example:
 
 ```json
 {"name": "select", "plugin": "rsihub.select"}
 ```
 
-（`examples/run_configs/val_epfl6_rsihub.json`、`val_epfl6_flashrsi.json`）。
-这个组到今天仍然**只有 `layer` 一条**——`pyproject.toml` 里数得出来。
+(`examples/run_configs/val_epfl6_rsihub.json`, `val_epfl6_flashrsi.json`). To this day, the group still contains **only `layer`** — countable directly in `pyproject.toml`.
 
-**这两个算法的运行说明了什么、没说明什么**，见
-[AC001 发布说明](RELEASE_NOTES.md)第 6 条。那一条的要点是：机制跑了，两个算法的
-价值没有被这些运行说明，而且把收据条数当候选条数会高估搜索量。
+**What runs of those two algorithms did and did not demonstrate** is documented in item 6 of the [AC001 Release Notes](RELEASE_NOTES.md). The short version: the loop mechanism executed end-to-end, those runs do not establish the scientific merit of either algorithm, and counting receipt rows as candidate count would overstate the search volume.
 
-## 其余的都是配置
+## Everything else is configuration
 
-一次运行的差别全在这三份东西里：
+Every difference between one run and another lives in three artifacts:
 
-| 这一份 | 说明什么 | 在哪 |
+| Artifact | What it specifies | Where it lives |
 | --- | --- | --- |
-| 任务包 | 任务是什么、怎么判分、Agent 能看到什么 | `examples/task_packages/<任务>/`，格式见[任务包](TASK_PACKAGE.md) |
-| 运行配置 | 这一次用哪些插件、多少预算、哪个 Agent、循环长什么样 | `examples/run_configs/`，片段在 `examples/config_fragments/` |
-| 站点配置 | 这台机房的目录、网关、镜像仓库、凭据文件在哪 | `$XDG_CONFIG_HOME/multivac-rsi/site.json`，每台机器一份，不进任何 checkout |
+| Task package | What the task is, how it is scored, and what the Agent is allowed to see | `examples/task_packages/<task>/`; see [Task Package](TASK_PACKAGE.md) for the format |
+| Run configuration | Which plugins, budgets, Agent, and loop topology this run uses | `examples/run_configs/`, with reusable fragments in `examples/config_fragments/` |
+| Site profile | Local cluster directories, gateway addresses, image registries, and credential file paths | `$XDG_CONFIG_HOME/multivac-rsi/site.json`, one per machine, never committed to any checkout |
 
-下面这些都是**配置里的选择点**，不是第四类注册，文档里不要再把它们叫注册：
+All of the items below are **selection points inside configuration**, not a fourth category of registration, and documentation should stop calling them registrations:
 
-* 任务用哪个评测插件（`multivac_rsi.task_evaluations`）；
-* 任务用哪个 task setup（`multivac_rsi.task_setups`）；
-* Agent 用哪个 harness 引擎（`agent.harness`）；
-* Driver 的边界检查用哪一条（`multivac_rsi.driver_bounds`）；
-* Monitor 用哪条复核规则（`multivac_rsi.monitor_reviews`）；
-* 层算法用哪个激活策略（`multivac_rsi.layer_activations`，这是**那个算法自己的**组，
-  不是平台的选择点）。
+* Which evaluation plugin a task uses (`multivac_rsi.task_evaluations`);
+* Which task setup a task uses (`multivac_rsi.task_setups`);
+* Which harness engine the Agent uses (`agent.harness`);
+* Which request-bounds check the Driver uses (`multivac_rsi.driver_bounds`);
+* Which review rule the Monitor uses (`multivac_rsi.monitor_reviews`);
+* Which activation policy the layer algorithm uses (`multivac_rsi.layer_activations`, which is **that algorithm's own** group rather than a platform-wide selection point).
 
-## 代码读的组，和 `pyproject.toml` 声明的组
+## Entry-point groups read by code vs. declared in `pyproject.toml`
 
-两个数字不一样，这件事本身要写清楚，否则读 `pyproject.toml` 的人会以为那就是全部。
+These two counts differ, and that fact needs to be stated explicitly so readers of `pyproject.toml` do not mistake it for the complete list.
 
-**代码按组名读取的 entry point 组：17 个。** 怎么数的：在 `src/` 里找出每一个被
-当成 entry point 组名用的 `"multivac_rsi.*"` 字面量，逐处回看它的用法。
+**Entry-point groups read by group name in code: 17.** How this was counted: every `"multivac_rsi.*"` string literal used as an entry-point group name under `src/` was located and traced at each call site.
 
-| 组名 | 代码里读它的地方 | `pyproject.toml` 声明的条数 |
+| Group name | Where code reads it | Entries declared in root `pyproject.toml` |
 | --- | --- | --- |
-| `multivac_rsi.runtimes` | `compute/backends/__init__.py`（`CANONICAL_ENTRY_POINT_GROUP`，规范运行时自动发现）、`run_config.py` | 0 |
-| `multivac_rsi.backends` | `compute/backends/__init__.py`（`ENTRY_POINT_GROUP`，兼容旧版自动发现）、`run_config.py` | 0 |
-| `multivac_rsi.runtime_deployments` | `compute/deployment_hooks.py`（`CANONICAL_ENTRY_POINT_GROUP`，规范部署/放置钩子） | 0 |
-| `multivac_rsi.backend_deployments` | `compute/deployment_hooks.py`（`ENTRY_POINT_GROUP`，兼容旧版部署/放置钩子） | 0 |
-| `multivac_rsi.devices` | `compute/devices.py`（`ENTRY_POINT_GROUP`，动态扩展设备规格） | 0 |
-| `multivac_rsi.adapters` | `adapters.py`、`run_config.py`、`evaluation_execution.py` | 0 |
+| `multivac_rsi.runtimes` | `compute/backends/__init__.py` (`CANONICAL_ENTRY_POINT_GROUP`, canonical runtime auto-discovery), `run_config.py` | 0 |
+| `multivac_rsi.backends` | `compute/backends/__init__.py` (`ENTRY_POINT_GROUP`, legacy-compatible auto-discovery), `run_config.py` | 0 |
+| `multivac_rsi.runtime_deployments` | `compute/deployment_hooks.py` (`CANONICAL_ENTRY_POINT_GROUP`, canonical deployment/placement hooks) | 0 |
+| `multivac_rsi.backend_deployments` | `compute/deployment_hooks.py` (`ENTRY_POINT_GROUP`, legacy-compatible deployment/placement hooks) | 0 |
+| `multivac_rsi.devices` | `compute/devices.py` (`ENTRY_POINT_GROUP`, dynamic device specification extensions) | 0 |
+| `multivac_rsi.adapters` | `adapters.py`, `run_config.py`, `evaluation_execution.py` | 0 |
 | `multivac_rsi.task_setups` | `run_config.py` | 2 |
-| `multivac_rsi.task_evaluations` | `task_evaluation.py` 的 `ENTRY_POINT_GROUP` | 1（`layer`；评测都在 `plugins/` 下各自的发行包里） |
-| `multivac_rsi.trainers` | `training_runtime.py` 的 `TRAINER_ENTRY_POINT_GROUP` | 0（3 条在 `multivac-rsi-trainers-builtin`） |
-| `multivac_rsi.evaluation_adapters` | `evaluation_runtime.py` 的 `ADAPTER_GROUP` | 0（14 条在 `multivac-rsi-evals-frameworks`） |
+| `multivac_rsi.task_evaluations` | `ENTRY_POINT_GROUP` in `task_evaluation.py` | 1 (`layer`; all scorers live in their own distributions under `plugins/`) |
+| `multivac_rsi.trainers` | `TRAINER_ENTRY_POINT_GROUP` in `training_runtime.py` | 0 (3 entries in `multivac-rsi-trainers-builtin`) |
+| `multivac_rsi.evaluation_adapters` | `ADAPTER_GROUP` in `evaluation_runtime.py` | 0 (14 entries in `multivac-rsi-evals-frameworks`) |
 | `multivac_rsi.driver_services` | `run_config.py` | 2 |
 | `multivac_rsi.driver_bounds` | `driver_transport.py` | 2 |
-| `multivac_rsi.monitor_reviews` | `monitor.py` 的 `MONITOR_REVIEW_GROUP` | 1 |
-| `multivac_rsi.loop_operations` | `loop_runner.py` 的 `OPERATION_GROUP` | 1 |
-| `multivac_rsi.harness_engines` | `harness_engine.py` 的 `ENTRY_POINT_GROUP` | 0 |
-| `multivac_rsi.layer_activations` | `loop_operations/layer.py` 的 `ACTIVATION_GROUP` | 0 |
-| `multivac_rsi.agent_profiles` | `agent_profiles.py` 的 `ENTRY_POINT_GROUP`（动态读取 `agent.profile` 预设扩展） | 0 |
+| `multivac_rsi.monitor_reviews` | `MONITOR_REVIEW_GROUP` in `monitor.py` | 1 |
+| `multivac_rsi.loop_operations` | `OPERATION_GROUP` in `loop_runner.py` | 1 |
+| `multivac_rsi.harness_engines` | `ENTRY_POINT_GROUP` in `harness_engine.py` | 0 |
+| `multivac_rsi.layer_activations` | `ACTIVATION_GROUP` in `loop_operations/layer.py` | 0 |
+| `multivac_rsi.agent_profiles` | `ENTRY_POINT_GROUP` in `agent_profiles.py` (dynamically loads `agent.profile` preset extensions) | 0 |
 
-**`pyproject.toml` 声明的 `multivac_rsi.*` 组：6 个**——`loop_operations`、
-`task_setups`、`task_evaluations`、`monitor_reviews`、`driver_bounds`、
-`driver_services`。装出来的 `src/multivac_rsi.egg-info/entry_points.txt` 里就是这 6 个
-段名（外加 `console_scripts`）。
+**`multivac_rsi.*` groups declared in `pyproject.toml`: 6** — `loop_operations`, `task_setups`, `task_evaluations`, `monitor_reviews`, `driver_bounds`, and `driver_services`. Those 6 section headers (plus `console_scripts`) are what appear in an installed `src/multivac_rsi.egg-info/entry_points.txt`.
 
-差的 11 个——`multivac_rsi.runtimes`、`multivac_rsi.backends`、`multivac_rsi.runtime_deployments`、`multivac_rsi.backend_deployments`、`multivac_rsi.devices`、`multivac_rsi.adapters`、`multivac_rsi.trainers`、
-`multivac_rsi.evaluation_adapters`、`multivac_rsi.harness_engines`、`multivac_rsi.layer_activations`、`multivac_rsi.agent_profiles`——是**纯扩展点**：代码读它们，平台在里面什么都不发。
+The remaining 11 — `multivac_rsi.runtimes`, `multivac_rsi.backends`, `multivac_rsi.runtime_deployments`, `multivac_rsi.backend_deployments`, `multivac_rsi.devices`, `multivac_rsi.adapters`, `multivac_rsi.trainers`, `multivac_rsi.evaluation_adapters`, `multivac_rsi.harness_engines`, `multivac_rsi.layer_activations`, and `multivac_rsi.agent_profiles` — are **pure extension points**: the codebase reads them, while the core platform ships zero entries inside them.
 
-**评测插件不是平台的。** `multivac_rsi.task_evaluations` 里平台只发 `layer`（选择角色，不打分）；
-GPQA、AIME、Harbor、AAR、ai4ai、求解器和框架适配器都是 `plugins/<dist>/` 下各自带
-`pyproject.toml` 的发行包，平台和找第三方插件一样只经 entry point 找到它们。源码树里
-`plugins/` 是一个位置（像 `site-packages`），不是一张表；快照里它们的元数据由
-`multivac_rsi.snapshot_metadata` 一并生成。细节见[评测插件组](EVALUATION_PLUGIN_GROUPS.md) §7。
+**Evaluation plugins do not belong to the core platform.** Under `multivac_rsi.task_evaluations`, core ships only `layer` (a selection role, not a scorer); GPQA, AIME, Harbor, AAR, ai4ai, solvers, and framework adapters are separate distributions under `plugins/<dist>/`, each with its own `pyproject.toml`, discovered by the platform solely through entry points just like any third-party plugin. In the source tree, `plugins/` is a location (analogous to `site-packages`), not a central registry table; inside a frozen snapshot, their distribution metadata is generated alongside core metadata by `multivac_rsi.snapshot_metadata`. See Section 7 of [Evaluation Plugin Groups](EVALUATION_PLUGIN_GROUPS.md) for details.
 
-**上面那一列的 0 是"平台没往里发东西"，不是"没人读这个组"。** 这一点要说死，因为
-它今天刚把人误导过一次：有人照着 `pyproject.toml` 的 0 得出 `multivac_rsi.adapters`
-这个组不存在。它存在，而且是被读的——`multivac_rsi/adapters.py` 的
-`AdapterRegistry.load_entry_points` 默认就按这个组名取，`evaluation_execution.py`
-再按这个组名筛出选中的那几条。一个别的发行版往 `multivac_rsi.adapters` 里注册一个适配器，
-今天就能被运行配置按名字选到，不需要改这个仓库一行代码——那正是这 4 个组的用途。
-前两个是别的发行版注册自己的后端和适配器的地方；后两个各有一个具体理由。
+**A `0` in the right-hand column means "core ships nothing in this group," not "nothing reads this group."** That distinction must be explicit because it recently misled a reader into concluding from the `0` in `pyproject.toml` that `multivac_rsi.adapters` does not exist. It does exist and is actively read — `AdapterRegistry.load_entry_points` in `multivac_rsi/adapters.py` queries that group name by default, and `evaluation_execution.py` filters the selected entries from it. If an external distribution registers an adapter under `multivac_rsi.adapters`, a run configuration can select it by name today without changing a single line of code in this repository — which is the exact purpose of the original four zero-entry groups (`backends`, `adapters`, `harness_engines`, and `layer_activations`): the first two let external distributions register their own backends and adapters, while the latter two each have a specific structural reason explained below.
 
-### 为什么 harness 引擎在代码里声明，而那个组只能往上加
+### Why harness engines are declared in code while the entry-point group is additive
 
-平台自己带的 harness 引擎声明在代码里，在 `src/multivac_rsi/harness_engine.py` 的
-`BUILTIN_ENGINES`：`claude-code`、`codex`、`dsh`、`opencode`、`pi`。entry point 组
-`multivac_rsi.harness_engines` 是**纯粹叠加**的——别的发行版用它装一个平台不带的引擎；
-组里出现一个内置引擎已经占用的名字会被拒绝，所以把内置的也声明到
-`pyproject.toml` 里，只会让 multivac_rsi 拒绝自己的元数据。
+The harness engines bundled with the platform are declared in code in `BUILTIN_ENGINES` inside `src/multivac_rsi/harness_engine.py`: `claude-code`, `codex`, `dsh`, `opencode`, and `pi`. The entry-point group `multivac_rsi.harness_engines` is **strictly additive** — external distributions use it to install an engine not shipped with the platform. Any entry in that group colliding with a built-in engine name is rejected, so declaring the built-in engines in `pyproject.toml` as well would only cause the Python package `multivac_rsi` to reject its own metadata.
 
-这条理由不是风格偏好，反过来做运行就起不来：**一个 entry point 组到不了 worker。**
-平台要在两个地方解析 `agent.harness`，这两个地方都没有发行版元数据。
+This rule is not a stylistic preference; doing it the other way prevents runs from starting at all: **an entry-point group cannot reach the worker.** The platform must resolve `agent.harness` in two places, neither of which naturally carries installed distribution metadata:
 
-* 控制器跑的是 `git archive HEAD` 出来的快照，挂在 `PYTHONPATH` 上；
-  `src/multivac_rsi.egg-info` 是 gitignore 的，所以 `git archive` 不会写它（它现在由
-  `multivac_rsi.snapshot_metadata` 在 archive 之后生成进快照，见上一节；worker 那边
-  的下一条不受影响，而那一条才是这个理由真正站住的地方）。
-* worker 跑的是受保护的运行时包，它的成员必须全部落在 `src/multivac_rsi/` 之内
-  （`src/multivac_rsi/protected_runtime.py`、`src/multivac_rsi/compute/runtime_install.py`），
-  这个范围按设计就装不下 `src/multivac_rsi.egg-info/`。
+* The controller runs from a `git archive HEAD` snapshot mounted on `PYTHONPATH`; `src/multivac_rsi.egg-info` is gitignored, so `git archive` does not emit it (it is now generated into the snapshot post-archive by `multivac_rsi.snapshot_metadata`, as explained in the next section; the worker constraint below is unaffected, and that is where this requirement stands permanently).
+* The worker runs from the protected runtime bundle, every member of which must reside strictly inside `src/multivac_rsi/` (`src/multivac_rsi/protected_runtime.py`, `src/multivac_rsi/compute/runtime_install.py`), a boundary that by design excludes `src/multivac_rsi.egg-info/`.
 
-只写在元数据里的表，就是永远到不了需要它的代码的表。写在模块里的表跟着模块走。
-这件事错过一次，结果是**每一次运行都在第一行就停下**，报
-`ValueError: unknown harness`。
+A table written only in distribution metadata is a table that never reaches the code that needs it. A table written inside a Python module travels wherever the module travels. Missing this once caused **every run to halt on its very first line** with `ValueError: unknown harness`.
 
-`python -m multivac_rsi.harness_engine` 打印整个注册表，以及每个引擎需要什么。
+Running `python -m multivac_rsi.harness_engine` prints the full registry along with each engine's requirements.
 
-### 快照里的发行版元数据是**生成的**，不是写进去的
+### Distribution metadata in a snapshot is generated, not committed
 
-`src/multivac_rsi.egg-info` 是构建产物，在 `.gitignore` 里，所以 `git archive` 不会写它。
-控制器跑的是 `git archive HEAD` 展开出来的快照、挂在 `PYTHONPATH` 上，于是
-`importlib.metadata` 在控制器正在跑的那棵树里**找不到 multivac_rsi 这个发行版**，上面
-那张表里每一个"被读的组"都解析出 0 条，启动在第一道检查上就停：
+`src/multivac_rsi.egg-info` is a build artifact listed in `.gitignore`, so `git archive` never writes it. Because the controller executes out of an extracted `git archive HEAD` snapshot on `PYTHONPATH`, `importlib.metadata` **could not find the distribution for the Python package `multivac_rsi`** inside the tree the controller was actually running; every "group read by code" in the table above resolved to 0 entries, and startup halted at the first validation check:
 
 ```
 ValueError: plugin selection requires exactly one multivac_rsi.task_setups:configured; found 0
 ```
 
-这不是推演。本部署 snapshots 根下 130 个 `platform-snapshot-*` 目录里，**只有一个**
-带着 `src/multivac_rsi.egg-info`，是手工写进去的；最近每一次成功的运行都是跑在那一棵树上。
-（那个目录里一共 365 个条目，其余是别的东西；数快照要按 `platform-snapshot-*` 数，
-`ls | wc -l` 得到的 365 不是快照数。）
-`verify_snapshot` 后来学会了拒绝这种快照——拒得对，因为控制器当时跑的树不是它上报的
-那个 commit——但**没有东西接替它**，结果是新归档出来的快照一个运行都启动不了。
+This is not hypothetical. Out of 130 `platform-snapshot-*` directories under the snapshots root of our deployment, **only one** contained `src/multivac_rsi.egg-info`, copied in by hand; every recent successful run had executed off that single tree. (That directory contained 365 entries total, the rest being other files; snapshots must be counted by matching `platform-snapshot-*`, so `ls | wc -l` returning 365 was not the snapshot count.) `verify_snapshot` later learned to reject such snapshots — rightly so, because the tree the controller was running did not match the commit it reported — **without anything replacing that metadata**, leaving newly archived snapshots unable to launch a single run.
 
-现在由 `multivac_rsi.snapshot_metadata` 生成它：读快照自己的 `pyproject.toml`，写出
-`PKG-INFO`、`entry_points.txt`、`top_level.txt` 三个文件，在 `chmod -R a-w` 之前。
-本仓库上它生成的 `entry_points.txt` 与 setuptools 自己写的**逐字节相同**。
+`multivac_rsi.snapshot_metadata` now generates it: reading the snapshot's own `pyproject.toml`, it writes `PKG-INFO`, `entry_points.txt`, and `top_level.txt` prior to `chmod -R a-w`. On this repository, the `entry_points.txt` it generates is **byte-for-byte identical** to the file written by `setuptools`.
 
-**"生成的"和"手工写的"怎么分得开。** 分界线是：生成的字节是 commit 的函数，可以
-任何时候重算一遍再比；手工写的不行。所以 `verify_snapshot` 不再把这个目录当成
-"多出来的文件"，而是从快照自己的 `pyproject.toml` 重算期望字节并逐一比对：
+**How "generated" is distinguished from "hand-copied."** The dividing line is that generated bytes are a pure function of the commit and can be recomputed and compared at any time; hand-edited files cannot. Accordingly, `verify_snapshot` no longer treats that directory as "unexpected untracked files," but instead recomputes the expected bytes from the snapshot's own `pyproject.toml` and compares every file byte for byte:
 
-- 字节相同 → 这就是生成的那一份，通过。
-- 字节不同，或这个目录下出现了别的文件 → 和任何其他改动一样被报出来、拒绝启动。
-  手工掺进去的那一份正是这样被拒的（它还带着 `requires.txt` 和
-  `dependency_links.txt`，`PKG-INFO` 也不是生成的那一份）。顺带，这一条还能抓住
-  "元数据和它旁边的源码对不上"——以前没有任何检查能看见这件事。
-- 文件**缺失**不算错：早于这个机制归档的快照一个都没有，拒绝它们只是把阻塞挪个
-  位置而不是解除，所以那种快照是在原地补齐（`complete_metadata`），而且是在
-  `verify_snapshot` 已经逐字节证明了每一个归档路径之后才补。
+- Bytes match -> it is the generated metadata; verification passes.
+- Bytes differ, or any extra file appears under that directory -> reported like any other modification and startup is refused. The hand-copied directory was rejected for exactly this reason (it also carried `requires.txt` and `dependency_links.txt`, and its `PKG-INFO` did not match the generated form). As a bonus, this check catches "metadata out of sync with the adjacent source tree" — something no previous check could observe.
+- **Missing** metadata files are not treated as an error: snapshots archived before this mechanism existed have none of them, and rejecting them would merely relocate the blocker rather than clear it. Instead, legacy snapshots are completed in place (`complete_metadata`), and only after `verify_snapshot` has already verified every archived source path byte for byte.
 
-要说准的一点：这保证的是"这棵树 = 那个 commit ＋ 那个 commit 生成的元数据"，不是
-"没有人碰过它"。一个与生成字节完全相同的文件**就是**生成的那一份，谁写的都一样；
-对一份可以重算的产物，后者既不可得也不需要。
+To state the guarantee precisely: this proves that "this tree = that commit + the metadata deterministically generated from that commit," not "nobody ever touched the filesystem." A file whose bytes are identical to the generated output **is** the generated output regardless of who wrote the bytes; for a deterministic derived artifact, distinguishing provenance beyond byte identity is neither possible nor necessary.
 
-### 那么这些表到底该在元数据里，还是该像 harness 引擎那样写进代码？
+### Should these tables live in entry-point metadata or in code like harness engines?
 
-**结论：代码表是终点，快照元数据是桥。** 现在走的是桥，因为五个验证运行卡在这上面。
+**Conclusion: in-code tables are the destination; generated snapshot metadata is the bridge.** Today we use the bridge because five validation runs were blocked on this exact gap.
 
-下一节那条"一个 entry point 组到不了 worker"的理由有两条腿，上面这个改动只拆掉了
-其中一条，而且只拆了一半：
+The argument in the preceding section ("an entry-point group cannot reach the worker") rests on two legs, and generating snapshot metadata removes only one of them — halfway:
 
-* **控制器那条腿没了。** 快照现在带着生成的元数据，控制器能解析 entry point 了。
-* **worker 那条腿还在，而且生成元数据永远治不了它。** 受保护的运行时包的成员必须
-  全部落在 `src/<包>/` 之内（`multivac_rsi` 或插件自己的包），这个范围按设计装不下 `*.egg-info/`。
-  所以 worker 上的评测适配器不靠 entry point：控制器解析出 `module:attr` 交给 worker，
-  代码随运行时一起按摘要传过去。
+* **The controller leg is gone.** Snapshots now carry generated metadata, so the controller can resolve entry points.
+* **The worker leg remains, and generating metadata can never fix it.** Every member of a protected runtime bundle must live inside `src/<package>/` (the Python package `multivac_rsi` or a plugin's own package), which by design cannot hold `*.egg-info/`. Consequently, evaluation adapters on the worker do not rely on entry points: the controller resolves `module:attr` and passes it to the worker, while the code itself travels with the digest-verified runtime bundle.
 
-所以：凡是 **worker 必须自己解析**的组，元数据无论怎么生成都到不了，只能是代码表——
-`harness_engine.BUILTIN_ENGINES` 就是这么来的，它那段注释里的理由一个字都不用改。
-凡是**只有控制器解析**的组（`task_setups`、`task_evaluations`、`driver_services`、
-`driver_bounds`、`monitor_reviews`、`loop_operations`），生成的元数据现在够用。
+Therefore: any group that **the worker must resolve on its own** can never receive distribution metadata no matter how it is generated, and must be an in-code table — that is why `harness_engine.BUILTIN_ENGINES` exists, and not a single word of its rationale comment changes. Any group **resolved only on the controller** (`task_setups`, `task_evaluations`, `driver_services`, `driver_bounds`, `monitor_reviews`, `loop_operations`) can make do with generated metadata today.
 
-但"够用"不等于"对"。把这六个组也做成 `harness_engine` 的形状——**平台自己的条目声明在
-代码里，组仍然叠加读取**给别的发行版注册——能同时拿到两样东西：表跟着模块走，
-扩展点还在。那之后 `pyproject.toml` 在这些组里什么都不发，快照不需要为平台自己的
-插件生成任何元数据，`verify_snapshot` 可以回到"纯粹是一个 git archive"，上面那一整
-节的例外和它要维护的正确性也随之消失。只写在元数据里的表，是永远到不了需要它的代码
-的表；而一个例外，是一个要一直保持正确的面。
+"Good enough for today" is not the same as "right." Reshaping those six groups after `harness_engine` — **declaring core's own entries in code while continuing to read the entry-point group additively** for external distributions — delivers both properties at once: the table travels with the module, and the extension point stays open. Once done, `pyproject.toml` declares zero entries in those groups, snapshots need zero generated metadata for core plugins, `verify_snapshot` returns to checking "purely a `git archive`," and the entire metadata exception above (along with the correctness surface it must maintain) disappears. A table written only in metadata cannot follow the code that needs it; an exception in verification is a surface that must be kept bug-free forever.
 
-**为什么这次没有直接做。** 它不难但很宽：六个组、二十三个条目，以及每一个读它们的
-地方（`task_evaluation.ENTRY_POINT_GROUP`、`monitor.MONITOR_REVIEW_GROUP`、
-`loop_runner.OPERATION_GROUP`、`driver_transport`、`run_config`）。其中
-`task_evaluations` 的 `[scorer]` / `[selection]` 角色现在是搭 entry point 文法的
-`EntryPoint.extras` 便车的，换成代码表就得先给角色找一个代码里的等价写法。这些都
-不是在一个发布阻塞上该顺手做的事——那样做出来的是第二个阻塞。要做它的时候，这一节
-就是它的理由。
+**Why this refactor was not done immediately.** It is straightforward in principle but wide in blast radius: six groups, twenty-three entries across core and bundled plugins, and every call site that loads them (`task_evaluation.ENTRY_POINT_GROUP`, `monitor.MONITOR_REVIEW_GROUP`, `loop_runner.OPERATION_GROUP`, `driver_transport`, `run_config`). In particular, `[scorer]` / `[selection]` roles in `task_evaluations` currently piggyback on `EntryPoint.extras` in entry-point syntax, so moving to an in-code table first requires an explicit in-code representation of plugin roles. None of that should be improvised while unblocking a release — doing so only manufactures a second release blocker. When the refactor is scheduled, this section records its rationale.
 
-这个便车还留着一个洞，它要和这件事一起被收掉，所以写在那一边：角色检查最终归结为
-类上的一个 `selection_free` 声明，于是一个注册成 `[scorer]`、而 `bind()` 其实什么
-都没注册的插件会通过检查。今天这个洞是空的（九条里八条 `[scorer]` 都真的注册了
-东西），但那是**审出来的，不是由一条常设测试守住的**——见
-[已知问题](KNOWN_ISSUES.md)第 8 条。
+That `EntryPoint.extras` piggyback also leaves a loophole that should be closed alongside the refactor: role checking currently boils down to a `selection_free` attribute on the class, meaning a plugin registered with `[scorer]` whose `bind()` registers nothing at all would still pass validation. Today that loophole is unexploited (eight of nine entries, i.e., every `[scorer]`, genuinely bind a scorer), **verified by manual audit rather than guarded by a permanent test** — see item 8 in [Known Issues](KNOWN_ISSUES.md).
 
-### `multivac_rsi.layer_activations` 是层算法自己的组
+### `multivac_rsi.layer_activations` belongs to the layer algorithm itself
 
-它是 `multivac_rsi.loop_operations.layer` 这个算法对象在自己的两个内置策略之外再解析
-激活策略用的组，平台的 `pyproject.toml` 从来没有声明过它，现在也不声明。它和
-`multivac_rsi.harness_engines` 一样是叠加读取——给某个发行版提供的策略用。它不是平台的
-选择点，所以它也不构成第四类注册。
+This group is used by the `multivac_rsi.loop_operations.layer` algorithm object to resolve custom activation policies beyond its two built-in policies. The platform's `pyproject.toml` has never declared entries in it and still does not. Like `multivac_rsi.harness_engines`, it is read additively for policies supplied by external distributions. Because it is not a platform-wide selection point, it does not constitute a fourth category of registration either.
 
 ### Observation Channel Extension Groups (`observation_sources`, `observation_deliveries`, `observation_transforms`)
 

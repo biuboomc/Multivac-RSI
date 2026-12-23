@@ -1,224 +1,105 @@
-# 研究作业恢复契约与当前进度
+# Research Operation Recovery Contract and Current Status
 
-恢复目标是保留同一次研究操作的身份、输入、结果和累计消耗。重新执行原命令
-是新的操作，必须由Agent明确请求，不能被Host当作恢复自动触发。
+The goal of recovery is to preserve the identity, inputs, results, and cumulative resource consumption of the same research operation. Re-executing the original command constitutes a new operation: it must be explicitly requested by the Agent and must never be triggered automatically by the Host under the guise of recovery.
 
-## 当前已实现：执行前的私有作业清单
+## Implemented: Pre-Execution Private Operation Manifests
 
-训练和推理在注册异步任务前写入
-`control/<training或inference>/<request_id>/manifest.json`。公共OperationEvidence
-使用相同schema；任务和库差异保留在payload及配置中，不按benchmark名分支。
+Before registering an asynchronous task, training and inference write `control/<training-or-inference>/<request_id>/manifest.json`. The shared `OperationEvidence` layer uses a common schema; task- and library-specific differences remain inside the payload and configuration rather than branching on benchmark names.
 
-清单绑定操作类型、请求ID、语义binding、启动授权摘要、payload及输入制品。
-正式装配的授权摘要涵盖规范化训练/推理配置和运行权限fingerprint。训练payload
-保留请求、完整typed plan、父候选；推理保留请求和选定候选。输入列表保留
-冻结请求、模型、数据/推理输入及其他固定制品引用。Agent不能提供或替换清单。
+Each manifest binds the operation type, request ID, semantic binding, startup authority digest, payload, and input artifacts. In a formally assembled run, the authority digest covers the normalized training/inference configuration and the run permission fingerprint. The training payload retains the request, the full typed plan, and the parent candidate; the inference payload retains the request and the selected candidate. The input list retains frozen requests, models, data/inference inputs, and other pinned artifact references. The Agent cannot supply or replace a manifest.
 
-清单用独占写入和文件fsync在执行前发布；state.json和Monitor提交事件绑定
-manifest_sha256。重复提交已登记任务只观察原任务；已有清单但没有登记结果
-不允许覆盖后重新执行。中断写入可能留下无效清单，读取必须拒绝，不能猜测。
-这不是已完成的文件系统事务或掉电恢复协议。
+The manifest is published prior to execution via exclusive write and file `fsync`; `state.json` and the Monitor submission event bind `manifest_sha256`. Resubmitting an already registered task only observes the original task; if a manifest already exists without a registered result, overwriting it to re-execute is forbidden. An interrupted write may leave an invalid manifest behind, which readers must reject rather than guess around. This is not a full filesystem transaction or power-loss recovery protocol.
 
-清单位于Host私有目录；Agent只收到摘要，payload不进入公共Monitor轨迹。
-摘要用于内容及配置一致性核验，不是跨信任域签名；保护依赖Host目录边界。
-训练/推理均可配置max_manifest_bytes，默认4194304；超限在写入/执行前拒绝。
+Manifests reside in a Host-private directory; the Agent receives only the digest, and the payload never enters the public Monitor trace. Digests verify content and configuration consistency rather than acting as cross-trust-domain cryptographic signatures; protection relies on the Host directory boundary. Both training and inference accept a configurable `max_manifest_bytes` (default `4194304`), rejecting oversized manifests before writing or executing.
 
-新读取器必须提供预期清单摘要和当前启动授权，核对清单类型、请求身份及
-所有输入制品。ArtifactStore在冷读和热读中复核摘要、类型、大小、目录范围及
-链接；嵌套文件名按保留引用定位。工作区后续修改不会替换冻结输入。
+A fresh reader must supply the expected manifest digest and current startup authority, verifying the manifest type, request identity, and every input artifact. On both cold and hot reads, `ArtifactStore` re-verifies the digest, type, size, directory scope, and symlinks; nested filenames are resolved via retained references. Subsequent workspace edits do not replace frozen inputs.
 
-## 当前已实现：终态封存与Host层恢复
+## Implemented: Terminal Sealing and Host-Level Recovery
 
-终态写入不可覆盖的terminal.json，绑定原manifest摘要、完整公开结果和已接受
-输出制品。state.json保存terminal_sha256，Monitor结束事件记录同一摘要。
-max_terminal_bytes由训练/推理配置设置，默认8388608。写入失败不发布成功；
-观察返回unresolved、evidence_unresolved，原ID不能因此触发新执行。
+Reaching a terminal state writes a non-overwritable `terminal.json` binding the original manifest digest, the full public result, and accepted output artifacts. `state.json` stores `terminal_sha256`, and the Monitor completion event records the same digest. `max_terminal_bytes` is configured on training/inference and defaults to `8388608`. If writing fails, success is not published; observation returns `unresolved` / `evidence_unresolved`, and the original ID cannot trigger a new execution as a result.
 
-可信Host可显式用restore_terminal=True和原ledger打开保留目录。所有作业必须
-已有封存终态；先核验全部记录，再安装恢复注册表，失败不部分恢复。原控制器
-必须已停止。公共恢复检查manifest、终态/state一致性、输入/输出内容及逐租约
-结算。匹配正式LEASE/INFRA_FAILURE结算，不用后续诊断覆盖回执，并复核汇总
-用量。恢复不记新资源消耗，Host预算由原Ledger恢复且起始时间保持原值。
+A trusted Host may explicitly open a retained directory with `restore_terminal=True` and the original ledger. Every operation must already have a sealed terminal state; all records are verified before installing the recovered registry, with no partial recovery on failure. The original controller must already be stopped. The shared recovery layer checks the manifest, terminal/state consistency, input/output contents, and per-lease settlement. It matches formal `LEASE` / `INFRA_FAILURE` settlements without letting later diagnostics overwrite receipts, and re-verifies aggregated usage. Recovery records no new resource consumption; the Host budget is restored from the original Ledger while preserving the original start timestamp.
 
-训练从原清单恢复typed plan并复核执行器、计划摘要、recipe权限和当前插件
-能力；候选来源、父版本和制品保持原身份。推理复核当前授权模型来源，并通过
-插件project_artifact读取原输出，与封存的预测比较，不调用run或伪造ExecResult。
-Agent经原CLI读取status/wait，重复提交原ID只观察原终态。失败结果也可恢复。
+Training restores the typed plan from the original manifest and re-verifies the executor, plan digest, recipe permissions, and current plugin capabilities; candidate provenance, parent version, and artifacts retain their original identities. Inference re-verifies currently authorized model sources and reads the original output via the plugin's `project_artifact`, comparing it against the sealed predictions without calling `run` or fabricating an `ExecResult`. The Agent reads `status`/`wait` through the existing CLI, and resubmitting the original ID only observes the original terminal state. Failed results are recoverable as well.
 
-Compute的终态释放返回原结算回执，重复release不丢失已测用量或再次扣费。
-CPU协议检查使用新Host和ArtifactStore验证成功/失败恢复、原候选、预算连续性、
-重复请求无新租约，以及异常证据/未完成状态拒绝。不是实际模型或后端验收。
+Terminal release in Compute returns the original settlement receipt, and repeated `release` calls neither lose measured usage nor charge twice. CPU protocol checks use a fresh Host and `ArtifactStore` to verify successful and failed recovery, original candidates, budget continuity, zero new leases on duplicate requests, and rejection of corrupted evidence or unfinished states. This is not acceptance testing against real models or production backends.
 
-## 当前已实现：配置装配的启动来源与评测交接
+## Implemented: Configured Startup Sources and Evaluation Handoffs
 
-训练/推理配置装配通过公共startup_sources保存启动时的模型、固定资源和推理
-模型目录身份；位于control/training_startup或inference_startup。恢复从原引用
-加载并核验配置摘要，不重新读取live source或因原路径缺失而下载模型；别名、
-Candidate ID及ArtifactRef保留。仅使用训练输出的推理配置由已恢复训练目录
-解析来源，无固定模型时不创建空的固定模型目录。
+Training and inference configuration assembly records startup models, pinned resources, and inference model catalog identities through shared `startup_sources` under `control/training_startup` or `inference_startup`. Recovery loads from the original references and verifies the configuration digest without re-reading live sources or downloading models when original paths are absent; aliases, Candidate IDs, and `ArtifactRef` entries are preserved. Inference configurations that consume only training outputs resolve their sources from the recovered training catalog and do not create an empty pinned-model catalog when no pinned models exist.
 
-公共EvaluationHandoffs在转交Broker前发布提交意图和候选引用，明确绑定
-attempt ID、方法元数据及来源。确认后封存ack；它表示提交获确认，不表示
-科研评测得分已经完成。训练evaluate复用该组件，删除原内存缓存与汇总文件
-路径，不提供旧交接格式兼容。
+Shared `EvaluationHandoffs` publishes submission intent and candidate references before handing off to the Broker, explicitly binding the attempt ID, method metadata, and provenance. Once acknowledged, it seals `ack`; `ack` indicates that the submission was accepted, not that scientific evaluation scoring has finished. Training `evaluate` reuses this component, removing the legacy in-memory cache and summary-file path with no backward compatibility for legacy handoff formats.
 
-恢复装配根据Broker.submission_identity核对原候选摘要、来源、kind、rationale
-及changed_surface，只调用原attempt的状态观察。确认丢失但Broker已保存身份
-时可保留原提交，封存恢复确认，不调用submit_artifact或评分函数。Broker没有
-原身份时保持unresolved，原ID不重新发送；已经确认的交接缺失/冲突则拒绝。
-该公开Python接口只供可信服务核验，不是新增Agent RPC，也不消费反馈。
+Recovery assembly checks the original candidate digest, provenance, `kind`, `rationale`, and `changed_surface` against `Broker.submission_identity`, invoking status observation only on the original attempt. When the acknowledgment was lost after the Broker had already persisted the identity, recovery preserves the original submission and seals a recovery acknowledgment without calling `submit_artifact` or scoring functions. When the Broker has no record of the original identity, the handoff remains `unresolved` and the original ID is not resent; missing or conflicting state for an already acknowledged handoff is rejected. This public Python interface is exclusively for trusted service verification—it adds no new Agent RPC and consumes no feedback.
 
-Broker初始空会话也持久化状态，避免首轮评测前中断无法恢复；已有状态必须
-显式resume，不让重新初始化覆盖历史。这些组件已通过配置factory/新Host/
-原CLI的CPU检查，正式native入口现已接入下面的终态恢复检查。
+Even an initial empty Broker session persists its state so an interruption before the first evaluation remains recoverable; existing state requires an explicit `resume` rather than allowing re-initialization to overwrite history. These components have passed CPU checks through configured factories, fresh Host instances, and the existing CLI, and the formal native entry point is now wired to the terminal recovery checks described below.
 
-## 正式native入口：已封存终态的研究恢复
+## Formal Native Entry Point: Research Recovery from Sealed Terminal States
 
-run_from_config(config,resume=RunResume(...))沿用native checkpoint的冻结配置、
-原输入、工作区和前驱身份校验。配置training/inference不再被统一拒绝；在
-算力后端构造和新Agent worker申请前，preflight_terminal_research核验启动
-来源、typed计划/模型权限、全部终态与制品、原预算起始记录及结算、评测交接
-和Broker冻结候选。这个阶段只读取证据，不评分、训练或创建作业。
+`run_from_config(config, resume=RunResume(...))` inherits the frozen configuration, original inputs, workspace, and predecessor identity checks of a native checkpoint. Configured `training`/`inference` is no longer uniformly rejected: before constructing the compute backend or allocating a new Agent worker, `preflight_terminal_research` verifies startup sources, typed plan/model permissions, all terminal states and artifacts, the original budget start record and settlements, evaluation handoffs, and frozen Broker candidates. This stage only reads evidence; it performs no scoring, training, or job creation.
 
-worker就绪后按原工作区重新绑定Broker，配置factory再次核验并恢复训练/
-推理注册表、模型目录与交接。确认丢失但原Broker已接收的评测，只封存恢复
-确认；不能确认原提交时在预检查阶段拒绝，不授权重复评分。之后才运行原
-native会话续接，下一次研究决策和最终候选选择仍由Agent提出。
+Once the worker is ready, the Broker is rebound against the original workspace, and configured factories re-verify and restore the training/inference registries, model catalogs, and handoffs. For evaluations whose acknowledgment was lost after the original Broker had already accepted them, only a recovery acknowledgment is sealed; if the original submission cannot be confirmed, preflight rejects the resume rather than authorizing duplicate scoring. Only afterward does native session continuation run, leaving the next research decision and final candidate selection to the Agent.
 
-Broker绑定通过Host专用recovery_binding记录实际checkpoint位置与协议摘要，
-支持任务插件选择自己的存储目录；没有在研究行为中写死benchmark或评分库。
-原控制器终止、原配置/权限和来源完整仍是必要条件。CLI的--resume入口继承
-现有native manifest语义，不增加旧实验格式转换。
+Broker binding records the actual checkpoint location and protocol digest via Host-dedicated `recovery_binding`, allowing task plugins to choose their own storage layout without hardcoding benchmarks or scoring libraries into research behavior. Termination of the original controller along with intact original configuration, permissions, and provenance remain mandatory prerequisites. The CLI `--resume` entry point inherits existing native manifest semantics and adds no legacy experiment format conversion.
 
-实际CLI/CPU fixture检查覆盖训练→评测→中断→恢复反馈→明确最终选择，
-训练产物推理恢复、确认丢失恢复、预算期限不重置和无第二次研究执行；未完成
-状态、交接冲突、输入或Broker候选篡改在后端构造前拒绝。Worker和库是明确
-协议替身，未做真实模型、镜像、隔离或科研任务验收。
+End-to-end CLI/CPU fixture checks cover training -> evaluation -> interruption -> recovered feedback -> explicit final selection, inference recovery over training outputs, lost-acknowledgment recovery, non-resetting budget deadlines, and zero second research executions; unfinished states, handoff conflicts, and tampered inputs or Broker candidates are rejected prior to backend construction. Workers and libraries in these checks are explicit protocol doubles—real models, container images, isolation boundaries, and scientific tasks are not validated by them.
 
-## 尚未完成的联合恢复路径
+## Remaining Joint Recovery Path
 
-| 证据或能力 | 当前情况 | 恢复所需工作 |
+| Evidence or Capability | Current Status | Remaining Work for Full Recovery |
 | --- | --- | --- |
-| 原始输入、计划与授权 | 已接正式native启动预检查及恢复装配 | 真实环境与模型验收 |
-| 已完成候选和结果 | 已与native会话、配置factory和交接联合恢复 | 扩展真实后端/协议验证 |
-| 执行中的资源 | 已有可选tracked execution契约和原命令观察 | 持久化申请/资源绑定、后端attach及服务接回装配 |
-| 申请确认前中断 | 尚无提交事务与远端幂等握手 | 保留不确定状态，按原身份查询，不能直接重复provision |
-| 累计预算 | 有Ledger/Budget恢复机制 | 核对未结算租约和唯一charge身份，不重置或重复扣费 |
-| Agent会话 | native会话已联合终态研究操作恢复 | 受管Driver重建与真实Agent验证 |
+| Original inputs, plans, and authorization | Wired into formal native startup preflight and recovery assembly | Real environment and model acceptance |
+| Completed candidates and results | Jointly recovered across native session, configured factories, and handoffs | Broader real backend and protocol verification |
+| In-flight compute resources | Optional tracked execution contract and original command observation implemented | Persistent allocation/resource bindings, backend attach, and service reattachment assembly |
+| Interruption before allocation confirmation | No commit transaction or remote idempotent handshake yet | Retain indeterminate state and query by original identity; never re-provision blindly |
+| Cumulative budget | Ledger/Budget recovery mechanism in place | Reconcile unsettled leases and unique charge identities without resetting or double-charging |
+| Agent session | Native session jointly recovered alongside terminal research operations | Managed Driver reconstruction and real Agent verification |
 
-目前正式入口只支持已有封存终态的研究操作。执行中/未确认资源申请不重建
-执行，缺少接回能力时拒绝。配置driver_service的受管Driver重建仍明确拒绝；
-外部API或已存在local serve的Driver沿用冻结配置。CPU检查不证明真实库、
-镜像、模型、物理隔离或五项复现通过。
-恢复只支持新的公共运行时，不增加旧Host循环或旧实验格式兼容。
+At present, the formal production entry point supports only research operations that already have a sealed terminal state. In-flight or unconfirmed resource allocations do not reconstruct execution and are rejected when reattachment capabilities are absent. Reconstructing a managed Driver configured via `driver_service` remains explicitly rejected; Drivers backed by external APIs or pre-existing local serving instances retain their frozen configuration. CPU checks do not prove real ML libraries, images, models, physical isolation, or the five benchmark reproductions. Recovery targets only the new shared runtime and adds no compatibility for legacy Host loops or legacy experiment formats.
 
-可选算力命令身份契约及证据边界见[Tracked Compute](TRACKED_COMPUTE_EXECUTIONS.md)。
-它已能按原执行ID查询，尚未实现完整的租约/训练/推理执行中恢复。
-另有 Host-only 原租约 checkpoint/attach 与 Ledger 锚定的私有持久化，核对
-原申请、终态账本、资源权限与原期限。申请确认丢失和无执行身份的同步命令
-保留 unresolved，不重复执行。没有生产后端支持，正式运行入口仍拒绝执行中
-研究操作。训练/推理服务可按显式 service_execution 配置启动和观察原命令，
-但尚未把运行中操作和原租约联合接回，正式冷恢复仍不支持它们。
+For the optional compute command identity contract and its evidence boundaries, see [Tracked Compute](TRACKED_COMPUTE_EXECUTIONS.md). It already supports querying by original execution ID, though full in-flight lease/training/inference recovery is not yet available in production. Separate Host-only private persistence for original lease checkpoint/attach anchored to the Ledger verifies original requests, terminal ledger entries, resource permissions, and original deadlines. Lost allocation confirmations and synchronous commands lacking an execution identity remain `unresolved` and are not re-executed. Without production backend support, the formal run entry point continues to reject in-flight research operations. Training and inference services can launch and observe original commands under an explicit `service_execution` configuration, but because joint reattachment of running operations and original leases is not backed by a production backend, formal cold recovery still rejects them.
 
-## 操作与原算力请求的持久绑定
+## Durable Bindings Between Operations and Original Compute Requests
 
-训练和推理的每次操作通过同一 `OperationComputeBindings` 记录资源身份。
-`control/<service>/<job-id>/compute/<lease-id>/lease.json` 绑定操作 manifest、
-启动权限域、租约规格和原 resolved 摘要；tracked 命令另存
-`executions/<request-id>.json`，关联该资源记录及实际/语义请求摘要。
-它不保存 argv、env 或凭据，也不把租约路径暴露到 Agent 的状态输出。
+Every training and inference operation records its resource identity through the shared `OperationComputeBindings` component. `control/<service>/<job-id>/compute/<lease-id>/lease.json` binds the operation manifest, startup authority domain, lease specification, and original resolved digest; tracked commands additionally write `executions/<request-id>.json`, linking that resource record to both the concrete and semantic request digests. Neither `argv`, `env`, nor credentials are stored there, and lease paths are never exposed in Agent status outputs.
 
-记录独占写入并 fsync 后，Gateway 锚定 Ledger NOTE，之后才 provision/begin。
-写入或锚定失败不能继续发命令；重复已知请求不会再次生成记录或执行。
-Monitor记录请求阶段和证据摘要，不将请求事件冒充已完成的资源分配。
-同一操作允许多个资源，命令 ID 在租约内唯一，没有依赖某个库或 benchmark。
+Only after the binding record is written exclusively and `fsync`ed does the Gateway anchor a Ledger `NOTE`, and only then does `provision`/`begin` proceed. If writing or anchoring fails, no command may be dispatched; repeating a known request neither creates duplicate records nor re-executes. Monitor logs the request phase and evidence digest without misrepresenting a request event as a completed resource allocation. Multiple resources per operation are permitted, command IDs are unique within a lease, and nothing depends on any specific library or benchmark.
 
-公开状态携带 `compute_bindings` 摘要引用；终态恢复核对原 manifest/权限域、
-完整文件和账本清单，再核对收据确实属于该操作请求的租约。
-有资源收据却没有原操作绑定时拒绝恢复，不猜测或转换旧实验格式。
-额外文件、缺失、篡改、错误归属、孤立写入和借用其他租约的收据均拒绝。
+Public status carries a `compute_bindings` digest reference; terminal recovery verifies the original manifest and authority domain, the complete file inventory, and the ledger list before verifying that every receipt genuinely belongs to a lease requested by that operation. Presenting resource receipts without an original operation binding causes recovery rejection rather than guessing or converting legacy experiment formats. Extra files, missing files, tampering, misattribution, orphaned writes, and receipts borrowed from other leases are all rejected.
 
-这些记录是后续执行中接回的输入。正式入口尚未完成运行中操作、资源 attach
-与产物收集的联合装配；生产后端的身份保留、旧控制器隔离、申请/释放确认
-仍待实现。CPU协议检查不能证明真实ML库、算力或五项科研任务已验收。
+These records serve as inputs to subsequent in-flight reattachment. The formal production entry point does not yet have end-to-end production backend support for joint assembly of running operations, resource attach, and artifact collection; identity preservation, fencing of stale controllers, and allocation/release confirmation on production backends remain unimplemented. CPU protocol checks do not establish acceptance of real ML libraries, production compute, or the five scientific tasks.
 
-绑定记录提供归属证据，不是操作权限凭据。训练、推理和环境服务使用Host
-签发的独立访问域，操作收据上下文再获得各自的域；通用Agent算力客户端
-即使知道ID，也不能操作这些资源。已有域不能借用其他操作或原始Agent租约。
-域只缩小任务既有权限，不允许申请HEVAL/JUDGE/DEPLOY等密封角色。
+Binding records provide provenance evidence, not operational capability credentials. Training, inference, and environment services operate under distinct Host-issued access domains, and per-operation receipt contexts receive their own scoped domains; even if the general Agent compute client learns an ID, it cannot manipulate those resources. An existing domain cannot borrow leases belonging to another operation or raw Agent leases. Domains only narrow a task's pre-existing permissions and never permit requesting sealed roles such as `HEVAL`, `JUDGE`, or `DEPLOY`.
 
-Host-only租约checkpoint包含公开owner描述，其权限仍需原始Ledger锚点验证。
-恢复后资源继续受保护；Host显式rebind才取得新的运行时访问对象，公开描述
-无法伪造它。重绑使旧对象失效，session每次命令也检查授权。
-这不证明跨控制进程的Backend fencing或OS隔离；正式执行中联合恢复仍未完成。
+Host-only lease checkpoints include a public owner descriptor whose authority must still be validated against the original Ledger anchor. Resources remain protected across recovery; only an explicit Host `rebind` yields a fresh runtime access object, which cannot be forged from the public descriptor. Rebinding invalidates stale access objects, and every command within a session re-checks authorization. This does not establish cross-controller backend fencing or OS-level isolation, and full production in-flight joint recovery remains unfinished.
 
-## 原执行收集接口与接回预检查
+## Original Execution Collection Interface and Reattachment Preflight
 
-`OperationExecutionRecovery` 从原 operation manifest 和 Ledger 索引发现资源，
-不从“最近的目录/模型”猜测归属。它只读核对输入工件、完整绑定清单、未结算
-资源、原租约规格/resolved摘要、服务owner、实际/语义命令摘要和保留的tracker。
-不明确的申请、同步执行或缺少命令身份时拒绝；构造预检查不调用后端。
+`OperationExecutionRecovery` discovers resources from the original operation manifest and Ledger index rather than guessing ownership from "the most recent directory or model." In read-only mode, it verifies input artifacts, the full binding inventory, unsettled resources, original lease specifications and resolved digests, service owners, concrete and semantic command digests, and retained trackers. Ambiguous allocations, synchronous executions, or missing command identities are rejected; preflight construction makes no backend calls.
 
-attach前再次校验；仅接回原handle、重新授予该服务访问域，不provision、不
-begin。附着确认失败保持unresolved，不把部分资源附着当成功；成功后的同Host
-重复调用复用原访问对象。多个命令必须明确选择唯一原request_id。
+Before `attach`, verification runs again; reattachment only reconnects the original handle and re-grants the service's access domain without calling `provision` or `begin`. Failed attachment confirmation remains `unresolved` rather than treating partial resource attachment as success; subsequent calls on the same Host after a successful attach reuse the recovered access object. When multiple commands exist, a unique original `request_id` must be selected explicitly.
 
-`ServiceExecutionPolicy.collect` 只observe原ID；TrainService.collect_plan与
-InferService.collect收集原产物并按原租约释放。它们不准备输入、提交请求或
-启动第二条命令。暂时观察失败查同一身份，真实completed结果进入产物收集；
-已观察的failed/cancelled不虚构结果，清理资源后报告失败。
+`ServiceExecutionPolicy.collect` only observes the original ID; `TrainService.collect_plan` and `InferService.collect` collect original artifacts and release against the original lease. They never stage inputs, submit new requests, or launch a second command. Transient observation failures continue querying the same identity; genuinely `completed` executions proceed to artifact collection, while observed `failed`/`cancelled` executions clean up resources and report failure without fabricating results.
 
-这些是Host侧Python接口。CPU协议检查证明新Host能接回同一服务保留的原执行，
-收集SFT/DPO和推理的协议产物且不重复分配/执行；使用明确的ML库替身。
-正式run_from_config仍只支持终态研究恢复。运行中注册表、Adapter输出校验、
-native会话、原收据与封存终态的联合装配，以及生产Backend持久化/fencing
-尚未完成；受管Driver重建与真实五任务验收也未完成。
+These are Host-side Python interfaces. CPU protocol checks demonstrate that a fresh Host can reattach to an original execution retained by the same service and collect SFT/DPO and inference protocol artifacts without duplicate allocation or execution, using explicit ML library doubles. In production, `run_from_config` still supports only terminal research recovery. Production backend persistence/fencing, managed Driver reconstruction, and real five-task acceptance remain unfinished.
 
-## 运行中操作注册表接口
+## Running Operation Registry Interface
 
-TrainingAction/InferenceAction可通过Host侧构造参数restore_running=true、
-recovery_host与原ledger装配保留的注册表；recovery_host必须是resume后的Host。
-先核对全部活动记录的状态/manifest、原模型来源、输入域、允许的recipe变化、
-资源规格和原执行绑定，再attach。终态记录仍走已有封存验证路径。
-queued或未确认的作业不会被当成可重发请求。
+`TrainingAction` and `InferenceAction` can assemble a retained registry via Host-side constructor parameters `restore_running=True`, `recovery_host`, and the original `ledger`, where `recovery_host` must be the resumed Host. Before calling `attach`, the registry verifies the status and manifest of every active record, original model provenance, input scope, permitted recipe edits, resource specifications, and original execution bindings. Terminal records continue through the existing sealed verification path. Queued or unconfirmed jobs are never treated as resendable requests.
 
-恢复线程只调用Adapter.collect与原服务collect接口；公共注册表不判断库名或
-benchmark名。LlamaFactory的validate_plan/validate_authorized_recipe/validate_result
-与vLLM的validate_inputs/validate_retained_resource/validate_result分别复用其正常
-执行的校验。插件须实现相应收集和验证接口，不支持时在attach前拒绝。
-库特有的字段和托管路径解释留在Adapter中。
+The recovery worker thread invokes only `Adapter.collect` and the underlying service `collect` interface; the shared registry never branches on library or benchmark names. LlamaFactory's `validate_plan` / `validate_authorized_recipe` / `validate_result` and vLLM's `validate_inputs` / `validate_retained_resource` / `validate_result` each reuse their normal execution validators. Plugins must implement the corresponding collection and validation hooks; unsupported plugins are rejected prior to `attach`. Library-specific fields and managed path conventions remain encapsulated inside each Adapter.
 
-原ReceiptCapture恢复compute_bindings引用，继续捕获原租约收据。结果校验通过
-后，注册表封存原job_id的终态和候选；Agent能用原status/wait读结果或选择原
-训练模型，同ID重复提交不启动第二次执行。校验失败不发布产物，仍清理原资源。
-Monitor记录原执行接回、结果和释放，权限域保持隔离。
+The original `ReceiptCapture` restores `compute_bindings` references and continues capturing original lease receipts. Once result validation succeeds, the registry seals the terminal state and candidate under the original `job_id`; the Agent can read results or select the recovered trained model via normal `status`/`wait` calls, and duplicate submissions under the same ID never launch a second execution. Validation failure publishes no artifacts while still cleaning up original resources. Monitor records original execution reattachment, completion, and release while keeping permission domains isolated.
 
-该接口已在同一Backend服务保留CPU进程时验证，ML库为明确协议替身。
-正式run_from_config/native Worker重建已接入显式tracked模式。该模式在Backend
-构造前检查研究证据，在Agent worker分配前检查tracked_executions及
-retained_resources能力和对应方法，就绪后重验并接回原任务。生产Backend、
-受管Driver及真实科研验收仍未完成。没有增加旧Host循环或旧格式转换。
+This interface has been verified against CPU processes retained by the same Backend service using explicit ML library protocol doubles. Formal `run_from_config` / native Worker reconstruction is wired for an explicit `tracked` mode: before Backend construction it checks research evidence, before Agent worker allocation it checks `tracked_executions` and `retained_resources` capabilities and their required methods, and once ready it re-verifies and reattaches original tasks. Production Backend support, managed Driver reconstruction, and real scientific acceptance remain unfinished. No legacy Host loop or legacy format conversion was added.
 
-## 后续联合恢复验收
+## Follow-Up Joint Recovery Verification
 
-恢复前验证已抽成共享的prepare_running_restore接口：训练验证冻结计划、模型来源、
-允许的配方修改和原计算记录；推理验证候选目录、输入、原资源以及已有终态。
-preflight_research(..., recover_running=True)可在构造Backend前复用这些验证，
-只读取原记录，不attach、不begin、不写入账本。默认terminal检查保持原行为。
-RunResume的research_recovery配置选择terminal（默认）或tracked（显式）。
-选择写入恢复request及Monitor；不修改原RunAuthority或重置预算。tracked
-模式经bind_configured_training/inference传递到注册表，仅调用原执行collect。
-describe中的resume_running表示当前选定该模式，不代表任意Backend都支持它。
-CPU测试覆盖预检查无资源调用、账本和控制记录不变，以及训练/推理原注册表
-接回、结果封存、同请求去重、累计预算、Agent读取反馈与最终选择。
-它不构成生产Backend或真实模型验收。
+Pre-recovery validation has been factored into a shared `prepare_running_restore` interface: training validates frozen plans, model provenance, permitted recipe modifications, and original compute records; inference validates the candidate catalog, inputs, original resources, and existing terminal states. `preflight_research(..., recover_running=True)` reuses these validations prior to Backend construction in read-only mode—never calling `attach`, calling `begin`, or writing to the ledger. Default `terminal` preflight preserves its original behavior. `RunResume.research_recovery` selects either `terminal` (default) or `tracked` (explicit). The selection is recorded in the resume request and Monitor without mutating the original `RunAuthority` or resetting budgets. `tracked` mode propagates through `bind_configured_training` / `bind_configured_inference` into the registries and invokes only original-execution `collect`. `resume_running` in `describe` indicates that this mode is currently selected, not that an arbitrary Backend supports it. CPU tests verify zero resource calls and unchanged ledger/control records during preflight, as well as registry reattachment for training and inference, result sealing, same-request deduplication, cumulative budget accounting, and Agent feedback reading through final selection. They do not constitute production Backend or real model acceptance.
 
-原resolved权限指纹仍需完全一致。动态Gate端点、注入环境或授权变化可使
-接回被拒绝；不会忽略指纹、重发任务或把凭据写进checkpoint。联合CPU fixture
-为研究资源保留稳定的原admission，未验证动态端点迁移。现有rjob Backend
-未声明所需能力，因此tracked模式在申请新Agent worker前拒绝该后端。
+The original resolved authority fingerprint must match exactly. Changes to dynamic Gate endpoints, injected environment variables, or authorization can cause reattachment to be rejected; fingerprints are never ignored, tasks are never re-dispatched, and credentials are never written into checkpoints. The joint CPU fixture retains stable original admission metadata for research resources and does not validate dynamic endpoint migration. Because the current `rjob` Backend does not declare the required capabilities, `tracked` mode rejects that backend before allocating a new Agent worker.
 
-恢复清单示例（路径需填写原运行实际保留位置，按清单所在目录解析）：
+Example resume manifest (paths must point to the actual retained locations from the original run and are resolved relative to the manifest's own directory):
 
 ```json
 {
@@ -231,297 +112,108 @@ CPU测试覆盖预检查无资源调用、账本和控制记录不变，以及�
 }
 ```
 
-使用`multivac-rsi-run <原启动配置> --resume <恢复清单>`。terminal模式只恢复已封存
-作业；tracked模式要求原资源和原执行仍可核验并接回。两种模式都不能绕过
-失败前驱、配置冻结、预算期限及原生checkpoint校验。
+Run `multivac-rsi-run <original-startup-config> --resume <resume-manifest>`. `terminal` mode restores only sealed jobs; `tracked` mode requires original resources and original executions to remain verifiable and reattachable. Neither mode can bypass a failed predecessor, configuration freeze, budget deadline, or native checkpoint validation.
 
-终态恢复后，Agent能读原结果、选择原训练模型或提交后续评测，且无新增执行。
-运行中恢复观察同一远端身份；观察超时或失败保持该身份，不生成替代任务。
-输入、授权、模型/结果身份不一致时拒绝恢复；未确认的操作保持不确定状态。
-跨进程累计用量连续、资源最终释放，Monitor能串联恢复前后轨迹。
-## Host固定执行的操作绑定
+After terminal recovery, the Agent can read original results, select an originally trained model, or submit subsequent evaluations with zero new executions. In-flight recovery observes the same remote identity; observation timeouts or errors preserve that identity rather than spawning a replacement job. Any mismatch in inputs, authority, or model/result identity causes recovery rejection, while unconfirmed operations remain in an indeterminate state. Cumulative cross-process usage stays continuous, resources are eventually released, and Monitor stitches pre- and post-recovery traces together.
 
-ReceiptCapture可以为可信Host ComputeClient绑定OperationEvidence，不创建或扩大
-Agent service access。资源/命令observer在实际provision/begin之前，把原身份与
-manifest/authority关联写入共有账本；Agent不能操作这些Host租约。
-bind_operation和restore_operation必须先验证已提交manifest的请求身份、摘要、
-启动权威及输入引用结构，绑定记录load时再次核验。实际输入字节仍由ArtifactStore
-和执行服务校验，不能把manifest结构核验当作制品内容核验。
-这项公共能力已通过实际CPU tracked命令检查。AAR/AI4AI训练操作已通过共同
-OperationRecord接入：manifest和running状态在申请前写入，资源/命令绑定与
-终态封存关联到Monitor。所有已记录租约必须有释放回执才能封存，未释放资源
-保持running；没有自动重申请或重训。同步执行只具有资源绑定和终态记录，
-tracked执行另有原命令身份。任务级原资源接回/取消仍待接入和实际验证。
+## Operation Bindings for Host-Pinned Executions
 
-OperationRecord.restore只读取原running状态和manifest，不创建新请求；通过
-OperationExecutionRecovery核对原角色、Requester、资源配置、执行清单、语义摘要
-和共有账本。Host请求可以接回原Host租约；Agent请求仍必须有原受保护service owner。
-attach_original/capture_original返回原客户端和回执capture；cancel_original只针对
-已绑定的明确命令身份，返回实际观测状态，running不能当成取消成功。实际CPU
-子进程在新Host对象中保持一次分配/一次启动的检查通过。尚不是生产控制进程
-崩溃、跨进程fencing或完整AAR/AI4AI任务状态机恢复验收。
+`ReceiptCapture` can bind `OperationEvidence` for a trusted Host `ComputeClient` without creating or widening Agent service access. Resource and command observers write the association between the original identity and the manifest/authority into the shared ledger prior to actual `provision`/`begin`; the Agent cannot manipulate these Host leases. Both `bind_operation` and `restore_operation` first verify the committed manifest's request identity, digest, startup authority, and input reference structure, and re-verify them whenever a binding record is loaded. Actual input bytes are still validated by `ArtifactStore` and the execution service—manifest structural validation is never treated as a substitute for artifact byte verification. This shared capability has passed real CPU tracked-command checks. AAR and AI4AI training operations are wired through the shared `OperationRecord`: the manifest and `running` state are written prior to allocation, and resource/command bindings along with terminal sealing are linked into Monitor. Every recorded lease must carry a release receipt before the operation can be sealed, leaving operations with unreleased resources in `running`; there is no automatic re-allocation or retraining. Synchronous executions carry only resource bindings and terminal records, whereas tracked executions also record original command identities. Task-level original resource reattachment and cancellation still await full wiring and production verification.
 
-## 审核动作的显式执行恢复接口
+`OperationRecord.restore` reads only the original `running` state and manifest without creating new requests, verifying original role, requester, resource configuration, execution inventory, semantic digest, and the shared ledger via `OperationExecutionRecovery`. Host requests can reattach to original Host leases, while Agent requests must still carry their original protected service owner. `attach_original` / `capture_original` return the recovered client and receipt capture; `cancel_original` targets only an explicitly bound command identity and returns the actually observed state rather than treating `running` as a successful cancellation. Checks verifying single-allocation / single-launch continuity of real CPU subprocesses across a fresh Host instance pass. This does not yet constitute acceptance for production controller crashes, cross-process fencing, or full AAR/AI4AI task state-machine recovery.
 
-ReviewedMethodAction 可由可信装配者显式提供 resume_execution 回调。默认仍拒绝
-恢复 running 动作；只有选择该回调时 describe 才声明 resume_running。恢复前核对
-原方法、协议/reviewer/executor 指纹、冻结闭包、审核绑定摘要及全部审核检查，
-要求原执行次数至少一次且没有输出或失败终态。恢复只调回调，不重新审核或调用
-普通 executor；同一方法重复查询不会重复调度。
+## Explicit Execution Recovery Interface for Reviewed Actions
 
-恢复回调观察失败时，原持久状态保持 running，查询返回 unresolved、
-recovery_unresolved、retryable=false，并保存私有诊断。它不表示远端任务失败，
-也不授权重新执行。审核阶段恢复和取消仍不支持。
+A trusted assembler may explicitly supply a `resume_execution` callback to `ReviewedMethodAction`. By default, recovering a `running` action remains rejected; `describe` declares `resume_running` only when this callback is configured. Prior to recovery, the action verifies the original method, protocol/reviewer/executor fingerprints, frozen closure, review binding digest, and all review checks, requiring at least one prior execution attempt and no existing output or failed terminal state. Recovery invokes only the callback—never re-running review or calling the normal executor—and repeated queries for the same method do not schedule duplicate recovery tasks.
 
-此接口的冻结字节、重复调用、篡改拒绝及失败保留检查，与 AAR 现有训练/装配
-检查合计 38 项 Linux 测试通过。后续 AAR 已通过 train_recovery 显式装配该接口，
-默认 terminal；tracked 要求训练命令也为 tracked，后端支持原资源接回和原命令
-查询。配置进入 executor 指纹。正式入口调用可选的任务插件 validate_backend，
-在 Host/Agent worker 创建前拒绝不支持的后端，绑定服务时再次核对。
+If the recovery callback encounters an observation failure, the persisted state remains `running`, queries return `unresolved` (`recovery_unresolved`, `retryable=false`), and private diagnostics are retained. This neither declares the remote job failed nor authorizes re-execution. Recovery during the review phase itself and cancellation remain unsupported.
 
-AAR 恢复按原 method_id/审核摘要匹配唯一操作，核验原配置权威、闭包、固定
-base、空配方、训练计划与输入引用。已完成操作走公共 sealed terminal 验证，
-再核对原发布目录和私有训练回执；不 attach 或重新发布。运行中操作走公共
-OperationRecord.original_execution 校验单资源规格及明确命令身份，capture_original
-接回后仅调用 Adapter.collect/TrainService.collect_plan，复用权重发布并封存原操作。
-观察失败不封存、不重申请。公共模块不判断 AAR 或其他任务名。
+Checks covering frozen bytes, duplicate calls, tamper rejection, and failure retention for this interface—together with existing AAR training and assembly checks—pass across 38 Linux tests. AAR subsequently wired this interface explicitly via `train_recovery` (default `terminal`; `tracked` requires the training command itself to be tracked and the backend to support original resource reattachment and original command lookup). The setting is folded into the executor fingerprint. The formal entry point invokes the task plugin's optional `validate_backend` hook to reject unsupported backends before creating the Host or Agent worker, and re-verifies when binding services.
 
-任务收集测试采用明确的协议替身；公共 original_execution 规格拒绝与接回另有
-实际 CPU 子进程检查。83 项相关 Linux 检查通过，随后加入启动前拒绝和规格核验
-后 36 项相关检查通过。尚未证明生产控制进程崩溃/fencing、完整 AAR 训练/评测
-恢复。后续已新增下述收集检查点，覆盖已收集输出且有原结算证据的释放后收尾；
-没有输出检查点或结算证据时仍拒绝重新执行。
+AAR recovery matches a unique operation by original `method_id` and review digest, verifying original configuration authority, closure, pinned base model, empty recipe, training plan, and input references. Completed operations go through shared sealed-terminal verification and then check the original publish directory and private training receipt without calling `attach` or republishing. Running operations validate a single-resource specification and explicit command identity via shared `OperationRecord.original_execution`; after `capture_original` reattaches, recovery invokes only `Adapter.collect` / `TrainService.collect_plan`, reuses weight publication, and seals the original operation. Observation failures neither seal nor re-allocate. Shared modules never branch on `"AAR"` or any other task name.
 
-## 已收集输出的释放后恢复
+Task collection tests use explicit protocol doubles, complemented by real CPU subprocess checks for shared `original_execution` spec rejection and reattachment. 83 related Linux checks passed initially, followed by 36 related checks after adding pre-startup backend rejection and spec verification. Production controller crash/fencing and full end-to-end AAR training/evaluation recovery remain unproven. Follow-up work added the collection checkpoint described below to cover post-release finalization when outputs have already been collected and original settlement evidence exists; without an output checkpoint or settlement evidence, re-execution remains rejected.
 
-TrainService.with_collection_observer 是可信装配者的可选回调，在输出制品收集后、
-资源释放前运行，正常执行与原命令收集使用相同接口。回调不决定研究修改或续轮。
-OperationRecord.record_collection 提交独立不可变 collection.json，绑定原 manifest、
-原租约/命令和 ComputeEvidenceLink，以及输出制品引用和插件声明的收集结果。
-它是运行中的阶段证据，不是 completed 或最终候选选择。
+## Post-Release Recovery of Collected Outputs
 
-OperationEvidence.collection_snapshot 校验摘要、原输入、制品字节、原计算绑定与
-共有账本。OperationRecord.restore_collected 只在 resumed Host 上核对全部原租约
-的唯一结算，将账本保留的 role/state、GPU规格、held/queue/provisioning/usage
-还原成回执，并复用完整回执核验。它不 attach、不申请、不执行、不再次计费；
-缺少或冲突的结算仍拒绝收尾。插件再验证自己的输出语义后才 finish 原操作。
+`TrainService.with_collection_observer` is an optional callback for trusted assemblers that runs after output artifacts are collected and before compute resources are released, sharing the exact same hook across normal execution and original-command collection. The callback makes no research modification or continuation decisions. `OperationRecord.record_collection` commits a standalone immutable `collection.json` binding the original manifest, original lease/command and `ComputeEvidenceLink`, output artifact references, and the plugin-declared collection payload. It represents mid-flight stage evidence rather than `completed` status or final candidate selection.
 
-AAR 在训练服务回调中验证完整权重并保存 Candidate 与结果摘要；收尾核对原计划、
-固定 base、单资源规格和 service-command，再复用原发布与封存。重新收集时保留
-已记录 Candidate 身份。目录先复制到同目录私有 staging，校验后 rename 为
-final_model；回执先写入临时文件并 fsync，再以排他 hardlink 发布。复制或回执发布
-中断可以从原制品继续，不替换已有不一致输出/回执，不清理旧实验。
+`OperationEvidence.collection_snapshot` verifies digests, original inputs, artifact bytes, original compute bindings, and the shared ledger. Running exclusively on a resumed Host, `OperationRecord.restore_collected` verifies unique settlement across every original lease, reconstructs receipts from ledger-retained `role`/`state`, GPU spec, and `held`/`queue`/`provisioning`/`usage` records, and reuses full receipt verification. It performs no `attach`, allocation, execution, or double-billing; missing or conflicting settlements still block finalization. Only after the plugin validates its own output semantics does it call `finish` on the original operation.
 
-新检查包括独立进程 os._exit 后由新进程凭原收集/结算完成封存，原进程一次 CPU
-申请/一次启动，恢复进程零申请/零启动/零接回。它验证释放后的控制进程中断窗口；
-不是生产 rjob 或运行中跨进程 fencing 验收。AAR 发布和任务收尾采用协议替身，
-完整训练/评测、缺失收集证据、失败命令收尾仍需继续验收。终态文件已写但 state
-未更新的窗口已由后续接口和检查覆盖，见下文。
+Within the training service callback, AAR validates complete model weights and saves the `Candidate` and result summary; finalization verifies the original plan, pinned base model, single-resource specification, and `service-command` before reusing the original publication and sealing flow. Re-collection preserves the already recorded `Candidate` identity. Weight directories are copied into a private sibling staging directory first, validated, and atomically `rename`d to `final_model`; receipts are written to a temporary file, `fsync`ed, and published via exclusive hardlink. Interruptions during copying or receipt publication can resume from the original artifacts without overwriting pre-existing inconsistent outputs/receipts or deleting legacy experiment state.
 
-## 封存后状态发布中断
+New checks include an independent process calling `os._exit` followed by a fresh process completing sealing purely from original collection and settlement evidence—recording one CPU allocation and one command launch in the original process, and zero allocations, zero launches, and zero reattachments in the recovery process. This validates the post-release controller crash window rather than production `rjob` or active cross-process fencing. AAR publication and task finalization use protocol doubles; full training/evaluation runs, missing collection evidence, and failed-command finalization require continued verification. The crash window where `terminal.json` was written before `state.json` was updated is covered by the follow-up interface and checks below.
 
-OperationEvidence.sealed_snapshot 与常规 terminal_snapshots 复用同一个终态核验器。
-它核对完整 seal 摘要、manifest/输入/输出、原资源命令绑定和结算；仅允许原
-running 状态的请求/manifest/binding 与原终态一致，或状态已是相同完整终态。
-没有有效 seal 时仍不能把 running 当成任务已完成。
+## Interrupted State Publication After Sealing
 
-OperationRecord.restore_sealed 只读核验证据；插件先核验自己的产物和协议，
-再显式调用 repair_terminal_state。修复前再次核验全部证据并确认与刚才快照一致，
-只发布 seal 中的原状态，不重写 seal、不调用 backend、不改预算账本、不重新执行。
-重复修复相同终态是幂等操作。状态写入使用唯一临时文件，先前中断的临时文件
-不会成为权威或阻塞新写入，也不需要删除旧实验文件。
+`OperationEvidence.sealed_snapshot` shares the exact same terminal verifier as regular `terminal_snapshots`. It verifies the complete seal digest, manifest/inputs/outputs, original resource/command bindings, and settlements, permitting only an original `running` state whose request/manifest/binding matches the original terminal seal—or a state file that already reflects the identical complete terminal state. Without a valid seal, `running` can never be treated as completed.
 
-AAR 在这一路径上要求 completed、唯一原输出和原权重发布回执一致，验证失败
-不会修复状态。58项Linux检查通过，包括成功/失败终态、重复修复、修复前篡改
-拒绝，以及独立控制进程在seal后os._exit、新进程零申请/零启动/零接回完成修复。
-这仍不是运行中rjob跨进程fencing或完整科学任务验收。
+`OperationRecord.restore_sealed` verifies evidence in read-only mode; the plugin first verifies its own artifacts and protocol before explicitly calling `repair_terminal_state`. Prior to repair, all evidence is re-verified and confirmed to match the snapshot just inspected, publishing only the original status recorded in the seal—never rewriting the seal, calling the backend, mutating the budget ledger, or re-executing. Repairing the same terminal state repeatedly is idempotent. State writes use unique temporary files so previously interrupted temporary files neither become authoritative nor block subsequent writes, without requiring deletion of prior experiment files.
 
-## AI4AI 原训练收尾与外层身份
+On this path, AAR requires `completed` status, a unique original output, and consistency with the original weight-publication receipt; validation failure leaves state unrepaired. 58 Linux checks pass, covering successful and failed terminal states, idempotent repeat repairs, pre-repair tamper rejection, and an independent controller calling `os._exit` immediately after sealing followed by a fresh process completing repair with zero allocations, zero launches, and zero reattachments. This still does not constitute active `rjob` cross-process fencing or full scientific task acceptance.
 
-AI4AI 将原生训练计划编译抽为 _training_plan，普通训练和恢复使用相同的冻结
-source/patch/model/data/proxy、命令、资源、期限及 protected runtime 绑定。正常
-训练通过共享 collection observer 在release前保存原Candidate、训练摘要与proxy
-回执；完成操作的sealed result也保留摘要/反馈，避免恢复时重新训练或评分来重建。
+## AI4AI Original Training Finalization and Outer Identity
 
-Ai4aiDpoLeaseRunner.restore_training 仅恢复有原结算的collection或有效terminal seal。
-它重新编译并比较原完整计划/输入/阶段，验证checkpoint制品与offline/steps摘要，
-proxy回执必须满足原128题协议，Formal训练不能携带proxy反馈。核验后复用共享
-restore_collected/restore_sealed完成收尾；不申请训练或评分租约、不改账本，重复
-收尾复用相同checkpoint。运行中尚未结算的作业不会被当作可重新训练。
+AI4AI factors native training plan compilation into `_training_plan` so normal training and recovery share the exact same frozen `source`/`patch`/`model`/`data`/`proxy`, command, resource specification, deadlines, and protected runtime bindings. Normal training saves the original `Candidate`, training summary, and proxy receipt prior to lease release via the shared collection observer; the sealed result of a completed operation likewise retains the summary and feedback so recovery never needs to retrain or rescore to reconstruct them.
 
-真实runner的score接口在产生训练副作用前，向外层评测目录排他写入
-replay_execution.json，保存冻结patch引用/摘要、评测指纹、profile/phase、原Host
-权威、protected runtime及原replay token。外层评测目录不能再次启动replay。
-这为后续原handle接回提供索引；ThreadedEvaluationBackend尚未装配运行中恢复
-回调，resume_running仍为false。baseline/独立Formal评分的操作绑定也仍待完成。
+`Ai4aiDpoLeaseRunner.restore_training` recovers only operations that already have a settled collection checkpoint or a valid terminal seal. It recompiles and compares the full original plan, inputs, and phase, validates checkpoint artifacts alongside `offline`/`steps` summaries, enforces the original 128-question protocol on proxy receipts, and verifies that Formal training carries no proxy feedback. Once verified, it reuses shared `restore_collected` / `restore_sealed` to finalize—allocating neither training nor scoring leases, leaving the ledger untouched, and reusing the identical checkpoint across repeated finalizations. Unsettled running jobs are never treated as eligible for retraining.
 
-72项Linux检查通过。训练恢复使用实际CPU结算与明确的计划/归档协议替身，
-检查collected/sealed两种窗口、proxy/Formal、重复恢复和计划/摘要/反馈篡改拒绝；
-外层绑定检查确认记录先于runner调用且重复调用不执行。不是MiniCPM实训或
-完整AI4AI Formal验收。
+Before producing any training side effects, the live runner's `score` interface writes `replay_execution.json` exclusively into the outer evaluation directory, recording the frozen patch reference/digest, evaluation fingerprint, `profile`/`phase`, original Host authority, protected runtime, and original replay token. An outer evaluation directory cannot launch a second replay. While this provides the index needed for subsequent original-handle reattachment, `ThreadedEvaluationBackend` initially left `resume_running=False` without an active recovery callback, and operation bindings for baseline and standalone Formal scoring were wired in the subsequent stages below.
 
-## 共享评测桥的显式运行恢复
+72 Linux checks pass. Training recovery uses real CPU settlements paired with explicit plan/archive protocol doubles, testing both `collected` and `sealed` crash windows, proxy and Formal phases, idempotent repeat recovery, and rejection of tampered plans, summaries, or feedback; outer binding checks confirm that the record is persisted prior to runner invocation and duplicate calls do not execute. This is not live MiniCPM training or full AI4AI Formal acceptance.
 
-ThreadedEvaluationBackend 可由可信插件装配 resume_callback(handle, frozen_target)，
-并显式声明 resume_running=true；两者必须一起选择。默认仍只恢复完成回执，
-不能取消运行中的评分。新私有状态使用 multivac_rsi.threaded_evaluation_state.v2，
-包含完整冻结target与其摘要；外部生命周期API仍为v1。没有旧状态转换或缺字段
-回退。运行中恢复前核验原handle、状态/目标摘要、时间与能力要求，不调用普通
-factory或score。回调负责验证原资源/候选并收集，公共桥再核验原评测目标/候选的
-回执身份后提交completed。
+## Explicit Running Recovery in the Shared Evaluation Bridge
 
-同handle重复resume只调度一次。回调观察失败、回执身份不匹配或状态提交失败，
-保持原running身份；status/wait报告EvaluationObservationError，不写failed或
-自动重评测。回调尚在本地队列不意味着远端评分未运行，不能通过cancel_pending
-把这种原running操作标为cancelled。实际取消能力仍未提供。
+Trusted plugins may configure `ThreadedEvaluationBackend` with `resume_callback(handle, frozen_target)` alongside an explicit `resume_running=True`; both must be opted into together. By default, the bridge still recovers only completed receipts and cannot cancel in-flight scoring. The new private state schema `multivac_rsi.threaded_evaluation_state.v2` embeds the full frozen target and its digest while keeping the external lifecycle API at v1, with no legacy state migration or missing-field fallback. Before recovering a running evaluation, the bridge verifies the original handle, state/target digests, timestamps, and capability requirements without invoking the normal factory or `score`. The callback validates original resources/candidates and collects results, after which the shared bridge verifies receipt identity against the original evaluation target/candidate before committing `completed`.
 
-84项Linux检查通过，覆盖显式选择/default拒绝、目标或旧格式拒绝、同handle
-去重、恢复观察/回执失败不改变原running、排队的收集回调不能取消原运行，
-并回归Broker观察边界、共享评测契约和AI4AI adapter。恢复场景是受控状态/回调
-测试，尚未装配AI4AI的实际原replay收集回调，也不是生产控制进程重启验收。
+Repeated `resume` calls on the same handle schedule recovery at most once. If callback observation fails, receipt identity mismatches, or state commit fails, the original `running` identity is preserved; `status`/`wait` report `EvaluationObservationError` without writing `failed` or triggering automatic re-evaluation. Because a callback sitting in the local queue does not imply remote scoring hasn't started, `cancel_pending` cannot mark such an originally `running` operation as `cancelled`. True remote cancellation remains unimplemented.
 
-后续AI4AI已通过启动配置 replay_recovery=terminal/settled 显式装配proxy回调，
-默认terminal，模式进入冻结协议/评测指纹；评测指纹也包含公共bridge源码摘要。
-settled只恢复外层仍running而内层原训练/评分已结算的proxy操作。runner核验
-replay_execution.json摘要、原Host/runtime、profile/phase/评测指纹及冻结patch，
-按原token定位原source并调用restore_training；不调用普通score或新replay。
-共享adapter复用正常的回执验证和投影。无结算/缺证据时共享bridge保持原running
-并报告观察不确定，不重新训练。Formal评分尚无独立原操作绑定，其backend仍
-resume_running=false，不能把proxy回调当成整个Formal或baseline已恢复。
+84 Linux checks pass, covering explicit opt-in vs. default rejection, tampered target or legacy schema rejection, same-handle deduplication, preservation of `running` upon recovery observation/receipt failure, refusal to cancel an originally running evaluation while its collection callback is queued, and regressions across Broker observation boundaries, shared evaluation contracts, and the AI4AI adapter. Those initial recovery scenarios were controlled state/callback tests prior to wiring AI4AI's concrete replay collection callback and do not constitute production controller restart acceptance.
 
-62项Linux检查通过，包含公共callback装配和重复原handle、实际runner绑定校验、
-原handle→实际runner→原训练收尾的组合检查。后者使用实际CPU结算和明确的
-计划/归档协议替身，命令启动总数仍1、账本字节不变；不是MiniCPM/DPO实训，
-也没有验证仍在运行的多命令评分或真实rjob重启。
+AI4AI subsequently wired the proxy callback explicitly via startup configuration `replay_recovery=terminal|settled` (default `terminal`), folding the mode into the frozen protocol/evaluation fingerprint alongside the shared bridge source digest. `settled` recovers only proxy operations whose outer evaluation is still `running` while the inner original training/scoring has already settled. The runner verifies the `replay_execution.json` digest, original Host/runtime, `profile`/`phase`/evaluation fingerprint, and frozen patch, locates the original source via the original token, and calls `restore_training`—never calling normal `score` or launching a fresh replay. The shared adapter reuses normal receipt validation and projection. When settlement or evidence is missing, the shared bridge preserves `running` and reports indeterminate observation without retraining. At that stage, Formal scoring did not yet have standalone original operation bindings, so its backend kept `resume_running=False` rather than conflating proxy recovery with full Formal or baseline recovery.
 
-## 独立 Formal 评分的原操作记录
+62 Linux checks pass, covering shared callback assembly, duplicate original handles, concrete runner binding validation, and an end-to-end original handle -> live runner -> original training finalization check. That combined test uses real CPU settlement with explicit plan/archive protocol doubles, keeping total command launches at 1 and ledger bytes unchanged; it is neither live MiniCPM/DPO training nor verification of active multi-command scoring or production `rjob` restarts.
 
-AI4AI _formal_score 已复用 OperationRecord/ReceiptCapture。申请前冻结并验证
-checkpoint、source、固定model和完整Formal输入，模型/评测快照再次比对协议摘要；
-manifest绑定评分资源、期限、runtime布局与原Host/runtime权威。worker只收到
-这些ArtifactRef，不读取申请后可能改变的原路径。HEVAL资源和setup、guard、
-formal-score、evidence-export命令的原身份进入共有账本/Monitor。
+## Original Operation Records for Standalone Formal Scoring
 
-评分归档收集后、release前提交collection，保存原评分回执和输出归档引用；
-release后封存完成或失败状态及回执。失败不发布输出，readiness失败也不绕过
-原释放记录。评分证据和科学指标验收是两回事：receipt/413题/训练权重对应关系
-仍由任务评测和provenance检查，不能把completed操作当作Formal指标已通过。
+AI4AI `_formal_score` reuses `OperationRecord` and `ReceiptCapture`. Before allocation, it freezes and validates the checkpoint, source, pinned model, and complete Formal inputs, re-comparing model and evaluation snapshots against protocol digests; the manifest binds scoring resources, deadlines, runtime layout, and original Host/runtime authority. The worker receives only those `ArtifactRef` objects rather than reading mutable original paths post-allocation. Original identities for the `HEVAL` resource and the `setup`, `guard`, `formal-score`, and `evidence-export` commands enter the shared ledger and Monitor.
 
-52项Linux检查通过。完整评分记录测试使用CPU结算及命令/归档协议替身，验证
-manifest先于provision、成功/失败结算、各原命令绑定及申请后原资产变化不影响
-实际传输字节。布局/边界测试明确隔离为命令替身，不是生产运行时的无记录入口。
-Formal恢复回调、baseline固定流程接回及生产验证仍未完成。
+After the scoring archive is collected and prior to lease release, `collection` is committed with the original scoring receipt and output archive reference; after release, completed or failed status and receipts are sealed. Failures publish no outputs, and readiness failures do not bypass original release accounting. Scoring execution evidence and scientific metric acceptance remain distinct: matching the receipt, 413 questions, and trained weights is still enforced by task evaluation and provenance checks, so a `completed` operation record is never treated as proof that Formal scientific metrics passed.
 
-后续restore_formal_score已与正常评分共用_formal_contract：核对原输入、评分资源/
-期限/layout、Host/runtime权威及结算，接受原collection或有效seal。413题回执
-检查和verify_formal_artifacts在收尾/状态修复前执行，核对原训练归档、评分归档、
-权重摘要及原checkpoint选择规则。不重新评分，不申请资源，不修改预算账本。
-replay_recovery=settled现在也装配Formal外层回调，按原token先恢复已结算训练，
-再恢复已结算评分；缺少任一原阶段证据仍不启动替代阶段。默认terminal不变。
+52 Linux checks pass. Full scoring record tests use CPU settlements and command/archive protocol doubles to verify manifest-before-provision ordering, successful and failed settlements, individual command bindings, and immunity of transferred bytes to post-allocation mutations of source assets. Layout and boundary tests are explicitly isolated as command doubles rather than unrecorded entry points in the production runtime. At that milestone, the Formal recovery callback, baseline fixed-pipeline reattachment, and production verification remained to be wired.
 
-恢复不能用重新快照生成的随机ArtifactRef.id重建原计划。当前配置资产先比对
-sha256/size/type，再沿用manifest中的原引用编译；训练checkpoint仍要求原身份。
-此校验也修正了AAR固定base重新快照导致的误拒绝。没有旧格式读取或转换路径。
-93项Linux检查通过，含普通native训练计划重编译、内容变化拒绝、同内容新引用
-恢复、collected/sealed评分收尾和错误权重回执拒绝；原CPU命令数/账本保持不变。
-评分归档/权重证明使用真实tar字节和协议样例，并非真实MiniCPM/413题实跑。
-运行中多命令、baseline外层流程及生产rjob重启仍未验收。
+`restore_formal_score` now shares `_formal_contract` with normal scoring: verifying original inputs, scoring resources/deadlines/layout, Host/runtime authority, and settlement, accepting either an original `collection` or a valid `seal`. Both the 413-question receipt check and `verify_formal_artifacts` run prior to finalization or state repair, verifying the original training archive, scoring archive, weight digests, and original checkpoint selection rules—without rescoring, allocating resources, or mutating the budget ledger. Setting `replay_recovery=settled` now wires the outer Formal callback as well, recovering settled training first and settled scoring second via the original token; if evidence for either stage is missing, no replacement stage is launched. The default `terminal` mode remains unchanged.
 
-后续baseline外层已有baseline_execution绑定，先于源码归档/训练写入原token、
-Host/runtime、固定模型和Formal profile。新Host对已存在绑定不能重新运行baseline；
-resumed Host核对原绑定后复用原训练和评分。terminal模式要求两个原操作都已
-completed；settled允许利用原collection/seal收尾，未结算仍不启动替代阶段。
-replay元数据排他原子发布，已存在内容不一致则拒绝，不覆盖原回执。
+Recovery must not recompile original plans using freshly snapshotted random `ArtifactRef.id` values. Configured assets are first matched by `sha256`/`size`/`type` and then compiled using the original references recorded in the manifest, while training checkpoints still require exact original identity. This check also fixed false rejections caused by re-snapshotting AAR's pinned base model. No legacy format readers or conversion paths were added. 93 Linux checks pass, covering normal native training plan recompilation, content-mutation rejection, recovery under new references with identical content, `collected`/`sealed` scoring finalization, and mismatched-weight receipt rejection, keeping original CPU command counts and ledger bytes unchanged. Scoring archive and weight provenance checks use real tar bytes and protocol fixtures rather than live MiniCPM 413-question GPU runs. In-flight multi-command recovery, outer baseline flow, and production `rjob` restarts remained outside that suite.
 
-最终Formal入口在baseline前保存selection_intent，固定Agent所选attempt/patch摘要
-和评测指纹。恢复时原意图必须一致；selected目录已有backend_state时验证原target
-摘要并resume原handle，不再次evaluate。没有意图/handle但目录已有其它证据时
-拒绝重新调用，避免把未确认调用当成未开始。78项Linux检查通过，baseline使用
-明确的调用替身，候选终态handle通过实际共享bridge恢复；实际训练/评分原资源
-恢复另见前述CPU记录与归档证明。未构成完整生产控制进程/运行中阶段恢复验收。
+The outer baseline flow now writes a `baseline_execution` binding—recording the original token, Host/runtime, pinned model, and Formal profile—before source archiving or training begins. A fresh Host cannot re-run baseline when a binding already exists; a resumed Host verifies the original binding and reuses the original training and scoring operations. `terminal` mode requires both original operations to be `completed`, whereas `settled` permits finalizing from an original `collection` or `seal` while still refusing to launch replacement stages if unsettled. Replay metadata is published atomically and exclusively, rejecting inconsistent pre-existing content rather than overwriting original receipts.
 
-## 生产命令追踪前置能力
+Prior to running baseline, the final Formal entry point persists `selection_intent`, pinning the Agent's chosen attempt/patch digest and evaluation fingerprint. On recovery, the original intent must match; when the `selected` directory already contains `backend_state`, recovery verifies the original target digest and calls `resume` on the original handle rather than calling `evaluate` again. If intent or handle records are absent while other evidence already exists in the directory, re-invocation is rejected so an unconfirmed call is never mistaken for an unstarted one. 78 Linux checks pass, using explicit call doubles for baseline while recovering candidate terminal handles through the live shared bridge; real CPU resource/archive proofs for training and scoring are covered by the suites above. Full production controller crash and mid-stage active execution recovery remain unverified.
 
-组合边界后续：ResearchIdentityLauncher的boundary_policy由可信backend冻结，
-固定process_boundary源码与研究argv/env隔开。原规则在网络namespace/规则准备
-后、清capabilities前切换身份；prepared目录与HOME归该研究uid/gid，既有文件/
-网络规则没有被省略。env在降权后应用。66项管理环境检查通过、1项因Landlock
-ENOSYS跳过；同一完整组合在实际0-GPU计算节点通过（ABI1），不能以管理环境
-测试替代节点支持证明。native检查记录和Stopped证据见
-`docs/evidence/2026-10-13-worker-combined-boundary.json`。
+## Prerequisites for Production Command Tracking
 
-rjob新增worker_bootstrap_capabilities可信配置（唯一SYS_ADMIN/NET_ADMIN列表），
-仅修改自身SDK Pod模板，service account token保持关闭。研究代码仍清capabilities
-并启用no-new-privileges；没有Agent权限字段扩展、privileged容器或Host研究循环。
-`tests/conformance/rjob_boundary_probe.py` 是独立operator CPU基础设施验证入口，
-启动前冻结程序bundle与probe，48h排队，2h执行，结束停止原作业。不是生产daemon
-部署或资源恢复；tracked/retained不声明。GPU库/原科学协议另行验收。
+Combined boundary follow-up: `ResearchIdentityLauncher`'s `boundary_policy` is frozen by the trusted backend, keeping fixed `process_boundary` source isolated from research `argv`/`env`. The combined sequence switches UID/GID after network namespace/rule setup and before capability clearing; prepared directories and `HOME` are owned by that research UID/GID, with no existing filesystem or network rules omitted. Environment variables are applied after privilege drop. 66 management-environment checks pass (1 skipped due to Landlock `ENOSYS`), and the exact same full combination passes on an actual 0-GPU compute node (Landlock ABI 1)—management-environment tests must never substitute for compute-node capability proof. Native check logs and `Stopped` evidence are archived in `docs/evidence/2026-10-13-worker-combined-boundary.json`.
 
-最新硬边界构件：`compute/worker_identity.py` 的 ResearchIdentityLauncher 接收
-可信backend给定的绝对python路径和独立uid/gid；同控制uid或root研究uid拒绝。
-特权bootstrap初始env为空，请求argv/env走stdin；setgroups/setresgid/setresuid、
-清capabilities与no-new-privileges之后才exec研究命令。它不替代文件/网络规则，
-backend还须准备自己拥有的可写目录权限，不能给Agent任意chown/mount能力。
+`rjob` adds a trusted `worker_bootstrap_capabilities` setting (accepting exclusively `SYS_ADMIN` / `NET_ADMIN`), modifying only its own SDK Pod template while keeping service account tokens disabled. Research processes still clear all capabilities and enable `no-new-privileges`; there is no Agent permission schema expansion, privileged container, or Host research loop. `tests/conformance/rjob_boundary_probe.py` serves as a standalone operator CPU infrastructure probe that freezes the program bundle and probe prior to launch, allows a 48h queue window and 2h execution window, and stops the job upon completion. It is neither a production daemon deployment nor resource recovery, and does not advertise `tracked` or `retained` capabilities. GPU libraries and full scientific protocols are validated separately.
 
-worker control server用SO_PEERCRED校验连接uid等于控制server的effective uid；
-不是请求自报的uid。26项CPU特权检查验证了跨uid且刻意开放socket路径后的拒绝，
-以及研究进程不能恢复root或读取控制进程环境。证据见
-`docs/evidence/2026-10-13-worker-identity-namespace.json`。
+Hard boundary building block: `ResearchIdentityLauncher` in `compute/worker_identity.py` takes an absolute Python path and a distinct research UID/GID supplied by a trusted backend, rejecting research UIDs equal to either the controller UID or `root` (0). The privileged bootstrap starts with an empty environment and receives requested `argv`/`env` over `stdin`, executing the research command only after `setgroups`/`setresgid`/`setresuid`, capability clearing, and `no-new-privileges`. It complements rather than replaces filesystem and network rules; the backend must still provision writable directories owned by the research identity without granting the Agent arbitrary `chown` or `mount` capabilities.
 
-配置pid_namespace_unshare后使用可信unshare的mount/pid/fork/mount-proc/
-kill-child=SIGKILL。不可让降权研究程序直接成为PID1：UID切换会清除父死亡信号。
-固定stdlib `worker_namespace_init.py` 保持root PID1并等待降权研究子进程，其退出
-由内核终止namespace全部后代。取消/超时已用真实double-fork/setsid并关闭输出
-的后代验证；按outer PID/starttime和NSpid核对原后代死亡，不以EOF代替fencing。
-缺权限/不支持namespace不得退回无边界执行。尚未接入rjob、目录准备或资源接回，
-生产GPU/训练库条件需另行验证；以下早期限制描述按日期/阶段读取。
+The worker control server uses `SO_PEERCRED` to verify that a connecting peer's effective UID equals the control server's own effective UID rather than trusting self-reported request fields. 26 CPU privilege checks verify cross-UID connection rejection even when socket directory permissions are deliberately opened, and confirm that research processes can neither regain `root` nor read the control process environment. Evidence is recorded in `docs/evidence/2026-10-13-worker-identity-namespace.json`.
 
-SSH后续：`compute/worker_control_ssh.py` 将公共控制帧通过Host-held channel的
-stdin送入stdlib-only `worker_control_proxy.py`；remote argv仅包含固定relay源码、
-socket路径和观察额度，不含execution argv/env正文。relay不安装包、不启动worker，
-SSH超时/断连只报告观察未知。Windows控制端保留远端POSIX路径，并不要求本机
-具备Unix server实现；SSH启动环境保留必要Windows OS/profile变量，不继承
-API/调度密钥。21项Linux检查及实际Windows→control-host CPU强退恢复探测通过，
-见`docs/evidence/2026-10-13-worker-control-ssh.json`；原命令仅派发一次，最终
-worker已退出、socket关闭。尚无rjob集成或完整research隔离验收。
+When `pid_namespace_unshare` is enabled, execution invokes trusted `unshare` with `mount`/`pid`/`fork`/`mount-proc`/`kill-child=SIGKILL`. The privilege-dropped research program must never run directly as PID 1 inside the namespace because a UID transition clears the parent-death signal (`PR_SET_PDEATHSIG`). Instead, the fixed stdlib-only `worker_namespace_init.py` remains `root` PID 1 and waits on the privilege-dropped research child; when PID 1 exits, the kernel reaps and `SIGKILL`s every descendant in the PID namespace. Cancellation and timeouts have been verified against real `double-fork`/`setsid` descendants that close standard output streams, confirming descendant termination via outer `PID`/`starttime` and `NSpid` rather than treating pipe `EOF` as fencing. Missing privileges or unsupported namespaces fail closed rather than falling back to unbounded execution. Integration into `rjob`, directory provisioning, resource reattachment, and production GPU/training-library conditions require separate validation; read the earlier milestone notes below in chronological context.
 
-不可把Landlock deny_read_roots当成Unix socket connect的隔离证明；同uid研究
-进程也可能查看控制进程。部署必须使用验证过的uid/namespace/挂载与进程边界
-确保控制面不可达，且完整后代树终止另行验证。否则不能声明tracked/retained
-生产可用，不能用私有路径名未告诉Agent来替代硬边界。
+SSH control transport follow-up: `compute/worker_control_ssh.py` streams public control frames over the `stdin` of a Host-held SSH channel into stdlib-only `worker_control_proxy.py`; the remote `argv` contains only fixed relay source code, the socket path, and observation byte quotas—never execution `argv` or `env` payloads. The relay neither installs packages nor starts workers, and SSH timeouts or disconnects report indeterminate observation only. A Windows control host preserves remote POSIX paths without requiring a local Unix domain socket server implementation; the SSH launch environment retains only required Windows OS/profile variables without inheriting API or scheduler secrets. 21 Linux checks plus a live Windows -> control-host CPU hard-exit (`os._exit`) recovery probe pass—see `docs/evidence/2026-10-13-worker-control-ssh.json`—confirming single command dispatch, clean worker exit, and socket closure. `rjob` integration and full research isolation acceptance remain separate.
 
-最新独立控制通道：`compute/worker_control.py` 提供显式 worker-owned 的
-Unix socket server/client，支持冻结 resource/authority 下的 begin/lookup/observe/
-cancel。客户端不启动服务、不自动重试 begin；断连保留原身份。准入记录不保存
-env/argv，控制帧只经内存传输，错误响应不回显请求。目录要求 worker uid 所有且
-无 group/other 权限，socket 为0600，既有 endpoint 拒绝覆盖；这些检查不能隔离
-同 uid Agent，真实 backend 仍必须把控制面放在研究挂载之外并提供独立边界。
+Landlock `deny_read_roots` must never be treated as proof of Unix domain socket `connect` isolation, and a same-UID research process could also inspect the control process via `/proc` or signals. Production deployments must enforce verified UID, namespace, mount, and process boundaries to make the control plane unreachable, with full descendant-tree termination verified independently. Until then, `tracked`/`retained` must not be declared production-ready, and keeping private pathnames undisclosed to the Agent is never an acceptable substitute for a hard security boundary.
 
-14项 Linux CPU 检查通过，含独立 worker 进程、controller 实际 os._exit(23)、
-新 controller 观察原 running 命令及其输出、丢失 begin 确认后只一次 dispatch。
-见 `docs/evidence/2026-10-13-worker-control.json`。未实现 SSH 通道、后代进程
-fencing、rjob 接回或 worker 丢失后结果恢复，不开启生产 tracked/retained 标记。
+Standalone worker control channel: `compute/worker_control.py` provides an explicit worker-owned Unix domain socket server and client supporting `begin`/`lookup`/`observe`/`cancel` under a frozen `resource`/`authority`. The client neither spawns servers nor auto-retries `begin`; disconnects preserve original execution identity. Admission records omit `env` and `argv`, control frames travel strictly in memory, and error responses never echo request payloads. The socket directory must be owned by the worker UID with zero `group`/`other` permissions, the socket mode is `0600`, and pre-existing endpoints are never overwritten; because filesystem permissions alone cannot isolate a same-UID Agent, a production backend must still place the control plane outside research mounts behind an independent security boundary.
 
-**2026-11-19 设计评审结论：`retained_resources` / `attach_resource` /
-`research_recovery=tracked` 的状态是「未支持（只有 conformance stub）」。** 这棵树里有 Protocol、
-有哈希链日志、有 conformance 测试、有配置开关，但**没有任何生产 backend 实现它**，所以正式运行的配置
-不要选 `research_recovery=tracked`。控制器丢失后的做法是**先释放再重新租**，不是把活租约接回来——
-见 `docs/CONTROLLER_TAKEOVER.md`。
+14 Linux CPU checks pass, covering an independent worker process, a live controller `os._exit(23)`, a fresh controller observing the original `running` command and its output, and single-dispatch guarantee after a lost `begin` acknowledgment. See `docs/evidence/2026-10-13-worker-control.json`. At that milestone, SSH transport, descendant fencing, `rjob` reattachment, and post-worker-loss result recovery were not yet implemented, so production `tracked`/`retained` flags remained off.
 
-2026-10-13源码核对：当前rjob后端尚未声明tracked_executions/retained_resources，
-也未实现begin/lookup/observe/cancel/attach接口。任务配置选tracked不能因此算生产
-可执行；此前ServiceExecutionPolicy在执行时拒绝。现在共享validate_backend在
-可信启动装配时校验能力与四个命令接口，AI4AI准备/AAR绑定复用它，避免先开
-Agent worker再发现该缺口。没有切回sync来替代要求，也没有开启假的能力标记。
+**2026-11-19 Design Review Conclusion: the status of `retained_resources` / `attach_resource` / `research_recovery=tracked` is "unsupported in production (conformance stub only)."** While this repository contains the `Protocol` definitions, hash-chained logs, conformance tests, and configuration switches, **no production backend implements them**, so production run configurations must not select `research_recovery=tracked`. After losing a controller, the supported recovery procedure is **reclaim leases first, then lease fresh resources**, not reattaching live leases—see `docs/CONTROLLER_TAKEOVER.md`.
 
-DurableExecutionAdmission是供后端/worker执行监督使用的通用准入部件：按原资源、
-request_id、请求摘要与配置权威排他原子提交，再调用一次可信dispatch。同身份
-确认丢失/控制进程退出后只返回原handle，不重复dispatch。不同请求/权威或损坏
-记录拒绝；注册后但启动前的窗口保留未知，不冒充已启动。记录不包含argv/env
-正文或凭据，目录必须由后端放在控制面私有范围。
+2026-10-13 source audit: the `rjob` backend neither declares `tracked_executions`/`retained_resources` nor implements `begin`/`lookup`/`observe`/`cancel`/`attach`. Selecting `tracked` in a task configuration therefore does not yield an executable production run; previously, `ServiceExecutionPolicy` rejected it only at execution time. Shared `validate_backend` now checks both capability flags and the four command methods during trusted startup assembly—reused by both AI4AI preparation and AAR service binding—so unsupported configurations fail immediately before allocating an Agent worker. There is no silent fallback to `sync` and no fake capability flag.
 
-该部件尚未接入rjob，也不提供进程状态/取消/资源接回；下一步实现独立worker端
-执行监督并保持原进程/边界，然后核对scheduler资源身份和fencing。64项Linux
-检查通过，含多线程只一次dispatch、实际CPU子进程在controller os._exit后不重复
-启动及启动能力拒绝。旧追踪fixture错误地观察Host /tmp路径；现改为资源/job
-路径，实际原命令追踪检查恢复通过。不是生产GPU或五任务科学验收。
+`DurableExecutionAdmission` is a general-purpose admission primitive for backend/worker execution supervisors: it commits atomically and exclusively keyed by original resource, `request_id`, request digest, and configured authority before invoking trusted `dispatch` at most once. After a lost acknowledgment or controller exit under the same identity, it returns only the original handle without re-dispatching. Mismatched requests/authorities or corrupted records are rejected, and the crash window after registration but prior to process launch remains `unknown` rather than masquerading as started. Admission records store neither `argv`/`env` bodies nor credentials, and the backend must place the directory inside a control-plane-private scope.
+
+`DurableExecutionAdmission` is not wired into `rjob` and does not by itself provide process status, cancellation, or resource reattachment; those responsibilities belong to the standalone worker-side execution supervisor paired with scheduler resource identity and fencing verification. 64 Linux checks pass, covering single-dispatch under multithreading, non-duplication of real CPU subprocesses across controller `os._exit`, and startup capability rejection. An earlier tracking fixture that erroneously watched a Host `/tmp` path was corrected to use resource/job-scoped paths, restoring real original-command tracking checks to green. This does not constitute production GPU or five-task scientific acceptance.

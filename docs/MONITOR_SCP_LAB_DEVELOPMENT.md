@@ -1,56 +1,56 @@
-# Monitor与SCP-Lab算力特例：当前开发目标
+# Monitor and the SCP-Lab Compute Specialization: Current Development Goals
 
-> 后续用户调整：本轮只完成Monitor控制台与评测曲线。SCP-Lab协议重构交由另一位开发者，以下协议部分仅供协作参考，不作为本轮实施任务。Monitor独立读取观测数据，不要求先改算力接口。当前功能与启动方式见[控制台说明](MONITOR_CONSOLE.md)。
+> Subsequent user scope adjustment: the current iteration delivers only the Monitor console and external evaluation curves. The SCP-Lab compute protocol refactoring has been assigned to another developer; the protocol sections below remain here strictly for cross-workstream coordination rather than active implementation in this iteration. Monitor reads observational artifacts independently and does not require modifying compute interfaces first. For current console capabilities and startup instructions, see [Monitor Console Guide](MONITOR_CONSOLE.md).
 
-2026-10-16用户指定：以GitHub main为开发基准，后续主要开发Monitor，并将公共算力后端协议统一为SCP-Lab的特例。本页覆盖2026-10-13调研中“仅增加可选SCP-Lab Adapter”的建议。
+User directive on 2026-10-16: take GitHub `main` as the development baseline, focus subsequent development on Monitor, and unify the public compute backend protocol as a domain specialization of SCP-Lab. This document supersedes the 2026-10-13 survey recommendation to "only add an optional SCP-Lab adapter."
 
-## 基准与边界
+## Baseline and Boundaries
 
-- 起点：GitHub main `bcee53b9a97e57b0082f4427f393d7e451e796c1`。
-- 当前分支：`dev/monitor-console-20261016`。
-- 本地未提交daemon、身份启动、conformance测试及用户uv.lock保留；它们不是GitHub主线的已验收能力，也不自动纳入本轮Monitor改动。
-- GitHub最新CI失败仍需处理，尤其恢复回执与预算证据不一致；新增功能须有独立检查，不能以历史实跑替代新版本回归。
-- Agent拥有研究计划、修改、重跑、选择和停止；Monitor观察与审计，后端执行授权操作。公共层不按任务、模型、库或集群名称分支。
+- Baseline commit: GitHub `main` at `bcee53b9a97e57b0082f4427f393d7e451e796c1`.
+- Active branch: `dev/monitor-console-20261016`.
+- Local uncommitted daemon code, identity-launch changes, conformance tests, and the user's `uv.lock` remain preserved in place; they are neither accepted capabilities on GitHub `main` nor automatically folded into this Monitor iteration.
+- Recent CI failures on GitHub `main` still need resolution—particularly mismatches between recovery receipts and budget accounting evidence. New capabilities must ship with independent verification checks; historical live runs cannot substitute for regression testing on new code.
+- The agent owns research planning, code/artifact modification, reruns, candidate selection, and stopping decisions; Monitor observes and audits, while backends execute authorized operations. Shared platform layers never branch on task, model, library, or cluster names.
 
-## Monitor验收目标
+## Monitor Acceptance Goals
 
-1. 完整原始轨迹与摘要是独立视图。原始轨迹保留Harness实际提供的消息、工具请求/结果、执行与评测证据，不被摘要覆盖；系统未获得的模型内部推理不虚构。
-2. 原始归档与结构化事件分离。结构化事件具备稳定身份和来源引用，可关联run、worker、研究层、会话/恢复episode、attempt、operation、candidate、evaluation与artifact；缺失字段保持未知。
-3. 摘要可重新生成，字段、粒度与生成实现可配置；每条摘要保留原始事件引用，不能用模型总结替代权威执行状态。
-4. 提供不绑定前端的只读查询及增量读取接口；支持单运行详情、多运行总览与按轮比较。UI消费这些接口，前端位置和展示实现可替换。
-5. 运行中可以观察进度、结果、失败与资源状态；队列等待、执行中、观察失败、结果未知、已终态及资源释放分别表达。
-6. 后续提供轨迹重放范围、消费游标与父子研究层关联，为N层RSI提供原始片段或摘要。重放不产生重复训练/评测请求；真实N层闭环单独验收。
-7. 脱敏导出暂不作为开发重点。原件访问、UI展示与提供给研究Agent的权限分开；私有评测仍遵循固定协议，凭据不主动写入研究轨迹。
-8. 外部评测分数作为主要监控内容：按候选轮次绘制折线、固定基线和已完成候选最佳值，关联候选身份、协议指纹、样本量与原评测回执。指标名称、单位、优劣方向和图表选择来自配置；不同指标、split、proxy与Formal不混为同一曲线。未完成/失败/未知不填0，不连过缺失结果；训练loss与外部评测分开。若回执提供置信区间或重复试验结果则展示，不凭单点伪造不确定性。图表是人类观察投影，不自动改变Agent研究决策或固定终评规则。
+1. Complete raw trajectories and summaries exist as distinct views. Raw trajectories preserve the exact messages, tool requests/results, and execution/evaluation evidence emitted by the Harness without being overwritten by summaries; internal model reasoning not exposed by the Harness is never fabricated.
+2. Raw archival records are separated from structured events. Structured events carry stable identities and provenance references linking `run`, `worker`, research layer, session/resume episode, `attempt`, `operation`, `candidate`, `evaluation`, and `artifact`; missing fields remain explicitly unknown.
+3. Summaries are regenerable with configurable fields, granularity, and summarizer implementations; every summary retains references back to its underlying raw events, and model-generated prose never replaces authoritative execution state.
+4. Read-only query and incremental tailing APIs are frontend-agnostic, supporting single-run drill-down, multi-run overview, and round-by-round comparison. UIs consume these read APIs so frontend placement and rendering implementations remain swappable.
+5. In-progress runs expose live progress, outcomes, failures, and resource states, distinguishing queued, running, observation-failed, outcome-unknown, terminal, and resource-released states explicitly.
+6. Subsequent phases add trajectory replay scopes, consumer cursors, and parent-child research-layer linkage so N-layer Multivac-RSI runs can consume bounded raw slices or summaries. Replaying trajectories never triggers duplicate training or evaluation requests; real N-layer closed-loop runs are accepted separately.
+7. Redacted external export is deferred as a non-priority for now. Raw artifact access, UI presentation, and permissions granted to research agents remain strictly separated; private evaluations continue to follow fixed protocols, and credentials are never actively written into research trajectories.
+8. External evaluation scores serve as the primary monitored signal: plotted across candidate rounds alongside fixed baselines and best-completed-candidate watermarks, linked directly to candidate identity, protocol fingerprint, sample count, and raw evaluation receipts. Metric names, units, optimization direction, and chart selection come from configuration; distinct metrics, splits, proxy scores, and Formal evaluations are never conflated onto a single curve. Incomplete, failed, or unknown evaluations are never zero-filled, and lines never bridge across missing points; training loss stays separate from external evaluation curves. Confidence intervals or repeated-trial distributions are rendered when present in evaluation receipts without fabricating uncertainty bars from single-point estimates. Charts are human observational projections and never automatically alter agent research decisions or fixed final-evaluation rules.
 
-当前已有Monitor journal、原生留存和审计，不代表已满足以上完整原始视图或统一查询。现有原生导出存在脱敏，必须标注其事实状态，不能改名为无损原件。原始留存、控制侧归档和恢复checkpoint的契约分别审查。
+Existing Monitor journals, native session retention, and gate audit logs do not by themselves satisfy the full raw-view or unified-query requirements above. Where existing native exports already apply redaction, their redacted status must be labeled truthfully rather than renamed "lossless raw originals." Contracts for raw retention, control-plane archival, and resume checkpoints are reviewed separately.
 
-## 算力是SCP-Lab的一种领域特例
+## Compute as a Domain Specialization of SCP-Lab
 
-协议基线为 https://github.com/InternRobotics/SCP-Lab 的device-access v0.1。统一的是外部数据与生命周期契约，不是要求用其内存runtime执行生产任务。
+The protocol baseline is `device-access v0.1` from https://github.com/InternRobotics/SCP-Lab. Unification targets external data schemas and lifecycle contracts—it does not require running production compute workloads through SCP-Lab's in-memory reference runtime.
 
-| SCP-Lab结构 | 算力领域含义 | 保留的领域语义 |
+| SCP-Lab Construct | Compute-Domain Meaning | Preserved Compute-Domain Semantics |
 |---|---|---|
-| DeviceDescriptor与Capability | 算力服务/资源实例可用操作及输入输出契约 | 资源形状、镜像、网络/文件边界、可取消/恢复能力、完成标准 |
-| DeviceState | 已配置实例的可用、占用与观测状态 | 队列、资源就绪、观测来源/时间、未知状态 |
-| ExecutionRequest | 显式选择能力并提交冻结操作 | 请求身份、幂等键、计划/产物引用、接口版本、权限/预算绑定 |
-| ExecutionRecord | 本次操作的原始参数、实际参数、版本、状态、结果和证据 | 原作业/replica/命令关联、不可变产物、计量与释放回执 |
-| CompletionEvidence | 支持完成声明的真实证据 | 不能只因退出码0宣布训练、评测或释放完成 |
+| `DeviceDescriptor` & `Capability` | Available operations and input/output contracts of a compute service or resource instance | Resource shape, container image, network/filesystem boundaries, cancellation/resumption support, completion criteria |
+| `DeviceState` | Availability, occupancy, and observed health of a configured resource instance | Queue status, resource readiness, observation source/timestamp, unknown state |
+| `ExecutionRequest` | Explicit capability selection and submission of a frozen operation | Request identity, idempotency key, plan/artifact references, interface version, permission and budget bindings |
+| `ExecutionRecord` | Submitted parameters, effective parameters, version, lifecycle state, output, and evidence for an operation | Underlying job/replica/command linkage, immutable artifacts, resource metering, and release receipts |
+| `CompletionEvidence` | Verifiable evidence substantiating a completion claim | Training, evaluation, or resource reclamation is never declared complete solely on the basis of exit code `0` |
 
-资源申请、排队、执行和释放不是同一个状态。SCP-Lab当前每实例一个未释放操作的占用规则不能直接代表多租户集群池，必须明确资源实例、资源租约与操作之间的关系。排队、并发配额、GPU计量、原资源接回、防双控制端及跨进程幂等属于版本化compute扩展，不能塞入不透明结果字段后宣称已统一。
+Resource allocation, queue wait, active execution, and resource release are distinct lifecycle states. SCP-Lab's baseline single-unreleased-operation-per-device occupancy rule cannot directly model multi-tenant cluster pools; the relationship among resource instances, resource leases, and individual operations within a lease must be modeled explicitly. Queueing, concurrency quotas, GPU-second metering, reattaching to surviving resources, split-brain controller prevention, and cross-process idempotency belong in a versioned compute extension rather than being stuffed into opaque result dictionaries under a claim of unification.
 
-L1-L5是对外控制粒度，不是RSI递归深度。按公开能力表达可操作范围，不机械要求所有算力接口具备五级。调度凭据、rjob命令和私有评测不因此对研究Agent开放。
+Levels `L1`–`L5` express external control granularity, not RSI recursion depth. Exposed operational scope follows declared public capabilities rather than mechanically forcing every compute backend to implement all five levels. Scheduler credentials, raw `rjob` commands, and private evaluation environments remain sealed off from research agents.
 
-现有rjob/local等实现作为底层驱动接入统一契约；不长期保留两套面向用户的算力协议。上游没有的持久能力由本平台实现并诚实协商，不开启虚假tracked/retained标志。
+Existing `rjob`, `local`, and sibling backends plug into the unified contract as underlying drivers so the platform does not maintain two competing user-facing compute protocols long term. Persistence and recovery capabilities absent upstream are implemented and negotiated honestly by Multivac-RSI without turning on bogus `tracked` or `retained` flags.
 
-## 实施顺序与验收
+## Implementation Sequence and Acceptance
 
-| 阶段 | 交付物 | 验收 |
+| Stage | Deliverables | Acceptance Criteria |
 |---|---|---|
-| 1 事件与原件 | 原始来源清单、结构化事件关联、现有留存接入与缺失状态 | 无损/投影状态可辨；缺记录不伪造；同一操作不重复计入 |
-| 2 查询与摘要 | 原始/摘要双视图、分页与增量读取、摘要来源定位 | 可接不同UI；支持追加、轮转、损坏与缺失来源；不调用研究操作 |
-| 3 算力协议特例 | SCP-Lab契约映射、版本化compute扩展、公共入口与驱动映射 | 配置切换后端；接受不等于就绪/完成；未知不重派；取消与释放有证据 |
-| 4 在线接通 | 算力操作状态进入Monitor，训练/推理/评测共享关联 | 用CPU与受控后端先验收并发、断连和恢复，不先跑五项昂贵实验 |
-| 5 UI与多层消费 | 用户指定UI的实时总览/详情、受控轨迹重放消费者 | 多运行及多worker可观察；UI可替换；N层真实科研验收另行记录 |
+| 1. Events and Raw Originals | Raw artifact source inventory, structured event correlation, ingestion of existing retained logs, explicit missing-data states | Lossless vs. projected views clearly distinguishable; missing records never fabricated; single operations never double-counted |
+| 2. Query API and Summaries | Dual raw/summary views, pagination and incremental tailing, summary-to-raw provenance links | Consumable by swappable UIs; handles appends, log rotation, corrupt records, and missing files; zero invocation of active research operations |
+| 3. Compute Protocol Specialization | SCP-Lab contract mapping, versioned compute extension schema, unified public entry point and underlying driver bindings | Backends switchable via config; admission != readiness/completion; `unknown` state never blindly redispatched; cancellation and release backed by receipts |
+| 4. Live Integration | Compute operation lifecycle states streamed into Monitor; shared correlation across training, inference, and evaluation | Concurrency, disconnect, and recovery verified first on CPU and controlled backends before running five expensive benchmark campaigns |
+| 5. UI and Multi-Layer Consumption | Real-time overview and drill-down in user-designated UI; bounded trajectory-replay consumer | Multi-run and multi-worker visibility verified; UI remains swappable; live N-layer scientific sign-off recorded separately |
 
-先解决本轮改动依赖的CI失败，不把整个历史CI修复、五任务重跑或完整daemon生产部署隐含扩大为本轮前置任务。
+Resolve only the CI failures directly blocking the current Monitor changes first, without implicitly expanding prerequisites to fixing every historical CI issue, rerunning all five benchmarks, or shipping a full production daemon deployment.

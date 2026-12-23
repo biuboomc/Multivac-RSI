@@ -1,94 +1,49 @@
-# 通用算力命令执行身份
+# Tracked Compute Command Execution Identity
 
-状态：可选Backend契约、Gateway/ComputeClient接口和CPU conformance初版。
-训练/推理可通过显式配置使用该执行路径，正式resume仍拒绝执行中作业。没有真实GPU、
-模型、远端调度器或跨控制进程租约接回验收。
+Status: Initial release of the optional `ComputeBackend` contract, `PolicyGateway`/`ComputeClient` interfaces, and CPU conformance suite.
+Training and inference services can opt into this execution path via explicit configuration, while formal `resume` still rejects in-flight jobs. No acceptance claims are made yet for real GPUs, live models, remote cluster schedulers, or cross-controller-process lease reattachment.
 
-## 契约与配置边界
+## Contract and Configuration Boundaries
 
-Capabilities.tracked_executions=true的算力插件必须实现ExecutionTrackingBackend：
-begin_execution(resource,request)、lookup_execution(resource,request_id)、
-observe_execution(resource,handle)、cancel_execution(resource,handle)。
-ExecutionRequest固定ID、argv、env、timeout并计算摘要；ExecutionHandle绑定
-后端执行ID与请求摘要。ExecutionObservation区分pending/running/completed/
-failed/cancelled，只有completed包含真实ExecResult（非零退出或命令超时也
-是已完成的命令结果，result.ok=false）。failed表示基础设施失败，不伪造结果。
+Compute plugins advertising `Capabilities.tracked_executions=true` must implement `ExecutionTrackingBackend`: `begin_execution(resource, request)`, `lookup_execution(resource, request_id)`, `observe_execution(resource, handle)`, and `cancel_execution(resource, handle)`.
+`ExecutionRequest` pins the request ID, `argv`, `env`, and `timeout` and computes a cryptographic digest; `ExecutionHandle` binds the backend execution ID to that request digest. `ExecutionObservation` distinguishes `pending`, `running`, `completed`, `failed`, and `cancelled`; only `completed` carries a concrete `ExecResult` (a non-zero exit code or command timeout is still a `completed` command execution with `result.ok=false`). `failed` denotes an infrastructure failure and never fabricates an `ExecResult`.
 
-begin必须在同一资源上原子绑定request_id，重复相同输入不能启动第二条命令。
-lookup和observe只查询，失败须抛BackendObservationError；不能把观察失败当
-终止，也不能启动替代执行。终态与结果必须稳定保留至资源释放。cancel返回
-实际观察状态，仍在执行时不得虚构cancelled。后端负责安全保管内部凭据。
+`begin_execution` must atomically bind `request_id` on the target resource; repeating an identical input must never spawn a second command process. `lookup_execution` and `observe_execution` are strictly read-only queries and must raise `BackendObservationError` on transient observation failure; they must never treat an observation failure as command termination or launch a replacement execution. Terminal states and results must remain stably queryable until the underlying resource is released. `cancel_execution` returns the actually observed state and must never fabricate `cancelled` while execution is still running. The backend is responsible for safeguarding internal credentials.
 
-## Gateway与Client
+## Gateway and Client
 
-ComputeClient新增begin_execution/observe_execution/cancel_execution；Gateway
-沿用租约归属/角色、策略env和原租约超时上界。Agent env不能覆盖注入值；
-相同ID绑定不同输入拒绝，未完成时不允许新tracked命令或旧同步exec与之重叠。
-同步后端继续声明不支持这项能力，不能通过同步exec模拟执行接回。
+`ComputeClient` adds `begin_execution`, `observe_execution`, and `cancel_execution`; `PolicyGateway` enforces existing lease ownership/role checks, policy-injected environment variables, and the remaining lease lifetime ceiling. Agent-supplied `env` entries cannot override policy-injected values; binding the same `request_id` to different inputs is rejected, and while a tracked execution remains non-terminal, neither a new tracked command nor a legacy synchronous `exec` may overlap with it on the same resource. Synchronous-only backends continue to advertise `tracked_executions=false` and must not simulate execution reattachment over synchronous `exec`.
 
-Gateway记录请求ID及摘要，保存原始语义和第一次实际超时绑定。重复请求不会
-因剩余租约时间缩短而重发；启动确认不明仅lookup原ID，未确认则保留不确定。
-等待、轮询或新请求不延长租约。该接口当前是Python Compute接口，不是新增
-Agent CLI/RPC工具；集群CLI、密钥仍不提供给Agent。
+`PolicyGateway` records the `request_id` and digest, preserving the original request semantics and the initial effective timeout binding. Retrying an identical request does not re-dispatch merely because remaining lease time has shrunk; when launch confirmation is ambiguous, the gateway performs `lookup_execution` on the original ID and preserves an indeterminate state if unconfirmed. Waiting, polling, or issuing duplicate requests never extends the lease TTL. This surface is currently an in-process Python compute API rather than a new Agent CLI or RPC tool; cluster CLIs and credentials remain withheld from the Agent.
 
-Host专用execution_checkpoint返回资源、backend、执行请求/handle摘要及语义
-绑定，不包含命令或env。TrackedExecutions.restore可重建只观察的跟踪器，
-核对backend/resource/请求/handle一致性；恢复不调用begin或执行原命令。
-此checkpoint本身尚未接入完整租约恢复/持久化事务，不声明跨进程运行恢复。
+The Host-only `execution_checkpoint` exports resource, backend, execution request/handle digests, and semantic bindings without exposing raw `argv` or `env`. `TrackedExecutions.restore` reconstructs an observe-only tracker after verifying backend, resource, request, and handle consistency; restoration never calls `begin_execution` or re-runs the command. Because this checkpoint primitive is not yet wired into a full transactional lease-recovery pipeline, cross-process run resumption is not claimed.
 
-## 原资源接回原语
+## Retained Resource Reattachment Primitives
 
-可选 `Capabilities.retained_resources=true` 要求实现
-`ResourceRetentionBackend.attach_resource(handle, resolved_sha256)`。
-**状态（2026-11-19）：未支持——只有 conformance stub 实现了这个接口，没有生产 backend 声明这个能力。**
-控制器丢失后由 `multivac_rsi.run_takeover.reclaim_open_leases` **释放**前任持有的租约，successor 重新租；
-见 `docs/CONTROLLER_TAKEOVER.md`。
-插件须独立保存原申请身份、核对资源归属和权限、阻断旧控制器继续操作，
-并保证当前控制器重复 attach 幂等；不得 provision 替代资源。凭据由插件保管。
-当前没有生产后端声明该能力。
+Optional `Capabilities.retained_resources=true` requires implementing `ResourceRetentionBackend.attach_resource(handle, resolved_sha256)`.
+**Status (2026-11-19): Unsupported in production — only the conformance stub implements this interface; no production backend advertises this capability.**
+Following controller loss, `reclaim_open_leases` in module `multivac_rsi.run_takeover` **releases** leases held by the predecessor controller so the successor acquires fresh leases; see `docs/CONTROLLER_TAKEOVER.md`.
+Any plugin advertising retention must independently persist the original allocation identity, verify resource ownership and authorization, fence off stale controllers from issuing further operations, and guarantee idempotency on repeated `attach_resource` calls by the active controller—never provisioning a replacement resource. Credentials remain managed internally by the plugin. Currently no production backend declares this capability.
 
-Host-only `retained_lease_checkpoint` 导出原租约、状态历史、剩余期限和执行
-身份摘要；`restore_retained_lease` 核对同一任务/run/backend、当前权限摘要、
-资源配额和终态账本，再接回原 handle。中断时间从原期限扣除，时钟倒退拒绝。
-已结算资源、不同 checkpoint、非法历史、非有限资源数量和错误执行摘要拒绝。
-恢复不会启动命令；重复 begin 只能观察已有身份。接回本身不新增资源计费，
-最终释放沿用原租约的持有时间。
+Host-only `retained_lease_checkpoint` exports the original lease metadata, state transition history, remaining deadline, and execution identity digests; `restore_retained_lease` verifies matching task/run/backend identity, active permission digest, resource quotas, and terminal ledger entries before reattaching the original handle. Elapsed downtime is deducted from the original lease deadline, and backward clock jumps are rejected. Already-settled resources, mismatched checkpoints, invalid state histories, non-finite resource counts, and mismatched execution digests are all rejected. Restoration launches no commands; a duplicate `begin_execution` can only observe the existing execution identity. Reattachment incurs no duplicate resource billing, and final release settles against the original lease's total wall-clock holding duration.
 
-显式 checkpoint 原语尚未接入研究服务。
-CPU conformance 只证明同一后端服务保留进程时，新 Gateway 可观察原命令，
-不证明后端跨进程持久化、控制器 fencing 或实际调度器恢复。
+Explicit checkpoint primitives are not yet wired into research services. CPU conformance demonstrates only that when a backend service keeps a child process alive across gateway instances in the same host environment, a fresh `PolicyGateway` can observe the original command; it does not prove cross-process backend persistence, controller fencing, or real cluster scheduler recovery.
 
-## Host 私有持久化
+## Host-Private Persistence
 
-Host 为可声明资源接回能力的后端保存 `control/compute_leases/<lease-id>/`
-中的不可覆盖记录。申请意图在 provision 前落盘，资源 handle/READY 原期限
-在观察后记录；tracked execution 使用 prepare 先绑定请求，再落盘，之后才
-begin。执行确认丢失仍保留原请求摘要，可以 lookup 原身份。
+For backends advertising resource retention, the Host writes immutable records under `control/compute_leases/<lease-id>/`. Allocation intent is persisted to disk prior to provisioning, and the resource handle plus initial `READY` deadline are recorded once observed; tracked executions use a `prepare` step to bind and persist the request before calling `begin_execution`. Even if launch confirmation is lost, the persisted request digest permits looking up the original execution identity.
 
-每条记录先独占写入并 fsync，再提交 Ledger NOTE 摘要。恢复核对整条记录链、
-原 RunAuthority、原申请字段及账本摘要。缺失、篡改、额外未提交文件均拒绝；
-不能退回旧快照后重发。发布失败阻止当前控制器继续执行新命令。
-记录不包含 argv/env；同状态轮询不会持续生成新文件。
-共用根预算账本的多个执行域按各自 RunAuthority 筛选记录，资源发现与恢复
-不会混入其他 worker 的记录。
+Each record is written exclusively with `fsync` before committing a corresponding `Ledger` `NOTE` digest. Recovery validates the entire record chain, original `RunAuthority`, original allocation fields, and ledger digests. Missing, tampered, or extra uncommitted files cause recovery to abort; rolling back to an older snapshot to re-issue commands is rejected. A ledger commit failure blocks the active controller from issuing subsequent commands. Records exclude `argv` and `env`, and repeated polls returning an unchanged state do not continuously emit new files. Multiple execution domains sharing a root budget ledger filter records by their respective `RunAuthority`, preventing resource discovery or restoration from mixing records across workers.
 
-通过 `TaskSpec.extra.compute_retention.max_checkpoint_bytes` 配置单记录上限，
-默认 4194304 bytes。目录固定为平台 Host 私有控制数据，与 Agent workspace
-分开；Host-only `retained_lease_ids()` / `restore_persisted_lease(id)` 提供发现和
-接回入口。没有原始申请证据的手动 snapshot 接回不会自动升级成持久化恢复。
+The per-record size ceiling is configured via `TaskSpec.extra.compute_retention.max_checkpoint_bytes` (default `4194304` bytes). The directory is strictly Host-private control state segregated from the Agent workspace; Host-only `retained_lease_ids()` and `restore_persisted_lease(id)` provide discovery and reattachment entry points. Manual snapshot reattachment lacking original allocation evidence is never silently upgraded into persisted recovery.
 
-同步 exec 和 session 缺少持久执行身份：发出前记为 untracked，不能在中断后
-伪装成可恢复的 tracked 命令。同步 exec 正常返回后可重新记录资源边界。
-provision 确认丢失保留 PROVISIONING 和 admission，缺少后端原申请 lookup
-契约时明确 unresolved，不生成第二次 provision。
+Synchronous `exec` calls and interactive sessions lack durable execution identities: they are journaled as `untracked` prior to dispatch and cannot masquerade as recoverable tracked commands after an interruption. Once a synchronous `exec` returns cleanly, resource boundary checkpoints may resume. Lost provisioning confirmation leaves the lease in `PROVISIONING` with admission reserved; without a backend idempotent allocation-lookup contract, the state remains explicitly `unresolved` rather than triggering a duplicate `provision`.
 
-该路径已用同一后端服务保留的真实 CPU 子进程验证，不是生产算力插件的
-跨进程/fencing 证明。正式研究 resume 仍拒绝运行中的训练/推理；后续要实现
-后端持久服务、申请幂等查询、释放确认和训练/推理收集装配。
+This persistence flow has been verified against real CPU child processes kept alive by an in-memory backend fixture, not as cross-process persistence or fencing proof for production compute plugins. Formal research `resume` continues to reject in-flight training and inference jobs; backend persistence daemons, idempotent allocation lookup, release confirmation handshakes, and training/inference collection wiring remain future work.
 
-## 训练与推理服务执行配置
+## Training and Inference Service Execution Configuration
 
-`TaskSpec.extra.service_execution` 分别设置 train/infer 执行方式：
+`TaskSpec.extra.service_execution` configures execution mode independently for `train` and `infer`:
 
 ```json
 {
@@ -99,75 +54,35 @@ provision 确认丢失保留 PROVISIONING 和 admission，缺少后端原申请 
 }
 ```
 
-mode 只能为 sync 或 tracked，默认 sync；poll_interval_s 必须有限且大于0。
-Host在启动时检查配置与所需Backend方法，服务在申请资源前再次检查能力。
-tracked不支持时直接拒绝，不回退到同步exec。
+`mode` must be either `sync` or `tracked` (defaulting to `sync`), and `poll_interval_s` must be finite and strictly greater than `0`. The Host validates configuration syntax and required backend methods at startup, and each service re-verifies capabilities prior to requesting resources. When `tracked` is unsupported by the target backend, execution is rejected outright rather than falling back to synchronous `exec`.
 
-rjob 后端在以 `enable_sshd` 为真构建时声明该能力（这是它的默认值），所以
-tracked 在这个集群上可用。2026-11-23 在一次真实的单卡 trl 训练上实测过两
-臂：把控制端到该租约的 ssh 连接切断 45 秒，sync 臂丢了整个作业、租约被销
-毁、连失败原因也丢了；tracked 臂的 22 次轮询连接全被杀，训练仍跑完 400
-步、产物收回、租约正常释放。
+The `rjob` backend advertises `tracked_executions=true` whenever constructed with `enable_sshd=True` (its default), making `tracked` mode operational on that cluster. On 2026-11-23, a two-arm live test was conducted on a real single-GPU `trl` training run while severing the control host's SSH connection to the lease for 45 seconds: the `sync` arm lost the entire job, destroyed the lease, and lost even the failure cause; the `tracked` arm had 22 consecutive polling SSH connections killed yet completed all 400 training steps, retrieved all artifacts, and cleanly released the lease.
 
-**带训练的运行把 tracked 写在运行配置里，不要写进任务包**：
-`task_setup.options.overrides.service_execution` 按角色与任务包已有的声明
-合并（运行自己的键优先），所以一个包里只声明了 `ready_timeout_s` 的角色不
-会因为运行只想改 `mode` 而丢掉那个就绪窗口。之所以不写进任务包：一个任务包
-往往同时承载 harness 变体和 weights 变体（`osworld_harness`、
-`wildclawbench_openclaw`），而声明 tracked 会让没有该能力的后端上的
-harness 运行在启动校验处被拒——本机 local-process 这条路正是测试和外部用户
-用的那条。
+**Specify `tracked` in the run configuration for training runs—do not bake it into the task package**:
+`task_setup.options.overrides.service_execution` merges per role over declarations in the task package (with the run configuration's keys taking precedence), so a role declaring `ready_timeout_s` in the task package does not lose that readiness window when a run overrides only `mode`. Why it belongs out of the task package: a single task package frequently hosts both harness-only and weights variants (e.g., `osworld_harness`, `wildclawbench_openclaw`), and baking `tracked` into the package would cause harness runs on backends lacking tracked execution—notably local `local-process`, used by test suites and external users—to fail startup validation.
 
-TrainService的库计划/脚本执行与InferService共用ServiceExecutionPolicy。
-同租约固定service-command身份，确认丢失和观察失败只查询原命令；只有
-completed中的真实ExecResult可进入产物收集。failed/cancelled没有伪造结果。
-轮询间隔受原租约剩余期限限制，不延长租约；每次操作的收据捕获复用已冻结
-的执行策略，不重新读取可能被修改的配置。Driver的serving选择没有随之改变。
+`TrainService` library-plan/script execution and `InferService` share `ServiceExecutionPolicy`. Within a lease, the `service-command` identity is pinned: lost launch confirmations and transient observation errors only query the original command, and only a concrete `ExecResult` inside a `completed` observation proceeds to artifact collection. `failed` and `cancelled` states never fabricate results. Polling intervals are clamped by the original lease's remaining TTL without extending the lease; per-operation receipt capture reuses the frozen execution policy rather than re-reading potentially mutated configuration. Driver model-serving selection is unaffected.
 
-SFT/DPO训练计划及推理服务CPU fixture验证了单次执行、结果/权重协议产物、
-收据收集和暂时观察失败；使用的是明确的ML库替身。没有真实ML库/模型实跑。
-这是同一服务运行中的结果收集路径，不是正式冷恢复；操作与租约的持久绑定、
-后台作业接回装配和生产Backend实现仍须完成，resume_running保持不支持。
-训练/推理操作现已关联原资源和命令摘要，并在终态恢复中核对原始归属；
-绑定结构和仍缺的联合装配见 [研究操作恢复](RESEARCH_OPERATION_RECOVERY.md)。
+CPU fixtures for SFT/DPO training plans and inference services verify single-execution guarantees, result/weight protocol artifacts, receipt capture, and transient observation recovery using explicit ML library doubles (not live ML frameworks or real model weights). This covers in-flight result collection within a live service process rather than cold cross-process recovery; durable binding between research operations and compute leases, background job reattachment wiring, and production backend retention remain incomplete, so `resume_running` remains unsupported. Training and inference operations now record digests of their original resource and command and verify original ownership during terminal recovery; for the binding schema and remaining end-to-end assembly gaps, see [Research Operation Recovery](RESEARCH_OPERATION_RECOVERY.md).
 
-## 服务资源访问域
+## Service Resource Access Scopes
 
-Host为train/infer/env创建独立ServiceComputeClient；每个操作的ReceiptCapture
-委派一个独立访问域。通用Agent客户端不能exec、put/get、取消、释放、打开
-session或读取服务租约；服务也不能借用其他操作或原始Agent资源。
-控制面保留权限检查、超时、计费与监督释放，没有新增Host研究决策循环。
+The Host constructs isolated `ServiceComputeClient` instances for `train`, `infer`, and `env`; each operation's `ReceiptCapture` delegates to a dedicated access scope. The general Agent compute client cannot call `exec`, `put`/`get`, cancel, release, open sessions on, or read service-owned leases; likewise, a service cannot borrow leases belonging to another operation or raw Agent leases. The control plane retains permission checks, timeouts, billing, and supervisory lease reclamation without introducing any Host-side research decision loop.
 
-通过TaskSpec.extra.service_scopes配置各服务可请求的角色，例如：
+`TaskSpec.extra.service_scopes` configures which lease roles each service is authorized to request, for example:
 
 ```json
 {"service_scopes":{"train":{"roles":["train","infer"]},"custom-physics":{"roles":["env"]}}}
 ```
 
-默认train/infer/env各自只有对应角色。可增加用户自定义服务名，但角色必须
-互不重复且属于任务Agent-requestable集合；配置不会扩大任务权限。插件在
-Host侧调用Gateway.service_compute(name)取得所声明的服务接口。
+By default, `train`, `infer`, and `env` map exclusively to their matching single role. Custom service names may be declared, provided role assignments are pairwise disjoint and drawn strictly from the task's Agent-requestable role set—configuration cannot expand task-level privileges. Host-side plugins call `Gateway.service_compute(name)` to obtain their declared scoped client.
 
-访问对象不经AgentGate序列化，公开scope_id/owner字段无法构造有效对象。
-owner和原权限摘要在provision前锚定Ledger，checkpoint保留描述，恢复拒绝
-删除或替换原owner。Host-only rebind_service_compute重新授予访问并使旧
-对象失效；已开的session在每次命令前检查当前授权，新连接不会复用旧授权。
-延迟进入的lease/session上下文仍通过带域的接口操作。
+Scoped access objects never serialize across the Unified Gate (`AgentGate`), and knowing public `scope_id` or `owner` strings is insufficient to forge a valid client handle. Both `owner` and the initial permission digest are anchored in the `Ledger` prior to provisioning, preserved in checkpoints, and enforced on restore (which rejects removing or substituting the original `owner`). Host-only `rebind_service_compute` re-issues access while invalidating prior client handles; already-open sessions re-verify active authorization prior to every command, and new connections cannot reuse revoked grants. Deferred lease/session context managers continue operating through their scoped client interfaces.
 
-这是当前Gateway内的API授权，不是生产后端跨进程控制器隔离证明；物理隔离、
-后端持久化、申请/释放确认和正式运行中研究恢复仍待验收。
-另有只读OperationExecutionRecovery预检查/原资源attach与服务collect接口，
-用于观察和收集原结果，不派发命令；尚未接正式运行中研究注册表和native会话。
-Host侧操作注册表现在可显式restore_running并调用Adapter原结果校验，继续
-封存原job_id终态；正式入口/native会话尚未装配该模式，参见研究恢复文档。
+This represents in-process API authorization within `PolicyGateway` rather than cross-process controller isolation on production backends; physical fencing, backend-side persistence, allocation/release confirmation handshakes, and formal resumption of running research operations remain pending acceptance. Read-only `OperationExecutionRecovery` preflight, original-resource `attach`, and service `collect` hooks also exist for observing and harvesting completed results without dispatching new commands, though they are not yet wired into the formal running-operation registry or native agent sessions. The Host-side operation registry now supports explicit `restore_running` with adapter-level original-result verification to seal terminal state for an existing `job_id`, but formal CLI entry points and native sessions do not yet wire this mode (see [Research Operation Recovery](RESEARCH_OPERATION_RECOVERY.md)).
 
-## 已验证与下一步
+## Verified Coverage and Next Steps
 
-conformance使用显式TrackingBackend fixture和真实CPU子进程。确认丢失后新
-跟踪器观察原命令、暂时观察失败保留身份、计数文件证明只执行一次；输入变化、
-重叠命令、错误handle、终态倒退、unsupported能力及Agent访问Host租约拒绝。
-checkpoint不泄漏命令/env，Agent client不能导出Host checkpoint。
+Conformance tests run against an explicit `TrackingBackend` fixture spawning real CPU child processes. They verify that after lost launch confirmation a new tracker observes the original command, transient observation errors preserve execution identity, and side-effect counter files prove at-most-once execution; mutated inputs, overlapping commands, wrong handles, backward transitions out of terminal states, unsupported capabilities, and Agent attempts to access Host service leases are all rejected. Checkpoints leak neither `argv` nor `env`, and Agent clients cannot export Host checkpoints.
 
-后续须增加持久化申请/资源绑定、后端资源attach、原时钟/权限/预算及执行身份
-核验，再由训练/推理服务收集原执行结果。申请确认前中断需要后端幂等握手，
-不能只以路径存在、PID存在或缓存状态推断执行成功。受管Driver亦需独立恢复。
+Next steps require durable allocation-to-resource binding, backend `attach_resource` support, verification of original wall-clock bounds, permissions, budgets, and execution digests, and end-to-end result collection by `TrainService` and `InferService`. Handling interruptions prior to provisioning confirmation requires an idempotent backend allocation handshake rather than inferring execution success from path existence, PID presence, or cached local state. Managed Driver instances will likewise require independent recovery handling.

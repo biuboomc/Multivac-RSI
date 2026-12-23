@@ -1,95 +1,83 @@
-# 外部用户路径的验证策划（R3）
+# External User Path Verification Plan (R3)
 
-这一条路是：一个不在本站点的人拿到发布物，按 [部署指南](DEPLOYMENT_GUIDE.md) 从零把
-平台跑起来。本次发布**不走**它，按已披露项处理；这份文档是它要怎么走的策划。
+This path covers an external operator outside our home site taking the release archive and bringing up `Multivac-RSI` from scratch by following the [Deployment Guide](DEPLOYMENT_GUIDE.md). **We are not executing this walkthrough for the current release**—it is handled as an explicit disclosure item—and this document sets out the verification plan for executing it.
 
-## 1. 为什么它现在是未闭的
+## 1. Why This Path Is Currently Open
 
-到今天为止，平台的每一次真实运行都发生在同一台控制机上，用的是同一份站点配置、
-同一个镜像仓库、同一个调度器。部署指南的十节和第 9 节那七级验证阶梯，没有任何一级
-在**另一台机器**上被走过。所以指南本身是未被执行过的文档：它可能是对的，但没有证据。
+To date, every live run of the platform has executed on the same control host, against the same site configuration, the same container registry, and the same cluster scheduler. Neither the ten sections of the Deployment Guide nor any of the seven rungs of the verification ladder in Section 9 have ever been walked end-to-end on **a second machine**. Consequently, the guide itself remains an unexecuted document: it may be accurate, buy-in from code review notwithstanding, yet lacks empirical execution evidence.
 
-要分清的是，这条路里有两类未验证，代价完全不同：
+Crucially, this unverified path decomposes into two distinct categories with vastly different costs:
 
-| 类别 | 内容 | 需要什么 |
+| Category | Scope | Requirements |
 |---|---|---|
-| A. 与本站点无关的部分 | clone、装依赖、生成 `egg-info`、跑测试、写站点配置、`--check`、mock 后端的单租约冒烟、mock 后端上的一次完整短运行 | **本机容器就够**（控制机有 `sudo -n docker`，26.1.3，x86_64） |
-| B. 真正需要外部环境的部分 | 另一个内核（Landlock ABI 不同）、另一个调度器后端、另一个镜像仓库、另一条出网路径 | 一台不属于本站点的 Linux x64 机器 |
+| A. Site-independent path | Clone/unpack, install dependencies, generate `egg-info`, run test suite, author a site config, `--check`, single-lease smoke test on a mock backend, full short run on a mock backend | **A local container suffices** (the control host already has `sudo -n docker`, Docker 26.1.3, `x86_64`) |
+| B. Genuinely external environment | A different Linux kernel (different Landlock ABI), a different scheduler backend, a different container registry, a different outbound network path | A Linux x64 machine outside our site |
 
-A 类是这条路的大头，而且**今天就能做**。把 A 类走完之后，B 类剩下的是"换一个后端和
-一个仓库"，而换后端这件事本身有一致性测试（指南 §4.3）和两个 mock 后端兜着。
+Category A accounts for the bulk of the external user path and **can be executed immediately**. Once Category A is closed, Category B reduces to "swap in another backend and another container registry"—and swapping backends is already guarded by the backend conformance suite (Deployment Guide §4.3) and two built-in mock backends.
 
-## 2. A 类：在本机容器里走完（可立即执行）
+## 2. Category A: End-to-End Walkthrough in a Local Container (Immediately Executable)
 
-容器要刻意**不带**本站点的任何东西：不挂 `/mnt/shared-storage-user`，不挂
-`~/.ssh`，不挂 `~/.config/multivac-rsi`，不设代理环境变量。镜像用一个干净的
-`python:3.12-slim`（或 `3.10`，与控制机一致），只把发布物的 `git archive HEAD`
-导出拷进去。
+The container must deliberately exclude **every** artifact of our home site: do not bind-mount `/mnt/shared-storage-user`, `~/.ssh`, or `~/.config/multivac-rsi`, and do not inject proxy environment variables. Start from a clean `python:3.12-slim` image (or `3.10`, matching the control host) and copy in only a clean `git archive HEAD` export of the release tree.
 
-每一级都要留下命令输出，判据写在后面：
+Capture full command output at every rung against the pass criteria below:
 
-| 级 | 做什么 | 通过的判据 | 预期会暴露什么 |
+| Rung | Action | Pass Criterion | What This Is Expected to Expose |
 |---|---|---|---|
-| A0 | 不给站点配置就 `multivac-rsi-run <config> --check` | 拒绝文本点出缺的站点字段名 | 占位符未绑定时的报错是否可操作 |
-| A1 | `pip install -e .[dev]` | 退出 0 | 依赖集在干净环境里是否完整（本站点的 venv 是长期积累出来的） |
-| A2 | `python3 -m multivac_rsi.snapshot_metadata` | 生成 `src/multivac_rsi.egg-info` | 指南 §2 说它不能省；在干净环境里验证这句话 |
-| A3 | `python -m pytest` | 全绿 | 哪些测试偷偷依赖本机环境（站点 profile 发现、git 配置、`/data` 路径） |
-| A4 | 照 `examples/sites/example.json` 写一份假站点配置 | `--check` 与 `--check-plugins` 都成功 | 模板缺哪些字段、哪些字段其实是必填却没写在模板里 |
-| A5 | mock 后端单租约冒烟：申请 → 执行 → 拷贝 → 释放 | 租约收据四段时间都有值 | 后端契约在没有真调度器时是否自洽 |
-| A6 | mock 后端上一次完整短运行（只做参考评测） | 运行目录里有 `final_evaluation/selected/receipt.json` | 启动器、快照、账本、监控在干净机器上是否闭环 |
-| A7 | mock 后端上一轮完整研究（Agent 提交一次评测并读反馈） | 轨迹里有 `submit` 和一次 gate 反馈 | Agent 侧需要的模型网关怎么在外部环境里表达 |
+| A0 | Run `multivac-rsi-run <config> --check` with no site config | Rejection message names the missing `{site:*}` fields explicitly | Whether unbound site-placeholder errors are actionable |
+| A1 | `pip install -e .[dev]` | Exits `0` | Whether declared dependencies are complete in a clean environment (our home-site `venv` accumulated packages over time) |
+| A2 | `python3 -m multivac_rsi.snapshot_metadata` | Generates `src/multivac_rsi.egg-info` | Deployment Guide §2 states this step is mandatory; verify that claim in a clean tree |
+| A3 | `python -m pytest` | 100% green | Tests that implicitly depend on the control host (site profile auto-discovery, git config, `/data` paths) |
+| A4 | Author a synthetic site config from `examples/sites/example.json` | Both `--check` and `--check-plugins` succeed | Missing fields in the example template, or mandatory fields not documented as required |
+| A5 | Single-lease smoke test on mock backend: provision -> execute -> copy -> release | All four phase timestamps in the lease receipt are populated | Whether the backend contract is self-consistent without a live cluster scheduler |
+| A6 | Full short run on mock backend (reference evaluation only) | Run directory contains `final_evaluation/selected/receipt.json` | Whether launcher, source snapshot, ledger, and Monitor close the loop on a clean machine |
+| A7 | One complete research round on mock backend (Agent submits one evaluation and reads feedback) | Trace contains `submit` and one `Unified Gate` (`Agent Gate`) feedback read | How the Agent-side model gateway must be configured in an external environment |
 
-A7 需要一个模型；用一个本地假 driver（仓库里已有 `scripts/native_trace_scripted_driver.py`
-这类脚本化 driver）即可，不必真调模型。
+Rung A7 requires a Driver response; a local scripted driver (such as `scripts/native_trace_scripted_driver.py` already in the repository) suffices without calling a live LLM API.
 
-**A 类的产物**：部署指南每一节后面那句"完成标准"变成有证据的；指南里不对的地方当场改掉。
+**Deliverable of Category A**: Every "Completion Criterion" at the end of each Deployment Guide section becomes backed by captured execution evidence, and any inaccuracies discovered in the guide are fixed in place.
 
-## 3. B 类：需要外部机器
+## 3. Category B: Requires an External Machine
 
-机器要求（这是 A 类走完之后才需要的）：
+Hardware and environment prerequisites (needed only after Category A is complete):
 
-- Linux x86_64，内核版本与控制机不同（为了看 Landlock ABI 差异；控制机自身
-  `syscall(444)` 返回 -1，worker pod 是 ABI 1，第三个值才有信息）
-- Docker（构建 agent-runner 镜像需要）
-- 一个能推的镜像仓库，支持 digest 引用
-- 一个真实调度器，或者接受"用本机进程/本机 Docker 当后端"
+- Linux `x86_64` running a different kernel version from our control host (specifically to observe Landlock ABI differences: on our control host `syscall(444)` returns `-1`, worker pods report ABI `1`, so a third distinct environment provides genuine signal)
+- Docker (required to build the `agent-runner` image)
+- A writable container registry that supports `@sha256:...` digest references
+- Either a real cluster scheduler or explicit acceptance of local processes / local Docker as the compute backend
 
-B 类要走的是：
+Category B execution steps:
 
-1. 按 §4.2 写一个新后端（或用内置的本机 Docker 后端），跑 §4.3 的一致性测试。
-2. 构建 agent-runner 镜像并推到那个仓库，用 digest 引用它。
-3. 从 A6 开始重跑 A5–A7 三级，这次用真后端。
-4. 一次正式运行。
+1. Implement a new backend following Deployment Guide §4.2 (or select the built-in local Docker backend) and pass the §4.3 conformance test suite.
+2. Build the `agent-runner` image, push it to the external registry, and reference it by `@sha256:...` digest.
+3. Re-run rungs A5–A7 (starting from the single-lease smoke test through A6 and A7) against the real backend.
+4. Execute one full formal run.
 
-## 4. 已知会在外部机器上绊人的点
+## 4. Known Pitfalls on an External Machine
 
-这些来自已知问题和本站点的实际经验，应当在走之前就写进指南的"常见问题"：
+Derived from tracked known issues and operational experience on our home site, the following items should be documented in the Deployment Guide's "Troubleshooting / Common Pitfalls" section before running the external walkthrough:
 
-- **新 checkout 没有 `egg-info`**（已知问题 3）：套件在收集阶段中断，看起来像代码坏了。
-- **`--check-only` 通过不代表运行起得来**（已知问题 9）：只改配置的提交也要跑一次真实启动。
-- **`setuptools` 太旧会静默构建出 `UNKNOWN-0.0.0`**：指南 §2 已写，但没人在干净环境里验证过。
-- **Unix socket 路径长度**：站点 `tmp_root` 指到太深的目录会超出 108 字节。
-- **控制机到模型网关的 502**：请求被控制机上的 HTTP 代理截走，要写 `no_proxy`。
-- **worker 镜像里的平台版本与控制器不一致**：要么同步 wheel，要么下发快照源码。
-- **控制器内存**：一个控制器一层，启动前 `free -m`。
-- **一个失败的最终评测不能被续跑**：`EvaluationBridge.resume` 只处理已完成/在跑的。
+- **Fresh checkout lacks `egg-info`** (Known Issue 3): `pytest` aborts during test collection, masquerading as a broken codebase.
+- **Passing `--check-only` does not guarantee startup will succeed** (Known Issue 9): even configuration-only commits must be verified with an actual startup launch.
+- **An outdated `setuptools` silently builds `UNKNOWN-0.0.0`**: noted in Deployment Guide §2, but never empirically tested in a clean container.
+- **Unix domain socket path length limit**: pointing site `tmp_root` at a deeply nested directory exceeds the 108-byte `sun_path` limit.
+- **HTTP 502 from control host to model gateway**: outbound requests get intercepted by an HTTP proxy configured on the control host unless `no_proxy` is set appropriately.
+- **Platform version mismatch between worker image and controller**: either keep the preinstalled wheel synchronized or distribute the runtime source snapshot.
+- **Controller host memory exhaustion**: run one controller layer at a time and check `free -m` prior to launch.
+- **A failed final evaluation cannot be resumed**: `EvaluationBridge.resume` handles only completed or still-running evaluations.
 
-## 5. 工作量估计
+## 5. Effort Estimate
 
-| 段 | 估计 | 说明 |
+| Phase | Estimate | Notes |
 |---|---|---|
-| A0–A4 | 3–4 h | 大部分时间花在 A3 上：干净环境里一定会暴露几个依赖本机的测试 |
-| A5–A7 | 3–4 h | A7 要搭一个脚本化 driver |
-| 按 A 类结果改指南 | 2 h | |
-| B 类（有机器之后） | 6–8 h | 其中一半是镜像构建和仓库 |
-| **A 类合计** | **8–10 h** | 不需要任何新硬件 |
-| **A + B 合计** | **14–18 h** | 需要一台外部机器 |
+| Rungs A0–A4 | 3–4 h | Most time goes to A3: a clean container will almost certainly surface several tests with implicit host dependencies |
+| Rungs A5–A7 | 3–4 h | A7 requires wiring a scripted driver configuration |
+| Updating the Deployment Guide from Category A findings | 2 h | |
+| Category B (once an external machine is available) | 6–8 h | Roughly half spent on image builds and registry setup |
+| **Category A subtotal** | **8–10 h** | Requires zero new hardware |
+| **Category A + B total** | **14–18 h** | Requires one external Linux machine |
 
-## 6. 本次发布的处置
+## 6. Disposition for This Release
 
-按用户 2026-11-07 的决定：**做策划，这次发布不走**。发布说明里按已披露项写明：
-部署指南的十节与七级阶梯**未在本站点以外的机器上执行过**，并指出 A 类可在任何
-装有 Docker 的机器上自行复核。
+Per the user decision on 2026-11-07: **commit the verification plan now and defer execution for this release**. Disclose explicitly in the release notes that the ten sections and seven-rung verification ladder of the Deployment Guide **have not yet been executed on a machine outside the home site**, while noting that Category A can be reproduced independently on any machine equipped with Docker.
 
-A 类不占用任何新资源，建议在 AC001 发布之后立刻做，因为它的产物是把指南从
-"未被执行过的文档"变成有证据的文档，而这正是外部用户拿到发布物时第一件会读的东西。
+Because Category A consumes no external hardware resources, we recommend executing it immediately after the AC001 release: its direct output turns the Deployment Guide from an unexecuted specification into an evidence-backed runbook—the very first document an external user will read upon receiving the release archive.

@@ -1,8 +1,8 @@
-# 受控 worker 的断网执行
+# Network-Isolated Execution for Controlled Workers
 
-`rjob` Compute 配置可显式启用 `enforce_network_policy=true`，并要求 `automount_service_account_token=false`。未启用时能力仍只声明 `open`，请求 `none` 会在资源申请前拒绝。启用后支持角色策略中的 `open` 和 `none`，不支持 `whitelist`，也不允许通过 `process_boundary_policy` 覆盖角色的网络决定。
+An `rjob` compute configuration can explicitly enable `enforce_network_policy=true`, which also requires `automount_service_account_token=false`. When disabled, the backend advertises only `open` network capability, and any request for `none` is rejected before resource allocation. When enabled, `open` and `none` in role policies are supported; `whitelist` is not supported, and overriding a role's network decision via `process_boundary_policy` is disallowed.
 
-角色为 `none` 时，可信启动器先创建新的 Linux network namespace，再沿用既有文件权限边界、凭据环境清理、capabilities 清零和 NoNewPrivs。研究命令及其子进程继承该 namespace；namespace 创建失败会拒绝执行，不改成联网，也不把管理 capabilities 交给研究进程。调度器/SSH 管理连接仍归控制面。
+When a role specifies `none`, the trusted launcher first creates a new Linux network namespace before applying the existing file-permission boundary, credential environment scrubbing, capability clearing, and `NoNewPrivs`. The research command and its child processes inherit this namespace; if namespace creation fails, execution is refused rather than falling back to networked execution or handing administrative capabilities to the research process. Scheduler and SSH management connections remain owned by the control plane.
 
 ```json
 "compute": {
@@ -14,8 +14,8 @@
 }
 ```
 
-需要断网的角色仍在 Task Spec 的对应 `roles.<role>.network` 中声明 `none`。仅启用后端选项不会替用户改变角色策略；Agent driver 与研究 worker 可使用不同策略。镜像所需解释器可以通过 `worker_python_by_image` 配置。
+Roles requiring network isolation still declare `none` in the corresponding `roles.<role>.network` field of the Task Spec. Enabling the backend option alone does not alter role policies on the user's behalf; the Agent driver and research workers can use different policies. Image-specific Python interpreters can be configured via `worker_python_by_image`.
 
-同一 ROLL 摘要镜像的 0 GPU 实际检查：新子 namespace 与可信父进程不同，UDP 外网路由检查返回 ENETUNREACH，capabilities=0、NoNewPrivs=1，子进程再次 `unshare` 被拒绝，管理凭据检查通过。Agent 镜像的 `open` 命令也正常。Windows 82 passed/1 skipped，Linux 83 passed；实际诊断资源已 Stopped。
+Live 0-GPU verification against the same ROLL digest-pinned image confirmed: the new child namespace differs from that of the trusted parent process, a UDP external route check returns `ENETUNREACH`, `capabilities=0`, `NoNewPrivs=1`, a subsequent `unshare` attempt by a child process is denied, and management-credential scrubbing checks pass. `open` commands on the Agent image also function normally. Test results: Windows 82 passed / 1 skipped, Linux 83 passed; live diagnostic compute resources have been transitioned to `Stopped`.
 
-当前每次受控 invocation 创建独立 namespace，尚未提供跨 invocation 的长期共享本地 TCP 环境；没有因此声明 GPU/CUDA、所有网络库或完整不可信代码隔离已验收。AI4AI 固定 grader 的保护目录装配及任务目录映射仍需完成后，才开始新研究快照。证据见 `docs/evidence/2026-10-09-controlled-worker-environment.json`。
+Currently, each controlled invocation creates an independent namespace, and a persistent shared local TCP environment across invocations is not yet provided; accordingly, this does not claim acceptance of GPU/CUDA workloads, all networking libraries, or full untrusted-code isolation. Protected directory assembly and task directory mapping for the fixed AI4AI grader must still be completed before starting a new research snapshot. See `docs/evidence/2026-10-09-controlled-worker-environment.json` for evidence.

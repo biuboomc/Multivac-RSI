@@ -1,122 +1,95 @@
-# 运行级访问策略（Agent 的自由度）
+# Run-Level Access Policy (Agent Degrees of Freedom)
 
-任务包给出默认值；每次运行用运行配置决定 Agent 这一次能做什么。不改代码，也不改任务包。
+The task package supplies defaults; each run uses its run configuration to decide what the agent is permitted to do in that specific run—without modifying code or altering the task package.
 
-## 开关在哪里
+## Where the Switches Live
 
-| 自由度 | 运行配置位置 | 说明 |
+| Degree of freedom | Run configuration path | Description |
 |---|---|---|
-| 角色权限 | `task_setup.options.overrides.roles.<role>` | 只写要改的字段：`max_gpu`、`allow_session`、`direct_ssh`、`network`、挂载、`command_denylist` 等。字段名与任务包 `roles` 相同 |
-| Agent 可申请的角色 | `overrides.agent_requestable` | 角色名列表 |
-| 只能经服务使用的角色 | `overrides.service_only_roles` | 列表。列入的角色，Agent 只能经训练/推理服务使用；不在列表里的可直接申请租约 |
-| 各角色镜像 | `overrides.lease_images.<role>` | 镜像引用，或 `framework:<role>/<adapter>`：取本次运行 `framework_images` 回执中对应条目的镜像（经过版本探测的框架镜像） |
-| 推理服务 | 顶层 `inference` | 见 [CONFIGURED_INFERENCE_ADAPTERS.md](CONFIGURED_INFERENCE_ADAPTERS.md)。不配置则没有 `multivac-rsi infer` |
-| Agent 看到的评测指标 | `overrides.evaluation.metrics` | 按 `id` 合并到评测目标：已有指标更新字段，新指标追加；`public: true` 的指标进入 `last-result` 与 `task-view`。指标必须是评测器回执里有的 |
-| 反馈粒度 | `overrides.evaluation.feedback` | `aggregate` 或 `none` |
-| 预算、停止条件 | `overrides.budget`、`overrides.stop` | 原有。`overrides.budget` 是替换语义，所以在此之前一次运行可以给自己**抬高**任务包设的上限——受限的一方抬自己的天花板。现在由**任务包声明**哪些字段是硬天花板：`task_spec.json` 的 `extra.budget_ceilings` 列出字段名，列进去的只能收紧、不能抬高（被拒时报出字段、任务包的值、本次要的值）；没列的照旧替换。不声明就是一个天花板都没有，这正是预算只是模板的任务包要的——`rsi_layer` 的预算是给通用层包用的模板而不是为某个任务定的上限，若由框架一律当天花板，21 份建立在它上面的运行配置会全被拒。**设天花板的权力属于不能抬它的那一方**，所以这是任务包作者的声明，不是框架的假设。`None` 在 `llm_tokens`/`max_cpu_per_lease` 上是最松（不设上限），在 `max_concurrent_eval_gpus` 上是最紧（评测不另给 GPU 名额，计进 `max_concurrent_gpus`），两个方向都按这个判 |
-| 租约停在 PROVISIONING 的上限 | `task_setup.options.overrides.provisioning_timeout_s` | 秒，`0` 关掉这个判定。它结束的是一个**永远不会变得可用**的租约：这里健康的 provisioning 是 52–198 秒，而出问题的那几个臂在这个条件上停了 50072 秒。网关原本只从任务包的 `extra` 读它，所以在此之前只能改任务包——那是把一个属于单次运行的数字写在所有运行共用的地方 |
-| 平台自己不执行的那个位置 | `task_setup.options.overrides.outside_step.deadline_s`、`.unreturned`、`.re_asks` | `deadline_s` 是这一圈等多久（默认一天）。`unreturned` 是**没人回答时怎么办**，这件事在此之前没有任何策略可言：`re_ask`（重新张贴，再等 `re_asks` 个截止期）、`carry_forward`（这一圈不带测量结果地结束，继续往下走）、`stop`（结束整个运行；在把结果写到桌面上之后抛 `OutsideStepStopped`）。默认 `carry_forward`，因为这正是平台原来的行为，换一个默认等于替所有已写好的运行做决定。单个 operation 自己的 `options` 仍然比本次运行优先。见 [DSH_INSTRUCTION_PATH.md](DSH_INSTRUCTION_PATH.md) |
-| 没有选择时怎么收尾 | `task_setup.options.overrides.unselected_fallback` | `none`（默认，即平台原来的行为）或 `best_scored`。运行以**有分数、没有选择**结束时，`best_scored` 把已测得最好的那次尝试指定为最终候选，固定的最终协议照常在它上面跑。它兜底的是**选择**，不是**计分**：最终协议仍然执行，所以这样的运行报的是一个在「一次完成的运行据以计分的那个划分」上测得的数字，**绝不会**是挑中它的那个 gate 分数（epfl-lut6-synthesis 上同一个冻结基线求解器在 validation 是 1.5773059818086757、在 test 是 1.9255725086499347）。没有声明最终协议的任务因此完全不兜底——在那里指定一个候选只会多出一句选择的宣称而没有任何测量。指定这件事记成 Host 做的（`candidate_selection.json`、终结报告和轨迹日志里的 `selected_by: host_fallback`），会话自己的 `ok` 不变。27 次有分数没选择的运行里，24 次是工作已经测完之后倒在基础设施上，3 次真的丢了研究工作 |
-| 会话时钟到点时怎么收尾 | `task_setup.options.overrides.handover_triggers` | 触发列表，认 `session_time`、`infrastructure_failure`、`operator_finish`、`plateau`；默认四项全开，`[]` 关掉。`plateau` 是空转上限用尽，只在该上限声明 `iteration_stop.idle.on_exhausted: end` 时发生；默认 `escalate` 不以空转结束运行，每次空转报告唤醒上层，上层必须下发改动或 `layer continue -m` 消息，不答则逐层上交，到顶由平台发消息（`multivac_rsi.idle_boundary`）：交出 gate 已测得最好的尝试，测完后运行 `ok: true`、`stop: plateau_handover`。`infrastructure_failure` 也接住会话停止原因 `reference_failed_repeatedly`：同一个参照评测连续 5 次以同一类确定性失败结束（按失败的 kind、retryable、code 归类，不看错误文本；例如评测在准入时、取任何租约之前就被拒的 `driver_admission_refused`，`eval_broker.REFERENCE_FAILURE_CAP`），broker 不再接受 `retry_failed`。每次失败后同一类的重试要隔开 1、2、4、8 分钟，之后封顶 15 分钟（`eval_broker.REFERENCE_RETRY_SPACING_S`），提前的重试被拒并告知何时可再试，不计数；可重试的失败只退避、从不按次数结束会话，由会话自己的时钟兜底；任何一次成功清零，会话在这一轮结束，交出 gate 已测得最好的尝试；和控制器中止时一样，运行仍是 `ok: false`。下面以 `session_time` 为例。Agent 会话撞上自己的墙钟（`agent.timeout_s` 减去已用时间，通常是某一轮被杀在半途，runner 报 `stop: selection_missing`、`session_stop: session_time`）而没有选择时，Host 把 gate 划分上已测得最好的那次尝试指定为最终候选，固定的最终协议照常在它上面跑——和 `unselected_fallback: best_scored` 是同一条指定路径。默认打开，理由和循环截止交接一样：是平台结束了研究，不是 Agent 选择不选；交出已测得的东西是如实报告，不是替 Agent 做研究决定。`unselected_fallback` 仍然只管 Agent **自己**停下而没选的情形，默认仍是 `none`。测完后运行 `ok: true`、`stop: session_handover`（不是 Agent 的 `selected`），`agent_stop` 保留会话自己的停止原因，终结报告带 `selected_by: host_fallback` 和 `fallback.trigger: session_time`。一个有分数的尝试也没有时运行仍然 `task_finalization_failed`，终结报告带 `trigger: session_time`。两种情况下 `control/monitor_result.json` 的 `agent_session` 都记下 `agent_stop`、`session_stop`、`turns`、`completed_attempts`，被超时杀掉的那一轮记 `turn_error: timeout` 和 `turn_timeout_s`（不复制原始错误文本）。v02cpu-flashrsi-20261114b 就是这样结束的：7 次计费并计分的尝试（validation 最好 1.4319610123507471），原来什么也没报 |
-| 分层的介入节奏、最少轮数 | `layer` 插件的 `layers[].activation`、`base_patch` 中的 `overrides.stop` | 见 [MULTILAYER_RSI.md](MULTILAYER_RSI.md) |
+| Role permissions | `task_setup.options.overrides.roles.<role>` | Specify only the fields to override: `max_gpu`, `allow_session`, `direct_ssh`, `network`, mounts, `command_denylist`, etc. Field names match `roles` in the task package. |
+| Roles requestable by the agent | `overrides.agent_requestable` | List of role names. |
+| Roles usable only via services | `overrides.service_only_roles` | List. Listed roles can only be used by the agent through training/inference services; roles omitted from this list can be leased directly. |
+| Per-role container images | `overrides.lease_images.<role>` | Image reference, or `framework:<role>/<adapter>` to resolve the corresponding entry from this run's `framework_images` receipt (a version-probed framework image). |
+| Inference service | Top-level `inference` | See [CONFIGURED_INFERENCE_ADAPTERS.md](CONFIGURED_INFERENCE_ADAPTERS.md). If unconfigured, `multivac-rsi infer` is unavailable. |
+| Evaluation metrics visible to the agent | `overrides.evaluation.metrics` | Merged into evaluation targets by `id`: existing metrics have their fields updated and new metrics are appended; metrics with `public: true` appear in `last-result` and `task-view`. Every metric must exist in the evaluator receipt. |
+| Feedback granularity | `overrides.evaluation.feedback` | `aggregate` or `none`. |
+| Budget and stopping conditions | `overrides.budget`, `overrides.stop` | Pre-existing switches. `overrides.budget` uses replacement semantics, which previously allowed a run to **raise** a ceiling set by the task package—letting the constrained side lift its own ceiling. Now the **task package declares** which fields are hard ceilings: `extra.budget_ceilings` in `task_spec.json` lists field names that can only be tightened, never raised (rejections report the field name, the task-package value, and the requested value); unlisted fields retain replacement semantics. Declaring nothing imposes zero ceilings, which is exactly what template-budget task packages need—`rsi_layer` defines a template budget for generic layer packages rather than a hard cap for a concrete task, and treating every budget as a ceiling in the framework would reject all 21 run configurations built on top of it. **The authority to set a ceiling belongs to the party that cannot raise it**, making this a task-package author declaration rather than a framework assumption. `None` is loosest (unbounded) on `llm_tokens`/`max_cpu_per_lease`, and tightest on `max_concurrent_eval_gpus` (no dedicated evaluation GPU quota; evaluations count toward `max_concurrent_gpus`), and comparisons in both directions follow that ordering. |
+| Timeout for leases stuck in PROVISIONING | `task_setup.options.overrides.provisioning_timeout_s` | Seconds; `0` disables this check. Terminates a lease that will **never become usable**: healthy provisioning on this cluster takes 52–198 seconds, whereas the affected arms sat in `PROVISIONING` for 50072 seconds. Previously the gateway read this setting only from `extra` in the task package, forcing operators to edit the shared task package to tune a per-run operational number. |
+| Steps not executed by the platform itself | `task_setup.options.overrides.outside_step.deadline_s`, `.unreturned`, `.re_asks` | `deadline_s` sets how long a single round waits (default: one day). `unreturned` specifies **what to do when no response arrives**, which previously had no policy at all: `re_ask` (re-post and wait up to `re_asks` additional deadlines), `carry_forward` (close the round without a measurement result and continue), or `stop` (terminate the entire run, raising `OutsideStepStopped` after writing the result to the desk). Defaults to `carry_forward` because that matches prior platform behavior; changing the default would retroactively alter decisions for existing run configurations. Per-operation `options` still take precedence over the run-level setting. See [DSH_INSTRUCTION_PATH.md](DSH_INSTRUCTION_PATH.md). |
+| Finalization when no candidate was selected | `task_setup.options.overrides.unselected_fallback` | `none` (default, matching prior platform behavior) or `best_scored`. When a run ends **with scored attempts but no explicit selection**, `best_scored` designates the highest-scoring measured attempt as the final candidate and runs the fixed final protocol on it as usual. This falls back on **selection**, not **scoring**: the final protocol still executes, so the run reports a number measured on the exact split by which completed runs are scored, and **never** the gate score that picked it (on `epfl-lut6-synthesis`, the same frozen baseline solver scores `1.5773059818086757` on validation and `1.9255725086499347` on test). Tasks without a declared final protocol therefore do not fall back at all—designating a candidate there would add a selection claim with zero measurement. The designation is recorded as performed by the Host (`selected_by: host_fallback` in `candidate_selection.json`, the finalization report, and the trajectory log), while the session's own `ok` flag remains unchanged. Across 27 runs that ended with scores but no selection, 24 failed on infrastructure after the research work had already been measured, and only 3 genuinely lost research work. |
+| Finalization when the session clock expires | `task_setup.options.overrides.handover_triggers` | Trigger list recognizing `session_time`, `infrastructure_failure`, `operator_finish`, and `plateau`; all four are enabled by default, and `[]` disables handover. `plateau` fires when the idle limit is exhausted and only takes effect when `iteration_stop.idle.on_exhausted: end` is declared; the default `escalate` never ends a run on idleness—instead, each idle report wakes the parent layer, which must either issue a modification or send a `layer continue -m` message, escalating layer by layer on silence until the platform itself delivers the top-level message (`multivac_rsi.idle_boundary`) to hand over the best attempt measured by the gate, after which the run finishes with `ok: true` and `stop: plateau_handover`. `infrastructure_failure` also catches the session stop reason `reference_failed_repeatedly`: when the same reference evaluation ends 5 consecutive times with the same deterministic failure class (classified by failure `kind`, `retryable`, and `code`, ignoring raw error text—for example `driver_admission_refused`, rejected at admission before acquiring any lease; `eval_broker.REFERENCE_FAILURE_CAP`), the broker stops accepting `retry_failed`. Retries of the same failure class must be spaced by 1, 2, 4, and 8 minutes, capped at 15 minutes thereafter (`eval_broker.REFERENCE_RETRY_SPACING_S`); premature retries are rejected with the next eligible retry timestamp without incrementing the counter. Retryable failures only back off and never terminate a session by count, leaving the session's own wall clock as the backstop; any single success resets the counter, and when the cap is hit the session ends in that round and hands over the best gate-measured attempt while keeping run `ok: false` just as in a controller abort. Take `session_time` as an example: when an agent session hits its wall clock (`agent.timeout_s` minus elapsed time, typically killing a turn mid-flight so the runner reports `stop: selection_missing` and `session_stop: session_time`) without having made a selection, the Host designates the best attempt measured on the gate split as the final candidate and runs the fixed final protocol on it—using the same designation path as `unselected_fallback: best_scored`. It is enabled by default for the same reason as loop-deadline handover: the platform ended the research, not an agent choosing not to select; handing over what was already measured is truthful reporting rather than making a research decision on the agent's behalf. `unselected_fallback` still governs only cases where the agent **voluntarily** stopped without selecting, and its default remains `none`. After final measurement, the run reports `ok: true` and `stop: session_handover` (rather than the agent's `selected`), `agent_stop` preserves the session's own stop reason, and the finalization report carries `selected_by: host_fallback` and `fallback.trigger: session_time`. If zero scored attempts exist, the run still ends with `task_finalization_failed` and records `trigger: session_time` in the finalization report. In both cases, `agent_session` in `control/monitor_result.json` records `agent_stop`, `session_stop`, `turns`, and `completed_attempts`, and the turn killed by timeout records `turn_error: timeout` and `turn_timeout_s` (without copying raw error text). `v02cpu-flashrsi-20261114b` ended this way: 7 billed and scored attempts (best validation score `1.4319610123507471`) previously reported nothing at all. |
+| Multi-layer intervention cadence and minimum turns | `layers[].activation` in the `layer` plugin, `overrides.stop` inside `base_patch` | See [MULTILAYER_RSI.md](MULTILAYER_RSI.md). |
 
-## 规则
+## Rules
 
-- 覆盖后的值和任务包里的值走同样的检查，并冻结进运行权威（`control/run_config.json`、`task_spec.json`）。
-  例如 `direct_ssh: true` 仍要求 `allow_session: true`；`service_only_roles` 必须是有对应服务的可申请角色。
-- `extra.budget_ceilings` 里的名字必须是 `BudgetSpec` 的字段，否则任务包加载即拒；目前 27 个任务包一个都没有声明，所以没有任何已跟踪配置的行为改变。
-- 插件对任务定义的要求照常生效，冲突时拒绝启动而不是静默忽略。例如 GPQA 评测插件默认
-  `candidate_source: training_service`，只接受训练服务产出的模型；这时把 `train` 移出
-  `service_only_roles` 会被拒绝。要允许 Agent 自己训练，需同时设 `candidate_source: agent`。
-- 有任何访问覆盖时，Agent 的 `.rsi/inventory.json` 带 `compute_access`：每个可申请角色的
-  路线（direct/service）、GPU 上限、是否可开会话、是否可直接 ssh、镜像。
-- 直接 ssh 还需要后端支持（rjob 需站点 `rjob_direct_ssh_port`），以及 Agent 工作镜像里有
-  ssh 客户端，见 [DIRECT_SSH.md](DIRECT_SSH.md)。
-- 直接申请的 `infer`/`train` 单元会挂载 Agent 工作区（`/workspace/mount_space`），能直接读到
-  `self/base` 和数据目录。所有用量计入运行的 GPU/租约预算。
+- Overridden values pass through the exact same validation checks as task-package values and are frozen into the run authority (`control/run_config.json`, `task_spec.json`). For example, `direct_ssh: true` still requires `allow_session: true`; every entry in `service_only_roles` must be a requestable role backed by a corresponding service.
+- Field names in `extra.budget_ceilings` must be valid `BudgetSpec` fields or task-package loading fails immediately; none of the 27 current task packages declare ceilings yet, so behavior is unchanged for every tracked configuration.
+- Plugin requirements on the task definition remain in effect, rejecting launch on conflict rather than silently ignoring overrides. For example, the GPQA evaluation plugin defaults to `candidate_source: training_service` and accepts only models produced by the training service; removing `train` from `service_only_roles` alone is rejected. Allowing the agent to train directly requires setting `candidate_source: agent` at the same time.
+- Whenever any access override is active, the agent's `.rsi/inventory.json` includes `compute_access`: the access route (`direct`/`service`), GPU ceiling, whether interactive sessions are allowed, whether direct SSH is allowed, and the container image for each requestable role.
+- Direct SSH additionally requires compute-backend support (on `rjob`, the site's `rjob_direct_ssh_port`) and an SSH client inside the agent worker image; see [DIRECT_SSH.md](DIRECT_SSH.md).
+- Directly leased `infer`/`train` units mount the agent workspace (`/workspace/mount_space`) and can directly read `self/base` and data directories. All resource usage counts against the run's GPU and lease budgets.
 
-## GPQA 预设
+## GPQA Presets
 
-`examples/config_fragments/` 下是三个可直接合并的补丁（JSON Merge Patch）：
+Under `examples/config_fragments/` sit three ready-to-merge patches (JSON Merge Patch):
 
-| 预设 | 训练 | 推理 | 无效答案率 | 任务定义 |
+| Preset | Training | Inference | Invalid-answer rate | Task definition |
 |---|---|---|---|---|
-| `gpqa_access_original` | 只走服务（固定配方） | 无 | 不可见 | 原定义：只靠数据 |
-| `gpqa_access_infer_setup` | 只走服务（固定配方） | 推理服务 + 可直接申请 1 卡 vLLM 单元并 ssh | 可见 | 仍是只靠数据，多了用模型测数据的工具 |
-| `gpqa_access_open_setup` | 也可直接申请 1 卡 LlamaFactory 单元并 ssh、自己训练；评测接受 Agent 自产的完整 checkpoint | 同上 | 可见 | 新设定：可以改训练方法 |
+| `gpqa_access_original` | Service only (fixed recipe) | None | Hidden | Original definition: data curation only |
+| `gpqa_access_infer_setup` | Service only (fixed recipe) | Inference service + direct lease of 1-GPU vLLM unit with SSH | Visible | Still data-only, plus tooling to test data against the model |
+| `gpqa_access_open_setup` | Also allows direct lease of 1-GPU LlamaFactory unit with SSH for custom training; evaluation accepts full checkpoints produced by the agent | Same as above | Visible | Open setting: training methodology may be modified |
 
-使用方式：
+Usage:
 
 ```bash
-# 单层运行：启动时按顺序合并片段
+# Single-layer run: merge fragments in order at launch
 python scripts/launch_example.py layered_gpqa_base <run_id> \
   --patch framework_images_vllm_minicpm --patch inference_vllm_minicpm --patch gpqa_access_infer_setup
 ```
 
-分层运行在 `layer` 插件的 `base_patch` 里写片段路径（`{config_dir}/../config_fragments/<名>.json`），
-`layered_gpqa.json` 默认用那三个片段（镜像回执、推理、任务设置）、L0 20 轮。
+Multi-layer runs specify fragment paths in `base_patch` of the `layer` plugin (`{config_dir}/../config_fragments/<name>.json`); `layered_gpqa.json` defaults to those three fragments (image receipt, inference, and task setup) with 20 turns at L0.
 
-推理预设使用 `framework_images` 回执中探测过的 vLLM 镜像（`0.16.0rc2.dev502`），
-`chat.template_kwargs.enable_thinking=false`、贪心、最多 2048 token，与 GPQA 隐藏评测的采样一致；
-`failure_feedback: stderr_tail` 让 Agent 看到推理失败的 stderr 尾部。
+The inference preset uses the probed vLLM image from the `framework_images` receipt (`0.16.0rc2.dev502`) with `chat.template_kwargs.enable_thinking=false`, greedy decoding, and at most 2048 tokens—matching the sampling configuration of the hidden GPQA evaluation; `failure_feedback: stderr_tail` exposes the stderr tail of failed inference calls to the agent.
 
-## 联网
+## Networking
 
-Agent 和评测沙箱的联网是两个独立配置。
+Networking for the agent and for evaluation sandboxes is configured independently.
 
-**Agent 出网**：片段 `agent_web_access` 让 Agent 工作单元经站点的 `egress_proxy` 上网（PJLab 站点是控制节点上的
-mihomo）。`NO_PROXY` 含控制节点，driver 代理和 agent gate 的流量不经过它。站点没有 `egress_proxy` 时启动报错。
-片段里的 `REPLACE_WITH_*` 占位符只由 `launch_example.py --patch` 绑定，分层运行的 `base_patch` 不绑定，不要在那里用它。
+**Agent outbound access**: The `agent_web_access` fragment routes outbound internet access from the agent worker unit through the site's `egress_proxy` (on the PJLab site, `mihomo` on the control node). `NO_PROXY` includes the control node so driver-proxy and `Agent Gate` traffic do not pass through it. Launch fails if the site has no `egress_proxy`. Note that `REPLACE_WITH_*` placeholders inside fragments are bound only by `launch_example.py --patch`; `base_patch` in multi-layer runs does not bind them, so do not use them there.
 
 ```bash
 python scripts/launch_example.py rsibench_aime26_configured <run_id> \
     --patch agent_claude_code --patch agent_web_access
 ```
 
-Claude Code 的 `settings.json` 来自环境变量 `RSI_HARNESS_SETTINGS`（JSON 对象）。`agent_claude_code` 片段用它跳过
-WebFetch 的域名预检，并禁用 WebSearch（Anthropic 服务端工具，经其他模型的 Messages 接口不可用）。
+Claude Code's `settings.json` is populated from the environment variable `RSI_HARNESS_SETTINGS` (a JSON object). The `agent_claude_code` fragment uses it to skip `WebFetch` domain preflight checks and disable `WebSearch` (an Anthropic server-side tool unavailable through non-Anthropic Messages API endpoints).
 
-**评测沙箱（Harbor + Brainbox）**：环境 kwargs 的 `network` 取 `task`（默认，按任务的 Harbor 网络策略）或 `none`
-（所有任务断网）。Brainbox 不按模板限制出网，所以断网在沙箱内实现：每个沙箱一个只有 loopback 的网络命名空间，
-所有命令进入它并去掉 CAP_SYS_ADMIN，无法离开。Brainbox 不给 CAP_NET_ADMIN、不允许 user namespace，loopback
-起不来：连 127.0.0.1 的 TCP/UDP 也不可用；抽象 Unix socket 在同一沙箱的命令间共享。沙箱启动时从内部检查一次，
-在环境记录（`record_path`）里写 `network` 事件。任务要求白名单、或要在阶段间切换网络策略时，Harbor 拒绝该任务。
-`rsibench_aime26_configured` 用 `none`。
+**Evaluation sandboxes (Harbor + Brainbox)**: `network` in environment kwargs takes `task` (default, following each task's Harbor network policy) or `none` (disabling networking across all tasks). Because Brainbox does not restrict outbound access per template, network isolation is enforced inside the sandbox: each sandbox creates a loopback-only network namespace that all commands enter before dropping `CAP_SYS_ADMIN`, making exit impossible. Because Brainbox neither grants `CAP_NET_ADMIN` nor allows user namespaces, the loopback interface cannot be brought up: even TCP/UDP to `127.0.0.1` is unavailable, while abstract Unix sockets remain shared across commands inside the same sandbox. At startup, the sandbox verifies isolation from within and writes a `network` event to the environment record (`record_path`). Harbor rejects any task that requires an allowlist or switches network policies between phases. `rsibench_aime26_configured` uses `none`.
 
-## Agent 驱动模型
+## Agent Driver Model
 
-`agent.driver` 决定 Agent 用哪个模型：`base_url`、`model`、`api_key_env`（控制节点上持有密钥的环境变量名）。
-密钥只在站点 `credential_files` 指向的文件里，启动器读入控制器环境；Agent 工作单元只拿到 driver 代理的令牌。
-片段 `agent_driver_claude_opus` 把驱动换成 New API 渠道上的 `claude-opus-5-5`（Messages 协议，与 `agent_claude_code` 一起用），
-密钥变量 `RSI_DRIVER_KEY`，站点配置把它映射到 `~/.config/multivac-rsi/claude_driver_key`。
-gpt 模型（`agent_driver_gpt6_sol` 和 `agent_driver_gpt6_sol_model_only` 里的 `gpt-6.1-sol`）用密钥变量 `RSI_DRIVER_KEY`，站点配置把它映射到 `~/.config/multivac-rsi/gpt_driver_key`。
+`agent.driver` determines which model drives the agent: `base_url`, `model`, and `api_key_env` (the name of the control-node environment variable holding the secret key). Secret keys reside exclusively in files referenced by the site's `credential_files` and are loaded into the controller environment by the launcher; the agent worker unit receives only a driver-proxy token.
+The `agent_driver_claude_opus` fragment switches the driver to `claude-opus-5-5` on the New API channel (Messages protocol, used alongside `agent_claude_code`), using key variable `RSI_DRIVER_KEY`, which the site configuration maps to `~/.config/multivac-rsi/claude_driver_key`.
+GPT models (`gpt-6.1-sol` in `agent_driver_gpt6_sol` and `agent_driver_gpt6_sol_model_only`) also use key variable `RSI_DRIVER_KEY`, which the site configuration maps to `~/.config/multivac-rsi/gpt_driver_key`.
 
-### 任务自己的服务凭据（一处例外，记在这里）
+### Task-Specific Service Credentials (One Exception, Recorded Here)
 
-规矩是「运行只认 `RSI_DRIVER_KEY`，站点配置负责映射」。模型凭据到今天为止全部如此。
-例外只有一类：任务包自己要调的**非模型**服务。mu-Bench 的语音评测要一个 TTS 和一个 ASR 端点，
-它们不是 Agent 的驱动模型、不走 driver 代理、也不在计费账本里，所以塞进 `RSI_DRIVER_KEY`
-只会让一个变量同时映射到三个不同的文件、而且谁都看不出哪个运行用了哪一个。
-它们各自有名字：`RSI_MUBENCH_TTS_TOKEN`、`RSI_MUBENCH_ASR_TOKEN`，仍然由站点 `credential_files`
-映射到控制节点上的文件，仍然只进控制器环境。
+The rule is: runs recognize only `RSI_DRIVER_KEY`, and site configuration handles mapping. Every model credential to date follows this rule.
+The sole category of exception is **non-model** services invoked by a task package itself. Speech evaluation in mu-Bench requires a TTS endpoint and an ASR endpoint; neither is an agent driver model, neither routes through the driver proxy, and neither appears in the billing ledger, so multiplexing them onto `RSI_DRIVER_KEY` would map one variable to three different files simultaneously while making it impossible to tell which run used which credential.
+They each carry a dedicated name—`RSI_MUBENCH_TTS_TOKEN` and `RSI_MUBENCH_ASR_TOKEN`—still mapped to files on the control node via site `credential_files`, and still loaded exclusively into the controller environment.
 
-边界三条，和模型凭据一样：不进序列化的 target（`scripts/site_leak_check.py` 看着）；
-不进租约的命令行——交付靠计算后端的私有环境，后端不声明 `env_out_of_band` 就拒绝起跑
-（共享模块 `leased_command.py` 和 mu-Bench 自己的预检各有一处）；候选 harness 的侧进程
-拿不到它们——侧进程的环境是四个名字，评测写凭据的那棵目录树整个被挡在它的挂载命名空间之外。
+Three boundaries apply, identical to model credentials: never included in serialized targets (checked by `scripts/site_leak_check.py`); never placed on lease command lines—delivery relies on the compute backend's private environment channel, and launch is refused if the backend does not declare `env_out_of_band` (enforced in both the shared module `leased_command.py` and mu-Bench's own preflight check); and unreachable from the candidate harness sidecar process—the sidecar's environment consists of only four variable names, and the entire directory tree where the evaluation writes credentials is excluded from its mount namespace.
 
-新任务包要再开一个这样的变量，按这一条写：变量名带包名、只给非模型服务、三条边界都成立，
-并在这里加一行。
+Any new task package introducing another variable of this kind must follow this exact rule: include the package name in the variable name, restrict it to non-model services, uphold all three boundaries, and add a line here.
 
 ```bash
 python scripts/launch_example.py rsibench_aime26_configured <run_id> \
     --patch agent_claude_code --patch agent_web_access --patch agent_driver_claude_opus
 ```
 
-## 验证
+## Verification
 
-`gpqa_access_smoke_setup` 片段把任务换成一份逐步的访问验证协议（推理服务、直连 infer 单元 ssh +
-vLLM 生成、直连 train 单元、Agent 自产 checkpoint 提交评测、反馈指标）：
+The `gpqa_access_smoke_setup` fragment replaces the task with a step-by-step access verification protocol (inference service, direct `infer` unit SSH + vLLM generation, direct `train` unit, submitting an agent-produced checkpoint for evaluation, and feedback metrics):
 
 ```bash
 python scripts/launch_example.py layered_gpqa_base <run_id> \

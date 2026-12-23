@@ -50,27 +50,27 @@ DELIVERY = ROOT / "docs/DELIVERY_STATE.md"
 IMAGES = ROOT / "docs/evidence/2026-10-31-framework-images-pushed.json"
 
 #: The heading each role's table lives under, in the order the document uses.
-ROLE_TITLES = (("train", "训练"), ("infer", "推理"), ("eval", "评测"),
-               ("perf", "性能测试"), ("base", "基础组件"),
-               ("algorithm", "改进算法"))
+ROLE_TITLES = (("train", "Training"), ("infer", "Inference"), ("eval", "Evaluation"),
+               ("perf", "Performance Benchmarking"), ("base", "Base Components"),
+               ("algorithm", "Improvement Algorithms"))
 #: What ``DELIVERY_STATE.md`` counts. ``base`` is not a contract and has no
 #: adapters. ``perf`` is not a contract either -- there is no perf entry in
 #: ``adapters.ADAPTER_METHODS`` -- but since 2026-11-04 one perf row is driven
 #: through the evaluation contract, so leaving it out would make the total
 #: smaller than the number of adapters that exist. Its label says how it is
 #: driven rather than pretending it is a contract of its own.
-CONTRACTS = (("train", "训练"), ("infer", "推理"), ("eval", "评测"),
-             ("perf", "性能（走评测契约）"))
+CONTRACTS = (("train", "Training"), ("infer", "Inference"), ("eval", "Evaluation"),
+             ("perf", "Performance (via evaluation contract)"))
 #: The labels the locked table in ``DELIVERY_STATE.md`` uses, which covers all
-#: five roles. ``perf`` is "性能" there and "性能测试" in the support document's
+#: five roles. ``perf`` is "Performance" there and "Performance Benchmarking" in the support document's
 #: own heading, so the two cannot share one map.
-LOCKED_TITLES = (("train", "训练"), ("infer", "推理"), ("eval", "评测"),
-                 ("perf", "性能"), ("base", "基础组件"))
+LOCKED_TITLES = (("train", "Training"), ("infer", "Inference"), ("eval", "Evaluation"),
+                 ("perf", "Performance"), ("base", "Base components"))
 #: A status that means the library has been taken as far as this machine can,
 #: and so is not waiting for anything. Mirrors ``tests/test_library_catalog``.
 SETTLED = ("implemented", "smoke_verified", "image_prepared")
 
-HEADER = "| id | 项目 | 定位 | 状态 | 备注 |\n| --- | --- | --- | --- | --- |\n"
+HEADER = "| id | project | purpose | status | notes |\n| --- | --- | --- | --- | --- |\n"
 
 
 def row(item: library_catalog.LibraryEntry) -> str:
@@ -85,7 +85,7 @@ def claims_code(role: str) -> int:
 
 def role_section(role: str, title: str) -> str:
     entries = library_catalog.catalog(role)
-    heading = "## %s（%d 项，其中 %d 项有代码）\n\n" % (title, len(entries), claims_code(role))
+    heading = "## %s (%d entries, %d with adapter code)\n\n" % (title, len(entries), claims_code(role))
     return heading + HEADER + "".join(row(item) for item in entries)
 
 
@@ -101,8 +101,8 @@ def rewrite_role_tables(text: str) -> str:
     """Replace each role's heading and table with one built from the catalog."""
     for role, title in ROLE_TITLES:
         pattern = re.compile(
-            r"^## " + re.escape(title) + r"（\d+ 项，其中 \d+ 项有代码）\n\n"
-            r"\| id \| 项目 \| 定位 \| 状态 \| 备注 \|\n"
+            r"^## " + re.escape(title) + r" \(\d+ entries, \d+ with adapter code\)\n\n"
+            r"\| id \| project \| purpose \| status \| notes \|\n"
             r"\| --- \| --- \| --- \| --- \| --- \|\n"
             r"(?:\|[^\n]*\n)+", re.MULTILINE)
         found = pattern.search(text)
@@ -114,13 +114,13 @@ def rewrite_role_tables(text: str) -> str:
 
 def rewrite_waiting_groups(text: str) -> str:
     """Drop settled ids from each group, recompute its count, drop empty groups."""
-    start = text.index("## 剩下的在等什么")
-    end = text.index("## 状态的含义")
+    start = text.index("## What the remaining entries are waiting for")
+    end = text.index("## Status definitions")
     section = text[start:end]
     waiting = unfinished_ids()
     known = catalog_ids()
 
-    groups = list(re.finditer(r"^### (.+?)（\d+ 项）\n(.*?)(?=^### |\Z)",
+    groups = list(re.finditer(r"^### (.+?) \(\d+ entries?\)\n(.*?)(?=^### |\Z)",
                               section, flags=re.MULTILINE | re.DOTALL))
     if not groups:
         raise SystemExit("no waiting groups in %s" % SUPPORT.name)
@@ -132,7 +132,7 @@ def rewrite_waiting_groups(text: str) -> str:
         listing = None
         for line in body.splitlines():
             stripped = line.strip()
-            if stripped and re.fullmatch(r"(?:`[a-z0-9_]+`、)*`[a-z0-9_]+`", stripped):
+            if stripped and re.fullmatch(r"(?:`[a-z0-9_]+`,\s*)*`[a-z0-9_]+`", stripped):
                 listing = line
         if listing is None:
             raise SystemExit("group %r lists no ids" % title)
@@ -144,22 +144,17 @@ def rewrite_waiting_groups(text: str) -> str:
         if set(ids) & covered:
             raise SystemExit("ids listed in two groups: %s" % sorted(set(ids) & covered))
         covered |= set(ids)
-        body = body.replace(listing, "、".join("`%s`" % name for name in sorted(ids)))
-        rebuilt += "### %s（%d 项）\n%s" % (title, len(ids), body)
+        body = body.replace(listing, ", ".join("`%s`" % name for name in sorted(ids)))
+        unit = "entry" if len(ids) == 1 else "entries"
+        rebuilt += "### %s (%d %s)\n%s" % (title, len(ids), unit, body)
 
-    # The id list is not the only place a group names a library: the prose above
-    # it does too, and tests/test_library_catalog.py counts every backticked id
-    # in the whole group body. So a library whose id was moved between groups
-    # while its explanatory sentence stayed behind leaves the body disagreeing
-    # with its own heading, which once took a while to find. Check it here, with
-    # a message that says which group and which library rather than a count.
-    rebuilt_groups = list(re.finditer(r"^### (.+?)（(\d+) 项）\n(.*?)(?=^### |\Z)",
+    rebuilt_groups = list(re.finditer(r"^### (.+?) \((\d+) entries?\)\n(.*?)(?=^### |\Z)",
                                       rebuilt, flags=re.MULTILINE | re.DOTALL))
     for group in rebuilt_groups:
         title, body = group.group(1), group.group(3)
         in_body = set(re.findall(r"`([a-z0-9_]+)`", body)) & known
         listing = [line for line in body.splitlines()
-                   if re.fullmatch(r"(?:`[a-z0-9_]+`、)*`[a-z0-9_]+`", line.strip())]
+                   if re.fullmatch(r"(?:`[a-z0-9_]+`,\s*)*`[a-z0-9_]+`", line.strip())]
         in_list = set(re.findall(r"`([a-z0-9_]+)`", listing[-1])) if listing else set()
         stray = sorted(in_body - in_list)
         if stray:
@@ -188,9 +183,9 @@ def rewrite_contract_table(text: str) -> str:
         rows += "| %s | **%d** | %d |\n" % (title, adapted, len(entries))
         total_adapted += adapted
         total_all += len(entries)
-    rows += "| 合计 | **%d** | %d |\n" % (total_adapted, total_all)
+    rows += "| Total | **%d** | %d |\n" % (total_adapted, total_all)
     pattern = re.compile(
-        r"(\| 契约 \| 有适配器 \| 该契约登记的库 \|\n\| --- \| --- \| --- \|\n)(?:\|[^\n]*\n)+")
+        r"(\| Contract \| Adapted \| Registered in contract \|\n\| --- \| --- \| --- \|\n)(?:\|[^\n]*\n)+")
     found = pattern.search(text)
     if not found:
         raise SystemExit("no contract table in %s" % DELIVERY.name)
@@ -204,20 +199,20 @@ def rewrite_locked_table(text: str) -> str:
               for role, _title in LOCKED_TITLES}
     total = sum(len(ids) for ids in locked.values())
 
-    heading = re.compile(r"^## 二、另外 \d+ 个库(.*)$", re.MULTILINE)
+    heading = re.compile(r"^## 2\. Another \d+ libraries(.*)$", re.MULTILINE)
     found = heading.search(text)
     if not found:
         raise SystemExit("no locked section heading in %s" % DELIVERY.name)
-    text = text[:found.start()] + "## 二、另外 %d 个库%s" % (total, found.group(1)) + text[found.end():]
+    text = text[:found.start()] + "## 2. Another %d libraries%s" % (total, found.group(1)) + text[found.end():]
 
     rows = ""
     for role, title in LOCKED_TITLES:
         if not locked[role]:
             continue
-        rows += "| %s | %d（%s） |\n" % (
-            title, len(locked[role]), "、".join("`%s`" % name for name in locked[role]))
-    rows += "| 合计 | **%d** |\n" % total
-    pattern = re.compile(r"(\| 契约 \| `library_locked` \|\n\| --- \| --- \|\n)(?:\|[^\n]*\n)+")
+        rows += "| %s | %d (%s) |\n" % (
+            title, len(locked[role]), ", ".join("`%s`" % name for name in locked[role]))
+    rows += "| Total | **%d** |\n" % total
+    pattern = re.compile(r"(\| Contract \| `library_locked` \|\n\| --- \| --- \|\n)(?:\|[^\n]*\n)+")
     found = pattern.search(text)
     if not found:
         raise SystemExit("no locked table in %s" % DELIVERY.name)
@@ -252,17 +247,17 @@ def rewrite_blanket_claim(text: str) -> str:
     if not IMAGES.exists():
         return text
     blanket, with_code = blanket_claim_ids()
-    stale_line = "  它已经过期了 **%d** 条：%s——这几条现在都有 entry point，运行配置能按名字选到它们。" % (
-        len(with_code), "、".join("`%s`" % name for name in with_code))
-    counts = "这 %d 条里有 **%d** 条已经拿到适配器代码、**%d** 条还没有" % (
+    stale_line = "  It is now superseded for **%d** entries: %s—all of which now expose entry points selectable by name in run configurations." % (
+        len(with_code), ", ".join("`%s`" % name for name in with_code))
+    counts = "Of those %d receipt entries, **%d** now have adapter code and **%d** do not yet" % (
         len(blanket), len(with_code), len(blanket) - len(with_code))
 
-    pattern = re.compile(r"^  它已经过期了 \*\*\d+\*\* 条：.*$", re.MULTILINE)
+    pattern = re.compile(r"^  It is now superseded for \*\*\d+\*\* entries:.*$", re.MULTILINE)
     if not pattern.search(text):
         raise SystemExit("no stale-count sentence in %s" % DELIVERY.name)
     text = pattern.sub(lambda _match: stale_line, text, count=1)
 
-    pattern = re.compile(r"这 \d+ 条里有 \*\*\d+\*\* 条已经拿到适配器代码、\*\*\d+\*\* 条还没有")
+    pattern = re.compile(r"Of those \d+ receipt entries, \*\*\d+\*\* now have adapter code and \*\*\d+\*\* do not yet")
     if not pattern.search(text):
         raise SystemExit("no blanket-claim counts in %s" % DELIVERY.name)
     return pattern.sub(lambda _match: counts, text, count=1)

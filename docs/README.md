@@ -1,5 +1,7 @@
 # Documentation index
 
+> **Language**: **English** · [Simplified Chinese (zh)](zh/README.md)
+
 Every page, as the README listed them until 2026-11-21. The [README](../README.md#documentation) keeps a short,
 grouped selection; this is the full list.
 

@@ -1,109 +1,129 @@
-# 多层 RSI（分层栈）
+# Multilayer RSI (Layered Stack)
 
-一个多层栈在基础任务的**一条轨迹**上运行，每层恰好一个 Agent：
+A multilayer stack runs over a **single trajectory** of a base task, with exactly one Agent per layer:
 
 ```
-L3 运行（Agent）─┐
-L2 运行（Agent）─┤ 每层是上一层的唯一子运行（children/<id>/run）
-L1 运行（Agent）─┤ Lk 改进 L(k-1) 的 harness（AGENTS.md + skills/*.md）
-L0 运行（Agent：GPQA 造数据 → 训练 MiniCPM → 提交评测）
+L3 run (Agent) ─┐
+L2 run (Agent) ─┤ Each layer is the sole child run of the layer above (children/<id>/run)
+L1 run (Agent) ─┤ Lk improves L(k-1)'s harness (AGENTS.md + skills/*.md)
+L0 run (Agent: GPQA data generation -> train MiniCPM -> submit evaluation)
 ```
 
-* **只有 L0 被评测。** L0 的一轮 = 一次提交并评测（`eval.submit_attempt` /
-  `train.submit` / `train.evaluate`），分数来自 L0 的 `monitor_trajectory.jsonl`
-  中的 `submit` 事件。上层没有自己的评测，评测目标一律拒绝请求。
-* **观察单位是 L0 的一轮。** L0 完成一轮后，它的 runner 在该 turn 结束时停住（hold），
-  边界沿栈向上传递；之后各层**自上而下**行动：每个被激活的层审视自己上次改动以来
-  L0 的分数与轨迹，修改下一层的 harness 或 pass，然后放行下一层。L0 带着 L1 的决定
-  开始下一轮。未激活的层立即放行。
-* **噪声判断交给上层 Agent。** 平台不做显著性处理；简报给出各轮分数与各层历史，
-  是否归因由 Agent 自己判断。
-* hold 期间 L0 的网关拒绝开始新一轮（错误码 `layer_review`）；`eval.wait` 等观察操作照常。
+* **Only L0 is evaluated.** One round at L0 equals one evaluated submission (`eval.submit_attempt` /
+  `train.submit` / `train.evaluate`), with scores taken from `submit` events in L0's
+  `monitor_trajectory.jsonl`. Upper layers have no evaluation of their own; their evaluation target
+  rejects all requests.
+* **The unit of observation is one L0 round.** When L0 completes a round, its runner pauses (holds)
+  at the end of that turn and propagates the round boundary up the stack. Activated layers then act
+  **top-down**: each activated layer inspects L0's scores and trajectory since its own previous
+  modification, updates the next lower layer's harness or passes, and releases the layer below. L0
+  begins its next round carrying L1's decision. Unactivated layers release immediately.
+* **Noise attribution is left to upper-layer Agents.** The platform performs no statistical
+  significance filtering; the briefing presents per-round scores and per-layer history, leaving
+  credit assignment to the Agent.
+* During a hold, L0's gateway refuses requests to start a new round (error code `layer_review`);
+  observation operations such as `eval.wait` proceed normally.
 
-## 分层不是平台组件
+## Layering Is Not a Platform Component
 
-分层是 `multivac_rsi.loop_operations` 里的**一个注册算法对象**
-（`src/multivac_rsi/loop_operations/layer.py`），和任务包自带的操作用同一种方式被选中、
-解析、调用、记账。`layers.py` 已经退役，它那套自己的协调器、自己的 entry point 组和
-一个什么都不评的评测条目，描述的不是平台的能力，而是改进一样东西的一种方法——
-那正是算法。`multivac_rsi.loop_structure` 早就说清了一个层是什么：**一个覆盖整圈循环、
-内部是另一圈循环（`newloop`）的操作**，所以它不需要自己的机制。`declare()` 就是把
-这句话渲染成 `LoopStructure`：上层 Lk 是 change 填充上的一个 `newloop`（它覆盖
-change 和 experiment——下层运行就是上一层眼里的「改」和「试」），加上
-experiment→observe 上的一个操作（轮次边界就是这处连接）。
+Layering is **a registered algorithm object** in `multivac_rsi.loop_operations`
+(`src/multivac_rsi/loop_operations/layer.py`), selected, resolved, invoked, and accounted for in the
+exact same way as operations bundled in a task package. `layers.py` has been retired: its standalone
+coordinator, dedicated entry-point group, and no-op evaluation entry did not describe a platform
+capability—they described one particular method for improving something, which is precisely what an
+algorithm is. `multivac_rsi.loop_structure` already defines what a layer is: **an operation spanning
+an entire loop iteration whose interior is another loop (`newloop`)**, so it requires no dedicated
+platform machinery. `declare()` simply renders that statement into a `LoopStructure`: an upper layer
+`Lk` is a `newloop` filling `change` (spanning both `change` and `experiment`—from the upper layer's
+perspective, running the lower layer *is* the modification and experiment), paired with an operation
+on the `experiment` -> `observe` transition (where the round boundary connects).
 
-留在平台里的只有 `src/multivac_rsi/layer_link.py`，理由只有一个：
-**一个层栈每层是一个操作系统进程。** L(k−1) 是一个带自己 Agent、自己 Gate、自己
-评测会话的子运行，Lk 的 runner 走不进它的位置——那些位置正在另一个进程里由另一个
-Agent 走。所以**声明会递归，执行不会压扁成一次**：最内层那圈在 Lk 这边是空结构，
-对它跑一圈什么也不执行，这是对的而不是桩；Lk 真正拿到的是下层的轮次和结果
-（`lower_rounds`、`lower_result`），它们声明在结构的 `available` 里，因为那是「这一圈
-开始时就已经在手上的名字」。`layer_link` 就是这个跨越本身：在子控制 socket 上持有和
-放行边界、把 harness 装进下层 Agent 绑定的工作区、授予进它的租约的 ssh。这些是设备和
-租约的事，不是算法的事。
+All that remains in the platform core is `src/multivac_rsi/layer_link.py`, for a single reason:
+**each layer in a layer stack runs as its own OS process.** `L(k-1)` is a child run with its own
+Agent, its own Unified Gate (`Agent Gate`), and its own evaluation session; `Lk`'s runner cannot step
+into `L(k-1)`'s loop positions because another Agent is actively stepping through them in another
+process. Consequently, **declaration recurses, whereas execution does not flatten into a single
+pass**: on `Lk`'s side, the innermost loop is an empty structure whose iteration executes nothing—by
+design rather than as a stub. What `Lk` actually receives are the lower layer's rounds and outcome
+(`lower_rounds`, `lower_result`), declared in the structure's `available` set because they are names
+already in hand when the iteration begins. `layer_link` implements that cross-process bridge itself:
+holding and releasing boundaries over the child control socket, installing harnesses into the
+workspace bound to the lower Agent, and brokering SSH access into the lower layer's leases. Those are
+device and lease concerns, not algorithmic ones.
 
-## 机制是通的，收益没有被证明
+## The Mechanism Works; Performance Gains Are Unproven
 
-层栈按声明跑起来、层按轮次边界自上而下激活、上层真的改写了下层的 harness 并被下一轮
-读到——这些有运行为证。**分层有没有收益是另一个问题，它没有被证明**：全平台只有一个
-任务做过配对比较，那个任务上一共四个有效种子，分层相对它配对对照的优势大约是单臂
-种子间噪声的五分之一，而且在那个任务上 gate 上赢的那一臂在 held-out 上输了。
-数字、算法和核对方式见 [r1 发布说明](RELEASE_NOTES.md)第 1 条。本页其余部分描述机制，
-不要读成效果。
+Live runs confirm that the layer stack launches as declared, activates top-down at round boundaries,
+and rewrites the lower layer's harness so that the subsequent round reads the updated version.
+**Whether layering yields a performance gain is a separate question, and it has not been proven**:
+across the entire platform, only one task has undergone a paired comparison (with four valid seeds in
+total), where layering's advantage over its paired control was roughly one-fifth of single-arm
+seed-to-seed noise—and on that task, the arm that won on the gate lost on the held-out split. For the
+exact numbers, algorithms, and verification procedure, see item 1 of the
+[r1 Release Notes](RELEASE_NOTES.md). The remainder of this page documents the mechanism; do not read
+it as a claim of empirical efficacy.
 
-## 激活（每层可配置）
+## Activation (Configurable per Layer)
 
-`layers[k-1].activation` 决定 Lk 在哪些边界行动：
+`layers[k-1].activation` determines at which round boundaries `Lk` acts:
 
-| 插件 | 选项 | 含义 |
+| Plugin | Options | Meaning |
 |---|---|---|
-| `schedule`（默认） | `first_round`（1）、`every`（1）、`max_activations` | 第 first_round 轮起每 every 轮一次 |
-| `stalled` | `patience`、`first_round`、`min_gap` | 最近 patience 轮未超过此前最好分数时行动 |
+| `schedule` (default) | `first_round` (`1`), `every` (`1`), `max_activations` | Act every `every` rounds starting at `first_round` |
+| `stalled` | `patience`, `first_round`, `min_gap` | Act when the most recent `patience` rounds have not exceeded the prior best score |
 
-自定义条件：在入口点组 `multivac_rsi.layer_activations` 注册类，`active(state) -> bool`，
-state 含 `round`、`rounds`（各轮分数）、`activations`、`last_activation_round`。
-这个组是**层算法自己的**选择点，不是平台的：平台的 `pyproject.toml` 从来没有声明过它，
-现在也没有。层算法本身是一个注册在 `multivac_rsi.loop_operations` 里的算法对象
-（`multivac_rsi.loop_operations.layer`），`layers[k-1]` 的这几项就是它在声明里携带的
-options——`declare()` 是配置和 `LoopStructure` 之间唯一的转换处。
+Custom conditions: register a class under the entry-point group `multivac_rsi.layer_activations`
+implementing `active(state) -> bool`, where `state` contains `round`, `rounds` (per-round scores),
+`activations`, and `last_activation_round`. This entry-point group is **the layer algorithm's own**
+extension point, not a platform-level one: the platform's `pyproject.toml` has never declared it and
+still does not. The layer algorithm itself is an algorithm object registered under
+`multivac_rsi.loop_operations` (`multivac_rsi.loop_operations.layer`), and the fields in `layers[k-1]`
+are simply the options it carries in its declaration—`declare()` is the single translation boundary
+between configuration and `LoopStructure`.
 
-另有 `max_turns_per_activation`（默认 40，超出自动 pass）与 `activation_timeout_s`
-（默认 21600 秒）。
+Additional per-layer limits include `max_turns_per_activation` (default `40`; exceeding it triggers an
+automatic `pass`) and `activation_timeout_s` (default `21600` seconds).
 
-## 决定、版本与回滚
+## Decisions, Versioning, and Rollback
 
-上层 Agent 每次激活以一个决定结束：
+Every upper-layer Agent activation concludes with one decision command:
 
-| 命令 | 作用 |
+| Command | Effect |
 |---|---|
-| `multivac-rsi layer commit -m …` | 把 `layer/aNNN/lower_harness/` 作为新版本装入下一层 |
-| `multivac-rsi layer commit-loop -m … --loop <文件>` | 下层是**配置循环**时，把一个新的循环结构装入下一层（`--loop-from-inventory <键>` 取 `.rsi/inventory.json` 里现成的结构） |
-| `multivac-rsi layer pass -m …` | 保持下一层当前 harness |
-| `multivac-rsi layer revert vNNN -m …` | 把更早的版本作为新版本重新装入 |
+| `multivac-rsi layer commit -m ...` | Install `layer/aNNN/lower_harness/` into the next lower layer as a new version |
+| `multivac-rsi layer commit-loop -m ... --loop <file>` | When the lower layer is a **configured loop**, install a new loop structure into it (`--loop-from-inventory <key>` selects an existing structure from `.rsi/inventory.json`) |
+| `multivac-rsi layer pass -m ...` | Keep the next lower layer's current harness unchanged |
+| `multivac-rsi layer revert vNNN -m ...` | Re-install an earlier version as a new version |
 
-每层给下一层的 harness 都是只增不改的版本（`v000` 为初始），记录在
-`<run_dir>/control/layer/versions/`，并镜像到工作区 `layer/versions/`。版本只在下一层
-停住时安装；安装失败的版本不进入日志。新 harness 的全文随放行通知送到下一层 Agent
-（DSH 不会在会话中途重读 AGENTS.md）。
+Each layer's harness deliveries to the layer below form an append-only version sequence (`v000` is the
+initial version), recorded under `<run_dir>/control/layer/versions/` and mirrored into the workspace
+at `layer/versions/`. Versions are installed only while the next lower layer is held; failed
+installations are never recorded in the version log. The full text of the newly installed harness is
+delivered alongside the release notification to the lower-layer Agent (because DSH does not re-read
+`AGENTS.md` mid-session).
 
-观察命令：`multivac-rsi layer status|history|trajectory|trace|files|read`（`--layer N` 查看更下层），
-允许时 `multivac-rsi layer ssh <lease> -- <cmd>` 进入下一层的租约（经下一层控制 socket，
-私钥不进工作区）。基础任务结束后，每层自上而下有一次最终复盘激活：写
-`layer/RETROSPECTIVE.md` 并 pass。
+Observation commands: `multivac-rsi layer status|history|trajectory|trace|files|read` (pass `--layer N`
+to inspect deeper layers), and—when permitted—`multivac-rsi layer ssh <lease> -- <cmd>` to enter a
+lease owned by the next lower layer (brokered through the lower layer's control socket so private keys
+never enter the workspace). Once the base task finishes, each upper layer receives one final top-down
+retrospective activation to write `layer/RETROSPECTIVE.md` and `pass`.
 
-## 向上作用（`propagate_up`）
+## Upward Propagation (`propagate_up`)
 
-开启时（默认），Lk 对 L(k-1)（一个上层）的改动同时成为 Lk 及其上所有层的 harness：
-所有上层共用同一种 harness。L0 的任务 harness 从不向上传播。上层在下一次简报中
-看到自己的 harness 被谁、在哪一轮改动。关闭后各层 harness 互不影响。
+When enabled (the default), any modification `Lk` commits to `L(k-1)` (where `L(k-1)` is itself an
+upper layer) simultaneously becomes the harness for `Lk` and all layers above it: all upper layers
+share a single common harness. L0's task harness never propagates upward. In its next briefing, each
+upper layer sees which layer modified its harness and at which round. When disabled, each layer's
+harness remains independent.
 
-## 配置（`layer` 这个名字登记在评测组里，但它什么都不评）
+## Configuration (`layer` Is Registered under Task Evaluations, yet Evaluates Nothing)
 
-每个层栈配置一直写 `evaluation.plugin = "layer"`，所以这个名字必须继续能解析。它在
-`multivac_rsi.task_evaluations` 里登记的角色是 `selection`——**它不打分**：它把层栈的声明交
-给注册的算法对象（`multivac_rsi.loop_operations.layer`），并注册一个对每个请求都拒绝的评测
-目标，因为基础任务的那些轮次就是整个栈唯一的评测。角色写在 entry point 自己身上，就是
-为了不让读到这个名字的人以为它是个评测器。
+Every layer-stack configuration has historically set `evaluation.plugin = "layer"`, so that name must
+continue to resolve. Its registered role in `multivac_rsi.task_evaluations` is `selection`—**it never
+scores anything**: instead, it delegates the stack declaration to the registered algorithm object
+(`multivac_rsi.loop_operations.layer`) and registers an evaluation target that rejects every request,
+because the base task's rounds are the sole evaluation for the entire stack. The role is declared
+directly on the entry point itself so that readers do not mistake `layer` for a scorer.
 
 ```json
 "evaluation": {"plugin": "layer", "options": {
@@ -124,52 +144,69 @@ options——`declare()` 是配置和 `LoopStructure` 之间唯一的转换处�
 }}
 ```
 
-`accepted` 声明**验收口径读哪一层，那一层就是 L0**：`"base"`（默认）是基础任务运行，
-`"top"` 是最上面那层。取 `top` 时编号整体平移，最上层是 L0、它下面那次运行是 **L-1**，
-再往下 L-2。栈高不随之变——`index`（= `len(layers)`）仍是绝对层数，`layers` 数组仍按
-绝对位置索引（`lower_object` 的报错里给的就是绝对位置）；平移的只是零点，以及跟着零点
-走的那些**名字**：简报里对下层的称呼、决策与对象 id、`author`、`produced_by`。默认
-`accepted="base"` 时 `level == index`，所以既有配置和既有 ledger 身份串一个字不变。
+`accepted` declares **which layer defines the acceptance criterion—and that layer is numbered `L0`**:
+`"base"` (the default) designates the base task run, whereas `"top"` designates the topmost layer.
+When `accepted` is `"top"`, layer numbering shifts uniformly so that the topmost layer is `L0`, the
+run immediately below it is **`L-1`**, the next is `L-2`, and so on. Stack height itself does not
+change—`index` (`= len(layers)`) remains the absolute layer index, and the `layers` array is still
+indexed by absolute position (errors from `lower_object` report absolute indices); only the zero point
+shifts, along with the **names** anchored to that zero point: how briefings refer to lower layers,
+decision and object IDs, `author`, and `produced_by`. Under the default `accepted="base"`,
+`level == index`, so existing configurations and ledger identity strings remain byte-for-byte
+unchanged.
 
-两种零点交付的东西不同，这才是它需要被声明的原因。`accepted="base"` 的栈交付的是基础
-任务的留出数字，上面的层是产生它的机械，于是判决就是下层封存的 `task_finalization.ok`
-（嵌套栈递归到最内层）。`accepted="top"` 的栈交付的是**那一层自己的活**——它提交的
-harness 或 loop——于是判决是"它下面那次运行到达了终态"，那次运行封存了什么写在 `lower`
-和 `base` 里但不决定这一项。这就是负号的含义：L-1 是这次测量的一个部件，不是被测的东西。
+The two zero points exist because they deliver fundamentally different artifacts. A stack with
+`accepted="base"` delivers the base task's held-out metric, with upper layers serving as machinery to
+produce it; the acceptance verdict is therefore the lower run's sealed `task_finalization.ok`
+(recursing to the innermost run for nested stacks). A stack with `accepted="top"` delivers **that top
+layer's own artifact**—the harness or loop structure it committed—so the verdict is simply whether the
+run immediately below it reached a terminal state; whatever that lower run sealed is recorded under
+`lower` and `base` for reference, without determining acceptance. That is the meaning of the negative
+index: `L-1` is an instrument of the measurement, not the object being measured.
 
-`layers` 从 L1 往上列出；本运行是 `L{len(layers)}`。它的下一层是**同一份配置**少一层
-（控制器以自身的 overlay 重新加载并截短 `layers`），直到 L1 的下一层 `base_config`。
-`base_patch` 是作用于基础配置的合并补丁，按顺序应用；每项是对象，或补丁文件的绝对路径
-（如访问预设，见 [RUN_ACCESS_POLICY.md](RUN_ACCESS_POLICY.md)），文件在启动时读入并记录。
-`layer_harness` 是所有上层的初始 harness；L0 的初始 harness 是基础配置的
-`agent.harness_profile`。`budget` 从本层划给下一层，`limits` 是下一层运行的超时与停止宽限。
-`budget` 里未写的字段沿用下一层任务包的值，所以加轮数时要同时按轮数放大 `lease_count`：
-GPQA 每轮约用 4 个租约（训练、评测、推理探测），任务包默认 50 只够约 12 轮。
-租约被拒时，训练/推理服务的失败结果带 `compute_refused`（如 `budget`）和原因。
-驱动模型接口暂时不可用（如网关过载返回 503）时，会话按 `RSI_DRIVER_RETRIES` 和
-`RSI_DRIVER_RETRY_BACKOFF_CAP_S` 等待重试，计数在成功一轮后清零。示例设为 60 次、单次最多
-300 秒，可容忍约 2.5 小时的连续中断；默认的 10 次、60 秒只够约 5 分钟。
-Worker 读评测进度（`eval.status`）时若与 Host 的连接在回复前断开或超时，按 `RSI_GATE_STATUS_RETRIES`
-次重试（默认 0，示例设为 20），每次等 `RSI_GATE_STATUS_BACKOFF_S`（默认 5 秒）乘以第几次，单次最多 60 秒；
-这次读取不改变任何状态，Host 明确拒绝的读取不重试。
-启动器把 `base_config` 绑定为内联配置（`{run_dir}` 等留给 L0 运行自己展开）。
+`layers` lists upper layers in ascending order starting from `L1`; the top run itself is
+`L{len(layers)}`. Its immediate child run uses **the same configuration** with one fewer entry
+(the controller reloads with its own overlay and truncates `layers`), continuing recursively until
+`L1` launches `base_config`. `base_patch` is an ordered list of merge patches applied to the base
+configuration; each element is either an inline JSON object or the absolute path to a patch file (such
+as an access preset; see [RUN_ACCESS_POLICY.md](RUN_ACCESS_POLICY.md)), read and recorded at launch.
+`layer_harness` specifies the initial harness for all upper layers; L0's initial harness comes from
+`agent.harness_profile` in `base_config`. `budget` carves out the resource allocation passed to the
+next lower layer, and `limits` sets the timeout and stop-grace period for that lower run. Any fields
+omitted from `budget` inherit defaults from the lower layer's task package, so increasing the round
+count requires scaling `lease_count` proportionally: GPQA consumes roughly 4 leases per round
+(training, evaluation, and inference probing), so the task-package default of `50` suffices for only
+about 12 rounds. When a lease request is refused, failed training or inference service responses carry
+`compute_refused` (e.g., `budget`) alongside the refusal reason.
 
-## 示例
+When the driver model endpoint is temporarily unavailable (for example, an overloaded gateway
+returning HTTP 503), the session backs off and retries according to `RSI_DRIVER_RETRIES` and
+`RSI_DRIVER_RETRY_BACKOFF_CAP_S`, resetting the retry counter after any successful turn. The example
+configuration sets 60 retries with a 300-second per-wait cap, tolerating roughly 2.5 hours of
+continuous outage; the defaults (10 retries, 60-second cap) cover only about 5 minutes. When a worker
+polling evaluation progress (`eval.status`) loses its connection to the Host or times out before
+receiving a reply, it retries up to `RSI_GATE_STATUS_RETRIES` times (default `0`; set to `20` in the
+example), waiting `RSI_GATE_STATUS_BACKOFF_S` (default `5` seconds) multiplied by the attempt number,
+capped at `60` seconds per attempt; because `eval.status` is purely read-only, retries mutate no
+state, and explicit Host rejections are never retried. The launcher binds `base_config` as an inline
+configuration while leaving placeholders such as `{run_dir}` for the L0 run to expand on its own.
 
-| 配置 | 说明 |
+## Examples
+
+| Configuration | Description |
 |---|---|
-| `layered_gpqa_base.json` | L0：GPQA 权重任务（造数据、训练 MiniCPM、评测） |
-| `layered_gpqa.json` | 四层栈（L0 + L1..L3），L0 用那三个 GPQA 访问片段、20 轮；L1 每轮、L2 每 2 轮、L3 每 3 轮 |
-| `layered2_loop_epfl_lut6_synthesis.json` | 两层栈（L0 + L1），L0 是 EPFL LUT-6 上的一个配置化循环，L1 每轮可以换掉那个循环的结构；纯 CPU |
-| `layered2_loop_epfl_lut6_synthesis_accepted_top.json` | 同一个栈，`accepted: "top"`：上面那层是 L0，循环那次运行是 **L-1**，验收读层自己的活 |
+| `layered_gpqa_base.json` | L0: GPQA weights task (data generation, MiniCPM training, evaluation) |
+| `layered_gpqa.json` | Four-layer stack (`L0` + `L1..L3`); L0 uses the three GPQA access fragments over 20 rounds; L1 acts every round, L2 every 2 rounds, L3 every 3 rounds |
+| `layered2_loop_epfl_lut6_synthesis.json` | Two-layer stack (`L0` + `L1`); L0 runs a configured Unified Loop on EPFL LUT-6, and L1 can replace that loop's structure each round; CPU-only |
+| `layered2_loop_epfl_lut6_synthesis_accepted_top.json` | The same two-layer stack with `accepted: "top"`: the upper layer is `L0`, the loop run below it is **`L-1`**, and acceptance evaluates the upper layer's own deliverable |
 
-上层共用元任务包 `examples/task_packages/rsi_layer`，初始 harness 在
-`examples/multilayer/layer/harness`。
+Upper layers share the meta task package `examples/task_packages/rsi_layer`, with their initial
+harness located at `examples/multilayer/layer/harness`.
 
 ```bash
-python scripts/launch_example.py layered_gpqa <run_id>   # 默认用本机的站点配置
+python scripts/launch_example.py layered_gpqa <run_id>   # uses the local machine's site configuration by default
 ```
 
-运行产物：每层 `control/layer/{history.json,activations.jsonl,versions/}`，工作区
-`layer/{history.json,aNNN/,versions/,NOTES.md,RETROSPECTIVE.md}`；下一层在
-`children/<id>/run`。
+Run artifacts: per-layer `control/layer/{history.json,activations.jsonl,versions/}` and workspace
+`layer/{history.json,aNNN/,versions/,NOTES.md,RETROSPECTIVE.md}`; the next lower layer resides under
+`children/<id>/run`.

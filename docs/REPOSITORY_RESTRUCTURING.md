@@ -1,811 +1,811 @@
-# 平台整理：职责、迁移清单与验收顺序
+# Platform Restructuring: Responsibilities, Migration Checklist, and Acceptance Sequence
 
-> 用户最新决定：不保留旧Host研究循环，不兼容旧实验格式，也不提供legacy入口。
-> 下表中的第一批迁移是历史过程；最新删除结果以本文末节为准。
+> Latest user decision: do not retain the legacy Host research loop, do not maintain backward compatibility with legacy experiment formats, and do not expose legacy entry points.
+> The Batch 1 migrations in the table below record an intermediate historical step; the trailing sections of this document reflect the latest deletion outcomes.
 
-本次工作只做仓库整理和本地验证，真实实验保持暂停。审计基线见
-[2026-10-11仓库审计](REPOSITORY_AUDIT_20261011.md)。不删除旧实验或冻结快照。
+This effort covers repository restructuring and local verification only; live experiments remain paused. For the audit baseline, see
+[2026-10-11 Repository Audit](REPOSITORY_AUDIT_20261011.md). Existing experiment artifacts and frozen snapshots are not deleted.
 
-## 设计约束
+## Design Constraints
 
-- 主Agent决定修改内容、执行请求、根据反馈继续研究和最终选择。
-- Host负责配置装配、资源执行、权限、预算、固定评测和审计，不补写研究决策。
-- 共性机制不识别benchmark、模型名称、镜像registry或集群地址。
-- 配置选择实现与参数；领域实现由任务插件提供，物理差异由后端提供。
-- 不为每个任务增加一种循环，不把复杂代码换成更复杂的万能配置语言。
-- 先形成一个稳定公开执行路径，再扩大任务覆盖和递归能力。
+- The primary Agent decides what to modify, issues execution requests, continues research based on feedback, and makes the final candidate selection.
+- The Host handles configuration assembly, resource execution, permissions, budgets, fixed evaluation, and auditing; it never authors or supplements research decisions.
+- Shared platform mechanisms do not recognize specific benchmarks, model names, image registries, or cluster addresses.
+- Configuration selects implementations and parameters; domain logic is supplied by task plugins, and physical infrastructure differences are handled by backends.
+- Do not introduce a bespoke loop per task, and do not replace complex code with an even more complex universal configuration language.
+- Establish a single stable public execution path first, then expand task coverage and recursive capabilities.
 
-## 模块职责与依赖方向
+## Module Responsibilities and Dependency Direction
 
-| 模块 | 保留的职责 | 应移出或停止新增的职责 |
+| Module | Retained Responsibilities | Responsibilities to Remove or Stop Adding |
 |---|---|---|
-| TaskSpec/RunIntent/RunConfig/TaskPackage | 任务意图、资源政策、插件选择、运行装配与冻结 | task专有流程、多个来源静默覆盖同一参数 |
-| runner/agent_worker/agent_process | 同一Agent会话、工具发布、执行/恢复和停止协议 | Host写下一轮研究提示、模型名称决定任务循环 |
-| ComputeBackend/PolicyGateway/AgentGate | 公共资源协议、政策准入、执行与回收 | 通用层写入PJLab镜像、把所有后端都当rjob |
-| EvaluationBackend/EvalBroker | 评测生命周期、候选冻结、反馈权限和终评 | task名称分支、库专有执行细节、Host选择候选 |
-| Monitor/Budget/Artifact | 审计事件、累计预算、制品身份和安全投影 | 代写理由、以字段/marker代替真实完成 |
-| task_setups/score_backends | 目前的任务实现，待迁移为独立任务插件 | 访问Host/Broker私有字段、重复发明资源/预算路径 |
-| drivers | 统一Driver描述、请求/计量、远端或本地实现 | 和target身份混用、任务名或模型名特例 |
+| `TaskSpec`/`RunIntent`/`RunConfig`/`TaskPackage` | Task intent, resource policy, plugin selection, run assembly, and freezing | Task-specific workflows; multiple sources silently overriding the same parameter |
+| `runner`/`agent_worker`/`agent_process` | Persistent Agent session, tool publication, execution/recovery, and stop protocol | Host authoring next-turn research prompts; model names dictating the task loop |
+| `ComputeBackend`/`PolicyGateway`/`AgentGate` | Public resource protocol, policy admission, execution, and reclamation | Generic layer hardcoding PJLab images; treating every backend as `rjob` |
+| `EvaluationBackend`/`EvalBroker` | Evaluation lifecycle, candidate freezing, feedback permissions, and final evaluation | Branching on task names; library-specific execution details; Host selecting candidates |
+| `Monitor`/`Budget`/`Artifact` | Audit events, cumulative budgets, artifact identity, and safe projection | Synthesizing rationales on the Agent's behalf; substituting fields/markers for actual completion |
+| `task_setups`/`score_backends` | Current task implementations pending migration into standalone task plugins | Accessing private Host/Broker fields; reinventing resource or budget paths |
+| `drivers` | Unified Driver descriptors, request/metering accounting, and remote or local implementations | Conflating Driver identity with target identity; special-casing task or model names |
 
-依赖应是：任务配置选择插件 → 装配层注入公共服务 → Agent发起请求 →
-公共服务调用后端 → 结果/反馈返回Agent。核心协议不反向导入领域任务实现。
-旧评测兼容catalog暂在bundled adapter层，仍随包发行；第一批移出分支并不等于已完成独立插件拆包。
+The dependency flow must be: task configuration selects plugins → assembly layer injects public services → Agent initiates requests →
+public services invoke backends → results and feedback return to the Agent. Core protocols must never import domain task implementations in reverse.
+The legacy evaluation compatibility catalog currently resides in the bundled adapter layer and ships with the package; moving task branches out in Batch 1 does not yet constitute full extraction into standalone distribution packages.
 
-## 唯一正式路径
+## Single Canonical Execution Path
 
-`multivac-rsi-run` → 配置检查/冻结 → 插件准备公共环境并绑定评测 →
-Agent Runtime/Harness → Agent公共工具 → Compute/Evaluation/Monitor →
-Agent读取反馈并续轮/选择 → 声明的固定final协议 → 回收资源。
+`multivac-rsi-run` → configuration validation and freezing → plugin prepares shared environment and binds evaluation →
+Agent Runtime/Harness → Agent public tools → Compute/Evaluation/Monitor →
+Agent reads feedback, continues turns, and makes selection → declared fixed final protocol → resource reclamation.
 
-`ThreeBlockKernel/InnerLoop`保留为组合/兼容API，不能另作为产品主路径。
-`iteration_session`、旧Host launcher和close-loop脚本需要逐项判定后标注legacy，
-退出默认产品入口。不要先搬文件后用大量导入shim掩盖依赖问题。
+`ThreeBlockKernel`/`InnerLoop` are retained only as composition/compatibility APIs and must not serve as an alternative primary product path.
+`iteration_session`, legacy Host launchers, and close-loop scripts must be evaluated item by item, marked legacy,
+and retired from default product entry points. Do not move files first only to paper over dependency issues with a proliferation of import shims.
 
-## 迁移清单与顺序
+## Migration Checklist and Sequence
 
-| 顺序 | 工作 | 状态 | 验收 |
+| Order | Work Item | Status | Acceptance Criteria |
 |---|---|---|---|
-| 1 | 通用技能去任务/模型/镜像/历史Session信息 | 第一批已修改 | skill只解释公共工具；任务要求来自task-view/inventory |
-| 1 | 公共worker取消集群镜像fallback | 第一批已修改 | 显式worker.image或operator环境；缺失在资源申请前拒绝 |
-| 1 | CLI不替换为Agent镜像；Gate按配置校验角色镜像 | 第一批已修改 | 省略由Host解析，显式错误镜像拒绝；自有后端可使用其支持的镜像标识 |
-| 1 | 旧评测policy的task分支移至adapter兼容catalog | 第一批已修改 | 旧反馈/权重准入契约保持；公共resolver无task名条件 |
-| 2 | 配置权威来源表与规范化 | 待做 | 同项重复声明冲突拒绝；brief由规范化任务视图生成 |
-| 2 | 评测收敛 | 待做 | 新插件只用EvaluationBackend；旧ScoreBackend明确兼容期限和入口 |
-| 2 | 任务插件与Host公共服务边界 | 待做 | 五任务不读写Host/Broker私有状态；公共预算一致 |
-| 3 | 通用执行操作封装、租约归属/复用/回收 | 待做 | Agent选择动作；平台完成运输细节；不靠扩大并发上限修复重复申请 |
-| 3 | Harness继续/停止协议收敛 | 待做 | 不以任务提示词补写协议；不由Host生成研究续轮 |
-| 4 | 一个任务的最小闭环 | 实跑暂停，尚未执行 | 独立验证训练/评测 → 公共入口验证 → Agent真实两轮反馈改进 |
-| 5 | 其余四任务迁移和统一验收 | 待做 | 同一runtime，仅配置/插件不同；各保留训练/执行与评分来源证据 |
-| 6 | 硬修改范围、真实库覆盖、递归/恢复、外部首跑 | 后置 | 按完整目标验收；不因第一任务通过而宣布平台完成 |
+| 1 | Strip task, model, image, and historical Session details from generic skills | Modified in Batch 1 | Skills document public tools only; task requirements come from `task-view`/inventory |
+| 1 | Remove cluster image fallbacks from generic worker | Modified in Batch 1 | Explicit `worker.image` or operator environment required; missing values rejected before resource provisioning |
+| 1 | Stop CLI substitution with Agent image; Gate validates role images per configuration | Modified in Batch 1 | Omitted images resolved by Host; explicit mismatched images rejected; custom backends may use their supported image identifiers |
+| 1 | Move task branches of legacy evaluation policies into adapter compatibility catalog | Modified in Batch 1 | Legacy feedback/weight admission contracts preserved; public resolver contains no task-name conditionals |
+| 2 | Authoritative configuration source table and normalization | Pending | Duplicate declarations with conflicting values rejected; brief generated from normalized task view |
+| 2 | Evaluation convergence | Pending | New plugins use `EvaluationBackend` exclusively; legacy `ScoreBackend` given explicit deprecation horizon and entry boundary |
+| 2 | Boundary between task plugins and Host public services | Pending | All five tasks refrain from reading or writing private Host/Broker state; shared budget accounting consistent |
+| 3 | Generic execution operation encapsulation; lease ownership, reuse, and reclamation | Pending | Agent chooses actions; platform handles transport mechanics; duplicate provisioning fixed structurally rather than by inflating concurrency limits |
+| 3 | Harness continuation/stop protocol convergence | Pending | Protocol never patched via task prompts; Host never generates research continuation turns |
+| 4 | Minimal closed loop on a single task | Live runs paused; not yet executed | Standalone training/evaluation verification → public entry point verification → live two-turn feedback-driven improvement by Agent |
+| 5 | Migration and unified acceptance of remaining four tasks | Pending | Identical runtime differing only in configuration and plugins; each task retains provenance evidence for training/execution and scoring |
+| 6 | Hard modification boundaries, live library coverage, recursion/recovery, first external run | Deferred | Accepted against full delivery goals; platform completion is not declared merely because the first task passes |
 
-## 第一批兼容变化
+## Batch 1 Compatibility Changes
 
-- `agent_cpu.AGENT_RUNNER_IMAGE`和固定digest不再导出。部署使用已有的
-  `worker.image`或显式传入image；直接使用旧CPU helper时也可设置
-  `RSI_AGENT_RUNNER_IMAGE`。没有自动选择PJLab镜像。
-- Agent显式指定的image原样送到Host。省略image由Host的`lease_images`
-  解析；已有`extra.train_image`兼容规则保留，冲突仍拒绝。
-- 配置锁定角色镜像时，Agent只能使用相同引用或同一完整SHA256摘要。
-  未锁定的镜像语法由所选backend处理，不在Gate里按backend类名猜测。
-- 删除只服务旧registry/训练镜像假设的未使用helper，不建立另一组fallback。
-- 配置迁移已跟进：四个开放原始资源的任务包补齐显式`lease_images`；
-  三个既有远端示例保留显式`agent.worker.image`；AAR保持reviewed action。
-  配置位置、逐任务映射和缺失的标准示例见
-  [启动配置说明](../examples/run_configs/README.md)。五任务包及四份现有配置
-  静态检查通过，相关61项本地测试通过，未实跑。
-- 旧GPQA/AI4AI/Gödel policy绑定保留在adapter兼容catalog，未改评测数据、
-  得分公式或隐藏反馈权限。新旧评测生命周期尚未合并。
+- `agent_cpu.AGENT_RUNNER_IMAGE` and its pinned digest are no longer exported. Deployments must use an existing
+  `worker.image` or pass an explicit image; callers invoking the legacy CPU helper directly may also set
+  `RSI_AGENT_RUNNER_IMAGE`. No PJLab image is selected automatically.
+- Any image explicitly specified by the Agent is forwarded verbatim to the Host. Omitted images are resolved via the Host's `lease_images`;
+  existing compatibility handling for `extra.train_image` is preserved for Batch 1, while conflicting values continue to be rejected.
+- When configuration locks a role image, the Agent may only use the exact same reference or the same full SHA256 digest.
+  Unlocked image syntax is validated by the selected backend rather than guessed inside the Gate from backend class names.
+- Unused helpers serving only legacy registry or training-image assumptions have been deleted without introducing replacement fallbacks.
+- Configuration updates have followed suit: the four task packages exposing raw compute resources now declare explicit `lease_images`;
+  three existing remote examples retain explicit `agent.worker.image`; AAR remains a reviewed action.
+  For configuration locations, per-task mappings, and missing standard examples, see
+  [Launch Configuration Guide](../examples/run_configs/README.md). Static validation passed across all five task packages and four existing configurations,
+  and 61 related local tests passed; no live runs were executed.
+- Legacy GPQA/AI4AI/Gödel policy bindings remain in the adapter compatibility catalog without altering evaluation datasets,
+  scoring formulas, or hidden-feedback permissions. Legacy and modern evaluation lifecycles have not yet been merged.
 
-## 验证边界
+## Verification Boundaries
 
-本地测试不申请真实GPU、不调用模型API。Windows不能覆盖Unix socket与
-需要symlink权限的用例；历史wheel测试需要pip和已有wheel，不属于这次
-源码重构通过的证据。
+Local tests neither request physical GPUs nor invoke live model APIs. Windows cannot exercise Unix domain sockets or
+test cases requiring symlink creation privileges; historical wheel tests require `pip` and prebuilt wheels and do not constitute evidence
+for this source-level refactoring.
 
-第一批源码回归：选定19个模块162 passed、23 skipped、2 deselected；
-另一个GPQA任务配置/CLI公开入口契约用例1 passed。跳过主要是Windows无
-Unix socket支持；主动排除的两个用例分别需要Windows symlink特权、以及
-本地环境未安装的pip（该用例验证历史wheel）。不因此声称Linux验证通过。
-`git diff --check`通过，通用技能中原有的任务/集群专有字符串扫描无匹配。
-没有构建新镜像、部署远端、请求资源或调用模型。
+Batch 1 source regression: across 19 selected modules, 162 passed, 23 skipped, and 2 deselected;
+an additional GPQA task configuration / CLI public entry point contract test recorded 1 passed. Skips were primarily due to the absence of
+Unix domain socket support on Windows; the two deselected cases respectively required Windows symlink privileges and
+a local `pip` executable not installed in the test environment (used to validate historical wheels). Linux verification is not claimed on this basis.
+`git diff --check` passed, and scans of generic skills for legacy task- or cluster-specific strings returned zero matches.
+No new images were built, no remote deployments were performed, no compute resources were requested, and no models were invoked.
 
-每一批只报告：改了什么、去掉了哪些特例、保留了什么兼容、验证了什么、
-哪些仍未完成。实验结果、任务复现、平台可用性分别验收。
+Each batch reports strictly: what changed, which special cases were eliminated, what compatibility was retained, what was verified,
+and what remains unfinished. Experimental results, task reproduction, and platform usability are accepted independently.
 
-## 尚在承担的历史兼容成本
+## Remaining Historical Compatibility Costs
 
-| 路径 | 是否仍影响新运行 | 下一步 |
+| Path | Still Affects New Runs? | Next Step |
 |---|---|---|
-| `EvalBroker.__post_init__`无条件resolve旧policy | 是，当前现代评测也进入初始化兼容路径 | 现代EvaluationBackend直接承担候选与投影契约；旧profile明确走legacy桥，不自动识别 |
-| `runner.main.select_loop_mode`缺声明回退host_orchestrated | 配置产品入口强制agent_owned，但旧直接runner调用仍可进入 | 正式默认只用Agent路径；Host循环显式隔离成legacy入口 |
-| `extra.train_image`与`lease_images.train`并存 | 是，任务适配器仍读取旧字段 | 在装配边界规范化并查冲突，适配器读取同一公开角色配置 |
-| TaskSetup访问Host/Broker私有字段 | 是 | 补公开状态/服务接口，再迁移插件调用，不给每个任务增加新Host入口 |
-| 旧workspace/native checkpoint/snapshot恢复 | 仅显式恢复时进入，但代码仍在包内 | 保留旧证据，隔离迁移读取和当前runtime恢复；不承诺旧运行已通过新代码恢复验收 |
-| 老launcher、Host close-loop脚本 | 非`multivac-rsi-run`默认入口，但仍可直接执行 | 列清调用者和保留用途，标记legacy，逐步退出发行入口 |
-| 多任务分支cherry-pick公共代码 | 开发/发布负担，非Agent研究环节 | 平台只在公共分支整合，旧任务分支保留证据；不继续盲目同步旧迁移代码 |
-
-已经删除的镜像常量和CLI替换helper没有新增兼容alias。第一批将任务policy移到
-adapter目录只是明确边界，不能宣称历史兼容已清零。下一批优先收敛配置权威
-来源和正式会话入口，再消除现代评测对旧policy的依赖。
-
-## 第二批：直接删除，不建立兼容入口
-
-- 删除`InnerLoop`、`KernelCycleImprover`、Host续轮提示实现、旧递归包装、旧
-  `iteration_session`和`legacy_improve`；正式入口仅运行Agent-owned会话。
-- 删除旧policy、ScoreBackend注册表、answer-session评分及历史closing格式。
-  Broker必须绑定显式EvaluationBackend或现代EvaluationAdapter；保留权限过滤、
-  Monitor、候选冻结及由Agent提交的最终选择。
-- 删除旧workspace collector恢复、历史评测Python源码重载与具名旧Formal挂载。
-  当前恢复要求原生checkpoint、完整记录的workspace绑定和相同评测器身份。
-- 当前resume manifest和Broker状态为v2；旧格式直接拒绝，不自动转换。
-- 取消旧进度镜像和旧CLI循环开关。进度只写`.rsi_iteration_status.json`；配置运行
-  的权威进度仍经Gate读取，Agent决定续轮。
-- 删除`extra.train_image`兼容读取；三个训练任务配置与适配器已同步使用
-  `extra.lease_images.train`。旧字段在资源分配前拒绝。
-- 删除只服务旧路径的launcher、smoke脚本及测试用例。抽象ThreeBlockKernel、
-  TargetScope、Monitor、公共Compute和当前多worker递归配置仍保留。
-- 从干净源码离线重建Docker构建用wheel，检查被删除模块不存在且关键源码
-  与仓库一致。Dockerfile不再内置PJLab代理地址。没有构建/部署镜像或实跑。
-
-已有实验目录、原始数据、权重和Git历史不作清理。这些文件不是平台运行兼容
-功能；本次不会让旧运行通过新代码续跑。
-
-下一步是任务插件的公共服务接口与配置装配收敛，不再投入旧格式迁移。
-
-第二批验证：完整本地回归1374 passed、69 skipped（Windows平台能力和未安装
-的Godel可选依赖），1条tar解包的上游弃用警告。随后移除最后的孤立包装代码、
-修正当前说明并重建包，受影响的任务/入口/配置/发布包检查128 passed。
-当前四份启动示例全部RunConfig.check通过。已新增旧resume manifest和旧Broker
-状态拒绝测试，以及wheel不存在退休模块/关键源码一致性测试。不据此宣称真实
-GPU或论文任务验收通过；实跑保持暂停。
-
-## 第四批：五任务启动配置与参数检查
-
-补入AI4AI和AAR标准RunConfig，明确历史部署来源、待核验资产和AAR judge映射
-差异。五任务与ARC本地示例通过结构和TaskSetup/DriverService参数检查，不将
-这些检查当作后端、资产、预算或研究验收。
-
-新增显式`--check-plugins`：导入受信任factory并检查Python签名，不调用构造器
-和Hook；普通`--check`继续不导入插件。运行启动在创建算力后端之前检查同一
-参数契约，缺失/未知关键字不会先创建后端。不添加任务名分支或旧接口兼容。
-
-完整回归首次为1377 passed、69 skipped、1 failed；唯一失败是旧测试要求算力
-插件先加载。按新的提前参数检查顺序修正断言后，相关入口/算力/包契约38项通过。
-源码未因这个断言调整。wheel从干净源码离线构建，diff检查通过。实跑仍暂停，
-没有资源申请、模型调用或远端部署。
-
-## 第五批：Agent最终选择与会话收尾
-
-删除`request_final`默认选择最后候选的行为，要求明确的字符串attempt_id；CLI
-同步要求`--attempt-id`。安全进度提供selected_attempt_id，读取或发布选择不
-把反馈标为已读。删除旧prompt-only continuation helper和stop=None的死分支。
-
-Broker仍限制新评测次数；到达上限但未选择时，Runner继续遵循Agent写出的
-continuation，允许反馈比较和最终选择，不生成Host提示或新增评测额度。
-主动停止但未选择返回selection_missing；Driver失败优先于次数达标判断。
-时间/总预算截止照常停止，Runner通过Gate核验选择后才允许报告成功。
-
-新增真实Broker+冻结产物的本地协议测试：两次评测后第三次提交被拒绝，Agent
-作者的第三个会话步骤选择第一轮产物，工作区修改不影响其内容。这是脚本Harness
-协议证据，不是模型自主研究或论文验收。失败/超时/缺选择路径也有检查。
-当前完整本地回归1385 passed、69 skipped、1条既有tar解包弃用警告。wheel离线
-重建，diff检查通过。未运行训练、模型API、集群任务或部署镜像。
-
-## 第六批：统一评测回执边界（2026-10-12）
-
-公共validate_evaluation_receipt核验回执类型、声明的协议指纹、冻结候选摘要、
-全部声明指标、有限数值和JSON内容，返回不可变副本。同步Adapter和原生异步
-Backend在Broker中使用同一验证；线程桥执行及已完成回执恢复也检查其相应契约。
-原生后端声明completed不等于回执可接受。恢复的未完成候选/reference读取回执
-时重新经过当前配置验证。
-
-Broker深度冻结目标，向factory/评分器传递独立JSON副本；线程桥用执行前的
-不可变目标验证回执，避免插件修改自己的副本后同时修改验证依据。同步调用
-现在也具有Host生成的execution_context。命令包装器不替换显式给出的空/错误
-身份，失败后清空当前receipt。没有给任务或评测库增加Kernel分支。
-
-删除无人调用的restore_completed_code_attempt，关闭直接注入dataset_scores的
-旧路径；当前候选、句柄和回执恢复保留。更新插件接入说明和wheel源码一致性检查。
-新增17项边界用例，覆盖同步错误身份/类型/指标、原生候选和reference错误协议、
-恢复、插件修改配置、线程桥修改验证依据、命令显式错误身份和旧回执清空。
-最终完整回归1402 passed、69 skipped、1条既有tar解包弃用警告。没有实跑或部署。
-
-未声明身份的独立后端调用只验证已知部分，不作为固定协议验收证据。当前仍需
-核验五任务真实资产与环境、实际库接入、Agent实跑闭环、隔离、全量预算与多层RSI。
-
-## 第七批：启动能力协商与配置ownership（2026-10-12）
-
-修正配置层残留：EvaluationConfig、RunIntent只接受agent_owned，缺省值和
-TaskPackage编译缺省值也统一为Agent；旧Host及混合ownership在配置加载时拒绝。
-任务索引的ownership指向当前设计，旧证据分类保存在historical_evidence_ownership，
-当前五项验收均明确标为pending。索引检查器按实际行数报告，不写死五项。
-
-EvaluationBackend注册装配与Broker直接绑定共用能力协商，声明必须提供完整
-生命周期方法和类型正确、不可变的capabilities。配置错误的操作名称/重复要求/
-错误类型/API版本在构造插件前拒绝。async模式自动要求asynchronous，Agent的
-异步请求不能绕过同步声明；直接同步scorer不能满足生命周期要求。Broker不支持
-的反馈模式在绑定时拒绝。声明有效不代表实际环境能力已经得到独立验证。
-
-移除modality的三项固定枚举，接受用户非空标签，并由后端支持集合协商；新增
-simulation测试确认无需修改Kernel接入自定义领域，同时拒绝未声明支持的模态。
-没有增加任务、模型、库或集群名称分支，也没有新增旧模式兼容。
-
-新增34项能力/配置边界检查；最终完整本地回归1436 passed、69 skipped、1条既有
-tar解包弃用警告。六份启动示例通过结构与插件参数检查，任务索引检查通过。
-wheel从干净源码离线构建。实跑仍暂停，没有资源申请、模型请求或远端部署。
-
-## 第八批：评测观察契约与候选库选择（2026-10-12）
-
-统一验证后端句柄、status/wait/cancel观察与用量。无效观察保留待执行任务；
-resume只能附着原句柄，终态不得回退或变更。取消按协商能力执行。组合评测
-观察超时继续等待原任务，修复超时被误判为组件失败的问题；组件配置冻结并
-共用回执验证，没有新增任务或库专属分支。
-
-新增27项观察边界检查、8项可复用后端一致性检查及1项组合等待回归。参考
-fixture运行受控CPU子进程，验证取消、恢复与等待不重复评分，不调用模型。
-从干净源码重建wheel；完整本地回归1472 passed、69 skipped、1条既有tar
-解包弃用警告。尚未验证真实库、模型或跨进程运行恢复。
-
-新增OPEN_SOURCE_ADAPTER_CANDIDATES.md，比较训练、推理和评测候选，明确
-镜像与适配器的分工、环境冲突、选择阶段及验收顺序。训练公共插件尚未实现。
-接下来由用户选择首批库，然后测试适配；没有资源申请、实跑或远端部署。
-
-## 第九批：选定lm-eval插件的配置适配（2026-10-12）
-
-用户已选择LlamaFactory + vLLM + lm-evaluation-harness。核对官方v0.4.9.2
-CLI后，在lm-eval插件内补齐samples、gen_kwargs、include_path、模板、device与
-system_instruction。原生配置拒绝未知字段、非法类型和采样冲突；model_args
-使用官方JSON格式并绑定提交候选，只展开生成的占位符位置，保留路径和生成
-参数中的字面逗号、引号和花括号。自定义任务目录按配置摘要在评分前后核验，
-显式samples要求对应实际题数，回执记录请求索引。题数不作为数据身份认证。
-
-新增39项配置/身份边界检查及8项lm-eval原生结果格式的公共生命周期一致性
-检查；后者使用受控CPU子进程，不导入lm_eval或调用模型。wheel从干净源码
-重建，源码一致性检查增加lm-eval插件；完整回归1519 passed、69 skipped、
-1条既有tar解包弃用警告。所有库专属变化都在插件内，没有任务专属Kernel分支。
-
-这不是三库组合验收。当前image字段本身不启动容器，仍需配置解释器所在
-执行环境；统一镜像执行装配、TrainingAdapter与推理装配待继续实现。没有
-安装候选库、申请GPU、调用模型或部署；五项复现验收仍pending。
-
-## 第十批：配置化Compute评测执行（2026-10-12）
-
-新增公共ComputeEvaluationAdapter，显式execution配置把同步评分插件装配到
-Host注入的ComputeAdapter：申请HEVAL资源、等待、传输冻结候选/资产/平台
-源码、worker内装配评分器、取回回执与释放。command/lm-eval/Inspect使用同一
-装配 helper，用户同步评分插件也可复用；没有任务或调度器名称分支。worker
-仅得到配置和文件，不得到Host context。平台源码摘要必须由配置绑定；输入
-评分前后核验，自定义资产通过名称绑定worker路径，不沿用Host解释器路径。
-
-资源就绪观察超时/临时观察失败继续等待原租约，配置的总就绪期限耗尽才退出。
-已开始的评分不自动重提。释放失败不能发布分数。线程桥可保存评分器usage()
-的实际用量，包括失败评分已获得的用量，完成恢复保留原用量；未知仍为null。
-当前状态明确要求measured_usage字段，不加入旧格式兼容。
-
-新增23项配置与真实CPU端到端检查，涵盖command/lm-eval结果解析、受控原生
-CLI参数路径、完成恢复不重评分、评分失败、候选/资产修改、释放失败、缺少
-context、非法资源/角色/配置，以及就绪观察失败和配置期限。CLI是协议fixture，
-没有实际lm_eval模型调用。wheel从干净源码重建；完整回归1542 passed、
-69 skipped、1条既有tar解包弃用警告。添加CONFIGURED_COMPUTE_EVALUATION
-配置/边界文档。源码一致性检查包含新执行模块。
-
-LocalProcessBackend无隔离、忽略镜像标签；本轮不证明实际镜像或远端隔离。
-未申请GPU、安装候选库、调用模型或远端部署。TrainingAdapter、推理装配、
-三库真实组合和五项任务仍待验收，后续继续在公共接口与插件层实现。
-
-## 第十一批：公共训练计划与LlamaFactory初版（2026-10-12）
-
-新增TrainingCapabilities/TrainingAdapter/TrainingPlan及training注册装配。
-不可变计划绑定ArtifactRef、recipe、命令、环境、依赖、TRAIN资源与执行器摘要；
-TrainService.run_plan复用原有ComputeClient、Gateway、预算和ArtifactStore。
-worker校验输入与依赖版本，绑定实际路径、执行并收集输出，候选保存来源与
-计划摘要。资源等待抽为Compute公共readiness函数，训练和评测共用观察/期限
-语义，不增加调度器或研究循环。env仍经过Gateway，不能绕过策略注入变量。
-
-LlamaFactory插件核对官方CLI的模块入口和JSON文件参数，只声明SFT/DPO全参。
-模型/数据/输出路径与训练开关由插件绑定，train再次核验，拒绝手工重绑计划；
-检查数据注册表和完整权重文件结构，不把LoRA adapter文件作为完整模型。
-源码、CLI与结果规则留在插件，Kernel无模型、任务或训练库研究分支。
-
-新增13项真实CPU进程的协议检查，包括两种recipe请求、输入冻结、非法recipe、
-执行失败释放、fixed_recipe拒绝任意计划、手工重绑拒绝、观察超时复用资源以及
-部分LoRA输出拒绝。fixture元数据和文件只供测试，不代表真实LlamaFactory训练。
-wheel从干净源码重建并增加新模块源码一致性检查；完整回归1555 passed、
-69 skipped、1条既有tar解包弃用警告。配置/契约见CONFIGURED_TRAINING_ADAPTERS。
-
-本版仍为同步Host装配API，尚未接入统一启动配置或Agent CLI；可修改recipe
-字段范围、异步状态/恢复和完整Monitor训练回执需后续实现。没有GPU、模型、
-候选库安装或远端部署；三库实际组合与五项复现验收保持pending。
-
-## 第十二批：配置化recipe修改权限（2026-10-12）
-
-新增公共TrainingRecipePolicy，冻结启动前base_recipe和mutable_fields。编译
-请求只接受JSON pointer改动，按解码的字段路径段授权；拒绝越权字段、父对象
-替换绕过叶权限、父/子冲突和非有限值，缺省无可改字段。计划绑定policy摘要、
-实际改动和请求的模型/数据身份，复核插件返回的计划与能力声明。不在Kernel
-枚举训练库参数名。完整Agent入口及模型/数据修改范围仍需后续装配。
-
-强化训练计划ArtifactRef/metadata形状；LlamaFactory执行时重新核验数据注册表，
-不能通过手工构造recipe绕过prepare。同步注册装配拒绝声明异步/运行恢复的
-插件，避免传递未实现的能力。新增11项公共权限检查及1项数据声明绕过检查。
-
-完整回归发现既有Driver身份拒绝测试出现Windows ConnectionAbortedError：
-代理尚未读完已认证、长度有效且有上界的正文即返回400并关闭。修正为先消费
-这个已验证frame再拒绝身份；不改变未授权/非法长度的早期拒绝，不转发上游。
-既有身份/重试/预算检查通过，没有新增模型调用。wheel从干净源码重建，并
-将driver_proxy加入源码一致性检查。最终完整回归1567 passed、69 skipped、
-1条既有tar解包弃用警告。没有GPU、模型、环境安装或远端部署。
-
-这仍是Host端公共编译与协议证据，未宣称Agent训练闭环、三库组合或五任务
-已经验收。下一步继续统一启动配置、Agent操作绑定及训练生命周期。
-
-## 第十三批：配置化Agent训练入口（2026-10-12）
-
-统一run_config新增training装配：在Agent开始前冻结模型/固定资产、绑定recipe
-权限和提交工作区。Agent通过Gate的train.describe/submit/status/wait及同名CLI
-操作，异步请求由公共TrainingAction执行；Host不生成数据或下一轮研究决策。
-入口与现有TaskAction并存，不替换其他任务的操作。Actor不能提交任意计划、
-资源、镜像或Host模型路径；只接受工作区相对请求文件、数据路径与授权改动。
-
-必须提供稳定request_id，同一ID只复用完全相同输入；变更数据后同ID拒绝。
-观察超时保持原任务，不重提。可配置选择本运行内完成训练的base_job_id，
-绑定父候选并沿用其权重，不修改Driver。源目录禁止越界/链接，冻结制品按
-配置检查大小；不宣称恶意并发写入或存储配额已有操作系统级保证。
-
-成功/失败写入Monitor和状态证据，公开失败无任意stderr；服务按计划保留
-租约回执，库产物校验失败后仍返回已知用量。Host关闭时排空已授权训练后
-释放资源。运行/终态恢复暂未实现，正式resume入口拒绝配置训练的恢复。
-结果只返回制品引用，不向Agent目录自动发布权重或代其提交评测。
-
-新增12项通过的本地检查及1项因Windows链接权限跳过的检查，涵盖真实CLI/
-认证TCP Gate、两项请求、幂等/变更拒绝、权限和Host研究请求拒绝、失败用量、
-启动前绑定、授权模型来源和观察超时。生产库与模型均未运行，fixture只是
-CPU协议证据。wheel从干净源码重建，新增模块与Host/Gate/CLI进入源码一致性
-检查；完整回归1579 passed、70 skipped、1条既有tar解包弃用警告。
-
-下一步继续安全制品到评测的提交、推理/serve装配与训练恢复。没有GPU、真实
-Agent/模型调用、候选库安装或远端部署；三库组合与五项协议仍待验收。
-
-## 第十四批：归属核验后的训练产物评测提交（2026-10-12）
-
-新增CandidateArtifactBinding可信服务端授予类型，Broker先核验源摘要/大小，
-在自己的制品存储中重新冻结并复核，再进入共同的kind、预算、Monitor元数据/
-反作弊、异步评分、回执验证和反馈路径。网络请求不能直接指定原始制品引用或
-替换绑定路径。Monitor不伪造Agent文件系统路径，来源保存在候选provenance。
-训练与评测可使用不同制品存储，不把存储局部ID当作全局可解析身份。
-
-Agent新增train.evaluate：只选择当前运行中完成的训练job、稳定attempt_id与
-自己的提交理由/修改对象。插件声明可用于评测的产物表示，异步目标不兼容时
-拒绝；重复请求只观察同一attempt，身份不允许换任务或元数据。提交未确认时
-不自动重提，训练和评分均不自动选择候选或发起下一轮。权重不写入Agent可
-修改目录，使用私有冻结副本执行评测，Driver仍独立。
-
-新增6项本地检查：实际CLI的两项训练、两项固定评测、反馈读取和明确最终选择；
-未知任务拒绝、身份重绑拒绝、原始引用拒绝、源篡改及冻结期间变化拒绝。评分
-仅为受控CPU协议fixture，不是模型指标或真实LLM Agent研究。wheel从干净源码
-重建并增加candidate模块一致性检查。完整回归1585 passed、70 skipped、
-1条既有tar解包弃用警告。未申请GPU、调用模型、安装库或部署远端。
-
-真实库/模型兼容性、vLLM推理装配、训练恢复、远端隔离和五项固定协议仍待验收。
-本轮不缩小平台总目标，也不把脚本式通路检查作为真实Agent自主研究验收。
-
-## 第十五批：Target批量推理插件初版（2026-10-12）
-
-新增InferenceAdapter/InferenceCapabilities与inference注册装配，vLLM插件负责
-引擎/采样配置、版本核验、输入身份及原生输出解析。InferService复用现有
-INFER角色、预算、资源执行与制品收集，补齐CPU/内存/磁盘/GPU内存、解释器和
-env配置，共用资源readiness观察机制。没有Driver重绑或训练库/任务研究分支。
-
-文本batch只接收唯一ID与prompt，模型/tokenizer取提交checkpoint；worker
-前后校验模型/items与依赖，检查原始prompt顺序及完成项数。Host再核验模型/
-输入/协议身份、ID、文本和已测token计数，错误结果不返回为成功。同步batch
-接口拒绝异步/serving能力声明，不把batch当作长期服务或VLM支持。
-
-新增11项CPU协议检查，使用明确的vLLM模块/metadata fixture，覆盖实际进程、
-配置/输入拒绝、版本不符、模型修改、prompt顺序、非法文本与资源释放。没有
-实际vLLM或模型调用。wheel从干净源码重建并扩展源码一致性检查；完整回归
-1596 passed、70 skipped、1条既有tar解包弃用警告。文档见
-CONFIGURED_INFERENCE_ADAPTERS.md。
-
-现仅Host端接口，尚未接Agent推理CLI、配置化serve和恢复；实际镜像/模型兼容、
-三库模型闭环及五项协议仍pending。未申请GPU、安装库或部署远端。
-
-## 第十六批：复制时执行制品内容字节上限（2026-10-12）
-
-检查发现训练请求/data大小限制此前在完整复制后检查，可能先写入超量临时
-数据。ArtifactStore.add_path新增max_bytes，文件树共享剩余内容字节预算，
-读取时检查、超量数据不写入。POSIX复用descriptor无链接遍历，其他环境使用
-有链接/类型检查的便携复制。训练请求/data快照接入同一复制预算，不给库或
-任务增加特殊处理。
-
-失败清理验证临时目录仍在制品存储内，只回收本次未注册快照；只读文件/目录
-不会阻止回收。上限内快照保留原有内容身份，不加入旧格式兼容。内容字节
-上限不覆盖文件数、目录元数据或文件系统块配额，Windows便携路径也不宣称
-与POSIX descriptor同等的恶意并发路径替换隔离。
-
-新增11项制品边界检查和1项训练入口检查，覆盖恰好上限、跨文件累计、源增长、
-写入预算、部分清理、只读清理、非法/零上限以及拒绝前不创建训练任务。wheel
-从干净源码重建，源码一致性增加artifacts模块；完整回归1608 passed、
-70 skipped、1条既有tar解包弃用警告。没有GPU、模型、环境安装或远端部署。
-
-Agent推理入口、serving、恢复、真实模型/镜像与五项复现仍待继续实现和验收。
-
-## 第十七批：配置化Agent推理请求与训练模型交接（2026-10-12）
-
-正式运行配置增加inference，绑定插件环境、固定模型名称/摘要、可选本次训练
-输出来源、输入目录和并行/字节限制。Agent经infer describe/submit/status/wait
-提交请求；只选择模型名称和输入文件，不能重绑镜像、引擎、资源或Driver。
-CandidateCatalog允许可信启动装配自定义来源解析器，公共机制不按库或任务
-决定模型选择；已完成训练模型来源由TrainingAction核验归属与制品。
-
-训练与推理共用workspace_inputs快照。OperationJobs提供固定ID、异步状态、
-Monitor、有限观察等待及关闭排空；同一绑定重复提交只观察原执行，观察超时
-不重发。插件结果必须为对象且不能覆盖公共状态/身份字段。没有Host自主续轮。
-
-CPU协议检查覆盖实际CLI/Gate、输入与环境边界、重复请求、公共状态不可伪造、
-启动绑定，以及Agent请求训练后选择完成权重进行推理的模型摘要交接。使用
-明确的LlamaFactory/vLLM替身，不声称真实模型兼容或科研效果。
-
-当前恢复明确拒绝配置训练/推理作业，尚无运行中或终态恢复；推理失败的用量
-记账在Gateway，但公共失败回执投影仍待补齐。结果字节上限在插件投影后检查，
-不是流式内存限制。serve、多模态、真实三库闭环、五项协议与N层RSI仍未验收。
-本轮没有申请GPU、安装库、调用模型或部署远端。干净源码重建wheel，扩展包
-源码契约；完整回归1625 passed、70 skipped、1条既有tar解包弃用警告。
-首次回归因运行期间编辑源码触发冻结摘要校验失败，固定源码后重跑全套通过。
-
-## 第十八批：失败推理的请求级资源证据（2026-10-12）
-
-InferService新增隔离回执作用域，在Compute.release边界保存本次操作的实际
-回执。插件命令、输出结构校验、传输或结果解析失败后，Agent仍能读取已发生
-用量与释放状态；失败不返回有效预测或制品，不把异常文本公开。没有新增库名
-分支、模型摘要共享回执缓存或二次扣费。
-
-ReceiptCapture共用Compute契约：同一租约重复释放不重复累计；多租约
-时长求和、峰值取最大，任一缺失测量使汇总字段未知。申请前拒绝为usage=null
-和空回执；释放失败没有回执时也不声称零消耗。Gateway账本保持权威。
-
-OperationJobs允许可信装配提供失败投影，沿用公共状态/身份不可覆盖的约束。
-Agent结果和state.json保留完整回执与null。Monitor原有列表投影会截断嵌套
-对象，因此资源证据改为逐条释放事件，终态记录汇总；不扩大敏感数据可见范围。
-
-新增检查覆盖请求级回执隔离、重复释放、未知聚合、命令/校验/解析/传输失败、
-申请前拒绝、私有诊断不泄漏以及失败投影不能伪造成功。CPU协议fixture不证明
-真实vLLM、模型、镜像或科研任务通过。恢复、serve与五项验收保持待完成。
-本轮仍未安装库、申请算力或部署远端。干净源码重建wheel并扩展包契约；
-完整回归1633 passed、70 skipped、1条既有tar解包弃用警告。
-
-下一步统一训练回执作用域，移除按plan摘要共享的失败回执查询，避免相同计划
-的独立请求互相覆盖；随后实现新运行时的研究作业恢复契约。现有Agent会话/
-工作区恢复不等于训练或推理作业已恢复，不能直接放开resume入口。
-
-## 第十九批：训练与推理共用请求级回执（2026-10-12）
-
-TrainService改为与InferService相同的隔离回执作用域，删除plan摘要到回执的
-共享缓存和receipt_for_plan查询。TrainingAction从当前作用域取得成功或失败
-用量，保留逐租约回执与Monitor释放事件；计划内容身份不再当作执行身份。
-同一个计划可由Agent以不同请求ID执行，某次执行前失败不会继承之前的消耗。
-
-训练终态、候选、用量与回执在同一锁内发布，避免观察者先看到完成后再补账。
-未知用量保持null；Gateway仍负责累计记账，展示层不再次扣费。没有库、任务
-或算力接口分支，也没有Host自主重跑与旧回执路径兼容。
-
-新增检查复用完全相同的typed plan，依次成功、执行前拒绝、再次成功，核对
-失败空回执、不同租约及先前状态不被覆盖；另核对输出校验失败的Monitor释放
-事件与公开回执一致。训练、推理、制品评测交接的定向检查通过；干净源码重建
-wheel，完整回归1635 passed、70 skipped、1条既有tar解包弃用警告。
-本轮未安装库、申请GPU、调用模型或部署远端。
-
-恢复审查确认：当前Compute只有保留工作区重建能力，尚无研究执行接回契约；
-Agent会话恢复也不包含训练/推理作业。下一步需要持久化操作输入/权限/模型
-来源与执行身份、终态制品核验、运行中执行接回能力声明和恢复后的预算去重。
-暂时不能放开resume拒绝；不能通过重新执行原命令来冒充恢复。
-
-## 第二十批：执行前作业清单与冷读制品核验（2026-10-12）
-
-公共OperationEvidence独占发布Host私有manifest，在实际执行前绑定请求ID、
-语义binding、启动配置/运行权限摘要、payload和typed输入制品。训练保留完整
-计划及父候选，推理保留选定模型；状态和Monitor提交事件记录清单摘要，Agent
-只见摘要。已有清单但无登记结果不允许覆盖重跑，超限在执行前拒绝；上限由
-max_manifest_bytes配置。没有任务名或库名分支，没有旧实验清单兼容。
-
-fresh-reader核验摘要、操作类型、启动授权及所有保留输入。ArtifactStore冷读
-支持安全的嵌套文件名，热读/冷读均复核类型、大小、内容和无链接边界，避免
-恢复时错误接受目录或链接。工作区后续修改不改变冻结请求。私有清单fsync
-不等于已完成的文件系统事务或掉电恢复协议，正式resume仍拒绝研究作业。
-
-新增检查覆盖新的读取器、工作区变化、配置/清单/输入篡改、已有未登记清单
-不重发、字节限制、错误制品元数据及嵌套文件名；CLI检查核对真实保存的训练
-计划和推理模型声明。定向90项通过、3项跳过；完整回归1647 passed、71 skipped、
-1条既有tar解包弃用警告。wheel从干净源码重建，包契约包含新模块。
-没有模型、GPU、依赖安装或远端部署。
-
-恢复契约与剩余证据见RESEARCH_OPERATION_RECOVERY.md：下一步保存申请/
-执行身份和终态证据，恢复typed计划/候选及评测handoff，再接入显式后端
-attach/observe/get/release和累计预算核验。当前清单不代表作业恢复已可用。
-
-## 第二十一批：封存终态与Host层已完成作业恢复（2026-10-12）
-
-公共OperationEvidence增加不可覆盖的终态文件，绑定原清单、结果及typed输出
-制品。state与Monitor结束事件记录terminal_sha256；max_terminal_bytes可配置，
-默认8388608。证据发布失败不先显示成功，状态为unresolved、不自动重发。
-
-Host层可显式恢复已封存的训练/推理作业。先核验所有清单、状态、输入/输出、
-回执与Ledger结算，再安装注册表；任何未完成、缺失或冲突记录均拒绝。训练
-恢复typed plan，核验执行器、recipe权限、能力和候选/父版本来源；推理复核
-授权模型来源，通过新project_artifact插件接口解析保留输出，不调用run或构造
-虚假的执行回执。原请求ID、候选和结果身份不变，重复提交只观察原终态。
-
-Ledger核验识别正式资源结算，不让随后诊断覆盖回执，并检查汇总用量。检查
-发现Gateway重复release原先丢失已测usage，现保留第一次结算的原回执；重复
-释放不再次记账。没有按库或任务处理失败、恢复或研究决策。
-
-CPU协议检查通过新Host/ArtifactStore和实际CLI验证成功/失败训练与推理恢复、
-原候选、预算起始时间、重复请求无新租约，以及异常结果/制品/账本、未完成
-状态拒绝。另检查发布失败为unresolved、基础设施失败的原结算可恢复。定向
-恢复/异常/推理检查32项通过；完整回归1659 passed、71 skipped、1条既有tar
-解包弃用警告。wheel从干净源码重建，源码契约涵盖Gateway回执修复。
-
-正式native resume仍拒绝配置研究作业，联合启动预检查、Agent会话、模型目录、
-评测handoff及Driver绑定尚未装配，不能因Host层API通过而放开。运行中作业
-接回仍需后端契约；五项复现均未验收。本轮没有模型、GPU、安装或远端部署。
-
-## 第二十二批：启动来源和评测交接的恢复装配（2026-10-12）
-
-新增公共startup_sources，配置factory冻结模型/固定asset引用并保留推理模型
-Candidate身份。Host恢复使用原输入引用和目录，不再重读live source；原模型
-文件被移除仍可读取原结果，模型ID保持不变。启动绑定必须完整且配置/摘要
-一致，不提供旧来源格式或路径重导入兜底。
-
-新增公共EvaluationHandoffs，转交Broker前独占持久化意图与候选，确认后封存
-ack。TrainingAction删除原内存/汇总文件缓存路径；恢复校验训练归属并根据
-Broker新submission_identity接口核对来源及方法元数据，原确认丢失只观察原
-attempt，不重发或再评分。未确认保持unresolved，已确认但Broker缺失/冲突
-拒绝。ack确认与评分完成含义分开，最终候选选择仍由Agent请求。
-
-检查还发现空Broker会话此前没有初始state，首轮评测前中断不能恢复。现在
-首次初始化持久化空状态，已有状态要求显式resume，禁止重新初始化覆盖。
-没有任务名分支、Host自主研究重跑或旧实验格式兼容。
-
-新增检查覆盖startup来源移除、配置factory/新Host/CLI恢复、启动身份冲突、
-已确认及确认丢失的原评测恢复、未知确认不重发、Broker元数据冲突拒绝。
-相关恢复/原native路径定向32项通过、1项跳过。wheel从干净源码重建，完整
-回归1670 passed、71 skipped、1条既有tar解包弃用警告。
-正式native联合预检查仍未装配，运行中接回和五项验收未完成。
-本轮没有模型/GPU实跑、依赖安装或远端部署。
-
-## 第二十三批：正式native终态研究恢复与启动预检查（2026-10-12）
-
-删除配置training/inference时的统一resume拒绝，接入read-only研究预检查。
-后端构造/新Agent worker申请前核验原启动来源、typed计划与权限、所有研究
-终态/制品、原预算start与结算，以及交接和Broker冻结候选。共享原恢复验证器，
-不另写宽松的检查路径。未完成、缺失、篡改或身份冲突不授权重新执行。
-
-Broker新增Host专用checkpoint绑定与静态提交身份核验，交接保存实际位置和
-协议摘要，不假定所有用户环境使用同一checkpoint目录。worker就绪后再次
-恢复和校验Broker、模型目录、训练/推理注册表及原交接，之后才进入原native
-会话。确认丢失只观察/确认原提交，原反馈、候选和预算期限不变。最终选择
-仍是显式Agent请求，没有Host自主迭代、任务名分支或旧格式兼容。
-
-正式入口CPU检查覆盖完整训练/评测/中断/恢复反馈/明确最终选择、训练产物
-推理恢复及确认丢失恢复；未完成状态、交接冲突、训练输入和Broker候选篡改
-在后端构造前拒绝。相关native/交接路径定向32项通过、1项跳过。源码冻结后
-重建wheel，完整回归1677 passed、71 skipped、1条既有tar解包弃用警告。
-
-执行中作业接回、申请确认前中断与受管Driver重建仍拒绝，须补齐后端契约。
-真实Agent、库/模型/镜像、物理隔离和五项科研验收仍未完成；本轮未实跑模型、
-申请GPU、安装库或部署远端。
-
-## 第二十四批：可选算力执行身份与原命令观察（2026-10-12）
-
-新增库/调度器无关的ExecutionRequest/Handle/Observation和
-ExecutionTrackingBackend契约。Capabilities显式声明tracked_executions；不支持
-的后端拒绝该接口，不用同步exec伪装。Gateway/ComputeClient沿用租约授权、
-策略env和超时，固定ID绑定输入，观察保留原执行身份；确认不明只lookup。
-未完成执行与新tracked命令/同步exec不能重叠，终态不能变回running。
-
-Host-only checkpoint不含命令/env，跟踪器可按同backend/resource重建只读观察。
-它还不是租约接回或正式执行中恢复；训练/推理未切换，原resume拒绝保持有效。
-下阶段需持久化申请和资源绑定、后端attach、原时钟与预算核验及服务结果收集。
-
-真实CPU子进程conformance通过计数文件核对确认丢失/新跟踪器观察时只执行
-一次，覆盖观察失败、输入/handle冲突、重叠拒绝、角色边界和checkpoint隐私。
-相关Backend/现有恢复路径40项通过；另一接口/配置组36项通过。干净源码重建
-wheel，完整回归1682 passed、71 skipped、1条既有tar解包弃用警告。
-本轮没有模型/GPU、环境安装或远端部署。
-
-## 第二十五批：原租约接回接口与约束（2026-10-12）
-
-新增可选 ResourceRetentionBackend 契约和 Host-only 租约 checkpoint/restore。
-按原任务、run、backend、资源 handle 和权限摘要接回；期限扣除中断时间，
-时钟倒退、已结算账本、冲突 checkpoint 和非法执行摘要拒绝。
-不新增任务名分支、Host研究循环或旧格式兼容。checkpoint不包含命令/env。
-
-CPU fixture 使用同一后端服务中的原子进程，核对新Gateway观察同一命令、
-执行计数为1、原期限和重复释放收据。它不证明生产后端的跨进程持久化或
-旧控制器隔离。自动保存申请/状态事务、训练/推理接回和正式运行中恢复仍待做。
-本批没有模型/GPU实验、环境安装或远端部署。
-源码冻结后从干净目录重建wheel，完整回归1702 passed、71 skipped；
-仅有既有tar解包弃用警告。保留用户已有uv.lock，不将其纳入本批提交。
-
-## 第二十六批：算力原申请与执行意图持久化（2026-10-12）
-
-Host私有control/compute_leases保存不可覆盖的申请/资源/执行身份记录，Ledger
-保存摘要与序号。tracked命令prepare、落盘后才begin；确认丢失按原ID观察。
-恢复核对原RunAuthority、整条链与原申请，缺失/篡改/未提交记录拒绝，不退回旧
-记录重发。同步命令/session中断和provision确认丢失明确保留unresolved。
-
-配置仅增加TaskSpec.extra.compute_retention.max_checkpoint_bytes；没有任务名
-分支、Host研究循环或旧实验格式兼容。相同状态轮询不会反复保存；单记录超限
-或发布失败阻止继续执行。接口仍是Host-only Python API，Agent不能读控制目录。
-同一服务CPU fixture验证自动记录、启动确认丢失、单次执行与账本/目录权限。
-共用根账本时按RunAuthority隔离资源索引，另有多执行域、超限和孤立记录测试。
-生产后端持久化/fencing、释放确认、训练/推理接回与真实五任务验收仍未完成。
-相关算力证据与执行契约39项通过，现有Gateway/Host/预算组55项通过。
-最终冻结源码重建wheel，完整回归1716 passed、71 skipped、1条既有tar警告。
-本轮没有启动模型/API/GPU实验、安装库或远端部署。
-
-## 第二十七批：训练/推理共用命令收集路径（2026-10-12）
-
-TaskSpec.extra.service_execution显式配置train/infer的sync或tracked模式，默认
-sync；未支持tracked的算力后端在Host启动/资源申请前拒绝，不静默回退。
-训练计划、脚本与推理服务共用执行策略，确认丢失/观察失败仅查原命令。
-只有真实completed结果可进入产物收集，原租约期限限制轮询等待；收据上下文
-复用冻结策略，配置对象的后续修改不会改变执行方式。
-
-没有任务名分支、Host研究循环或Driver/Target混用。CPU协议替身覆盖SFT/DPO
-训练产物和推理结果/收据；未做真实ML库/模型验证。生产Backend执行身份、
-运行中操作与租约的联合冷恢复、申请幂等确认和释放确认仍待实现。
-服务/库协议组47项通过，Agent入口与既有恢复组51项通过、1项跳过；
-执行策略配置与实际CPU收集组11项通过。冻结源码后重建wheel，完整回归
-1727 passed、71 skipped、1条既有tar弃用警告。没有模型/API/GPU实跑或远端部署。
-
-## 第二十八批：操作与原租约/执行的持久关联（2026-10-12）
-
-新增通用OperationComputeBindings与typed链接，资源请求/命令发出前独占落盘
-并锚定Ledger NOTE；记录原操作manifest、权限域、租约规格、原resolved摘要
-和执行语义/实际摘要，不保存argv/env。训练和推理共享ReceiptCapture绑定，
-Monitor只记录请求阶段及证据摘要；公开状态带路径无关的compute_bindings。
-
-终态恢复不再仅凭收据自身校验：还核对完整原始绑定、账本清单和收据归属。
-缺失、篡改、孤立记录、错误归属、清单删除或借用其他租约收据拒绝。
-一个操作可有多个资源，同租约重复执行请求不再次写入或发命令。
-没有benchmark名称分支、Host研究循环或旧格式转换。
-
-正式运行中联合接回、生产Backend身份/隔离和申请/释放确认仍未完成。
-本批只做CPU协议开发与验证，没有真实模型/API/GPU实跑或远端部署。
-绑定/证据/收据组23项通过、1项跳过；Agent入口/既有恢复组50项通过、2项跳过。
-源码冻结后重建wheel，完整回归1737 passed、71 skipped、1条既有tar警告。
-归属记录不替代服务资源的操作授权，后续联合接回须一并落实该边界。
-
-## 第二十九批：服务资源操作授权（2026-10-12）
-
-训练/推理/环境服务使用Host签发的服务访问域；操作绑定委派独立域。
-Gateway拒绝通用Agent算力客户端操作服务资源、跨操作借用及借用原始Agent
-租约。Scope只限制现有角色权限，service_scopes.roles可按配置扩展用户服务。
-延迟上下文与适配器钩子保留；session每次命令验证访问域，新连接不复用旧授权。
-
-owner描述在provision前锚定Ledger并随checkpoint保留。恢复核对原owner和
-权限摘要，不能删除或改写归属后放给Agent；Host显式重绑才得到新的运行时
-访问对象，旧对象失效。公开描述和AgentGate的伪造字段不能充当访问凭据。
-未加入benchmark分支、Host研究循环或旧实验格式兼容。
-
-本批证明的是Gateway API授权；生产Backend控制器隔离、OS隔离和正式运行中
-联合恢复仍未完成。没有真实模型/API/GPU实验、库安装或远端部署。
-服务权限与session/Agent入口组69项通过，原资源与研究恢复组48项通过。
-更新一条故障恢复测试，分别验证通用Agent释放被拒绝、Host返回原收据且不
-重复计费；相关39项通过。源码保持冻结，运行包已同步，最终完整回归
-1765 passed、71 skipped、1条既有tar解包弃用警告。
-
-## 第三十批：原执行预检查与原产物收集（2026-10-12）
-
-OperationExecutionRecovery从manifest/Ledger发现原资源，核对完整绑定、
-未结算租约、owner、规格、实际/语义命令摘要及tracker；attach前再次验证。
-只接回原handle并重绑服务访问，不分配资源或发命令。部分附着确认失败不
-返回成功，已成功附着同Host调用保持原访问对象；命令需明确唯一ID。
-
-共享执行策略新增collect；训练计划的正常/恢复收集共用产物逻辑，推理也能
-直接收集原结果。没有输入重传、重新提交、Host研究迭代或benchmark分支。
-CPU协议替身验证新Host收集原SFT/DPO和推理产物，资源/命令计数保持一次。
-这不是正式运行中resume：还需联合操作注册表、Adapter校验、native会话和
-收据/终态封存，生产后端及真实模型仍未验收。
-原执行、服务与既有恢复定向组41项通过；源码冻结并重建wheel后，完整回归
-1777 passed、71 skipped、1条既有tar解包弃用警告。未进行真实模型/API/GPU
-实验、安装库或部署远端。
-
-## 第三十一批：运行中注册表与Adapter校验装配（2026-10-12）
-
-训练/推理注册表提供显式Host侧restore_running接口，先验证原状态、manifest、
-模型/输入域、允许的recipe变化、规格和执行绑定，再接回原资源并collect。
-公共代码依赖插件收集/验证接口，托管路径等库特有规则留在Adapter中。
-正常执行和恢复共用LlamaFactory/vLLM输入与输出校验，没有benchmark分支。
-
-收据上下文恢复原compute_bindings，注册表封存原job_id终态。Agent原status/
-wait和模型选择可读原结果，同ID重复请求不再执行；输出校验失败清理资源且
-不发布候选。CPU协议替身覆盖原计数、归属、封存及负面校验。
-
-正式run_from_config/native预检查与worker就绪装配仍未启用此模式，公开
-resume_running仍为false。生产Backend/Driver及五项实际科研验收未完成，
-本批没有模型/API/GPU实跑、库安装或远端部署。
-运行中注册表协议组6项通过，恢复/交接/权限相关组30项通过；源码冻结后
-重建wheel，完整回归1783 passed、71 skipped、1条既有tar解包弃用警告。
-
-## 第三十二批：配置化运行中研究恢复（2026-10-12）
-
-RunResume显式选择research_recovery=terminal或tracked，并将选择写入恢复
-request及Monitor。正式入口在Backend构造前复用原研究证据预检查，随后在
-新Agent worker分配前核对后端原执行及保留资源能力；worker就绪后重验原
-任务并通过训练/推理注册表收集。公共层不判断benchmark或库名，库校验仍
-由Adapter负责。没有重发原研究命令或加入Host研究循环。
-
-CPU联合协议覆盖原训练、原推理到Agent反馈及最终选择：原请求去重、原
-资源收据、租约期限与累计预算保持一致。不支持能力的Backend在worker
-申请前拒绝。workspace_relative统一逻辑路径，避免Windows Path与POSIX
-研究路径比较不一致。恢复相关组45 passed、1 skipped。
-
-当前生产Backend不提供该接回契约；动态Gate/环境改变仍使权限指纹校验
-拒绝接回，未削弱验证或写出凭据。受管Driver与五项真实科研验收仍未完成。
-本批未实跑模型/API/GPU、安装库或部署远端。
-源码冻结后重建运行包，完整回归通过（1864项收集，包含环境跳过项），
-仅保留既有tar解包弃用警告。
-
-## 第三十三批：配置化服务资源入口与五任务迁移核对（2026-10-12）
-
-仅限制已创建服务租约的使用不能阻止Agent申请另一租约绕过受控训练或审核。
-新增TaskSpec.extra.service_only_roles，按角色配置只允许Host签发的服务上下文
-进行Agent申请，在Backend provision前拒绝直接ComputeClient或AgentGate请求。
-配置服务仍使用Agent requester，保持原角色权限、资源上限和累计预算；公开
-所有者元数据不能伪造访问能力。原租约接回也要求保留服务归属。
-
-Agent describe给出request_routes；配置片段在examples/config_fragments。
-自定义服务和worker角色亦通过同一规则验证，没有任务名或训练库分支。
-训练两轮及评测交接、原作业恢复均在开启该限制后通过CPU协议检查；相关
-Gateway、服务权限和CLI检查通过，运行包重建且wheel契约检查通过。
-本批相关检查合计82 passed、2 skipped；未重复整个仓库回归。
-
-FIVE_TASK_PUBLIC_INTERFACE_MIGRATION.md依据当前源码逐项记录五任务入口、
-评测路径及迁移差距。现有五项run配置未绑定公共训练/推理库；未修改其
-直接lease操作说明或开启会使当前任务无法运行的限制。下一步先迁移GPQA，
-再用PostTrain验证任意授权训练方法，并保留Formal replay与AAR审核语义。
-本批没有真实模型/API/GPU实验、库安装或远端部署，不宣称五项完成。
-
-## 第三十四批：GPQA迁移到公共训练接口（2026-10-12）
-
-GPQA不再给Agent固定trainer或直接TRAIN租约命令。任务要求配置training，
-通过train.describe/submit/wait/evaluate生成数据、训练及交接权重；资源申请
-仍由Agent研究请求驱动。TaskSetup以required_research_services声明依赖，
-公共启动在Backend构造前验证，额外配置关系留在插件内。公共代码未增加
-GPQA或LlamaFactory名称分支。Adapter声明input_contract并投影给Agent。
-
-GPQA核对training与baseline同一起点路径，并将实际baseline副本树摘要与
-声明训练模型摘要比较。path_identity复用ArtifactStore摘要及链接检查，
-只读且不复制额外模型。任务开启TRAIN/INFER服务入口限制，原固定trainer、
-对应孤立测试与旧租约brief移除，task_spec历史操作便笺清除。
-
-样例training选择LlamaFactory全参SFT、1 epoch、seed23、单卡8 CPU/128 GiB，
-Agent仅改数据并可沿已完成训练模型演进。这是对旧LoRA recipe的显式适配。
-模型树摘要、实际库版本、模型模板、训练镜像等保留明确待填项，样例尚不可
-直接实跑；没有编造库或资产身份。当前任务README说明准备要求。
-
-正式入口CPU用例通过baseline+5轮训练/100题协议评测及Agent最终选择，
-也验证缺失服务/模型关系错误在Backend前拒绝、baseline摘要错误在训练
-绑定前拒绝。ML库和推理均为明确替身，这不是科研复现证据。生产环境、
-真实Driver/模型及其余四项迁移仍待验收；本批没有安装或实跑。
-源码冻结并重建运行包后，完整回归通过（1877项收集，包含环境跳过项），
-仅保留既有tar解包弃用警告。
-
-## 第三十五批：通用方法bundle与PostTrainBench迁移（2026-10-12）
-
-新增python_method训练Adapter：Agent在配置允许的根目录修改方法代码和辅助
-数据，公共训练入口冻结bundle并执行声明的entrypoint，提供model/recipe/output
-参数。算法、依赖、环境、输出要求和资源均由配置声明，插件及公共服务不判断
-benchmark名称。它保留方法代码研究范围，没有将PostTrainBench限制成SFT参数。
-
-TrainingPlan.v2增加output_subdir并绑定摘要，公共服务只收集声明目录；v1不
-转换。普通执行与原执行collect共用计划、配方及输出验证，回执与预算保持
-原操作身份。CPU检查覆盖任意命名输出、源码/数据修订、输出失败释放和原
-执行接回，计数确认恢复没有重复执行。
-
-AIME任务改用公共train.submit/wait/evaluate，starter作为methods/starter/run.py
-提供，Agent可以选择其他授权方法。每次重新从初始模型训练，baseline副本
-树摘要与训练声明核对；旧TaskSetup里的train_image/train_python参数移到顶层
-training配置。输入、模型来源、完整final_model及原官方30题协议保持独立。
-TRAIN/INFER资源入口受服务限制，Host只固定评测Agent选定模型。
-
-正式入口CPU用例走通baseline、两个不同代码/数据的训练方法、反馈、最终
-选择和选定模型的final协议。训练权重及scorer为明确替身，没有真实MiniCPM、
-官方推理、GPU或API实验；镜像、库版本、模型摘要和生产隔离仍需实际验收。
-源码冻结并重建运行包后，完整回归通过（1888项收集，包含环境跳过项），
-仅保留既有tar解包弃用警告。
-
-## 第三批：任务插件公开接口与总目标
-
-任务插件通过 `Host.evaluation_session()` 和只读 `EvalBroker.selected_attempt_id`
-读取选择结果，不再访问 Host/Broker 的这两个私有字段。未选择候选时，
-`selected_payload_path()` 明确失败，不让读取操作自动选择最后一项；选择仍由
-Agent 的 `request_final` 请求记录。没有新增任务名分支或旧接口兼容。
-
-补充 `PLATFORM_DELIVERY_GOAL.md`，明确公共模块、五项验证任务、当前状态与
-最终验收；原始计划的起点表明确标记为历史快照。配置示例补齐仍待后续工作。
-相关八个测试模块70项通过，随后完整本地回归通过（1441项收集，含已有跳过项），
-仅保留既有tar解包弃用警告。Docker构建输入wheel从干净源码离线重建，包契约
-检查包含在完整回归内。没有请求算力、调用模型或启动实验。
+| `EvalBroker.__post_init__` unconditionally resolves legacy policy | Yes; modern evaluations also enter the initialization compatibility path | Have modern `EvaluationBackend` own candidate and projection contracts directly; route legacy profiles explicitly through a legacy bridge without auto-detection |
+| `runner.main.select_loop_mode` falls back to `host_orchestrated` when omitted | Configured product entry enforces `agent_owned`, but direct legacy runner invocations can still enter it | Default canonical entry exclusively to the Agent path; isolate the Host loop explicitly as a legacy entry point |
+| Coexistence of `extra.train_image` and `lease_images.train` | Yes; task adapters still read the legacy field | Normalize and reject conflicts at the assembly boundary so adapters read a single public role configuration |
+| `TaskSetup` accessing private Host/Broker fields | Yes | Expose public state/service interfaces first, then migrate plugin calls without adding per-task Host entry points |
+| Legacy workspace / native checkpoint / snapshot recovery | Entered only on explicit resume, though the code remains in the package | Preserve historical evidence while isolating migration readers from current runtime recovery; make no claim that legacy runs pass recovery acceptance under new code |
+| Legacy launchers and Host close-loop scripts | Not the default `multivac-rsi-run` entry point, but still directly executable | Inventory callers and retained use cases, mark as legacy, and phase out of distributed entry points |
+| Cherry-picking shared code across multi-task branches | Development/release overhead rather than part of Agent research | Consolidate platform work exclusively on the main shared branch while keeping old task branches as historical evidence; stop blindly syncing outdated migration code |
+
+No compatibility aliases were added for deleted image constants or CLI substitution helpers. Moving task policies into the
+adapter directory in Batch 1 merely clarified boundaries and must not be represented as zeroing out historical technical debt. The next batch prioritizes converging authoritative configuration
+sources and canonical session entry points before eliminating modern evaluation's reliance on legacy policies.
+
+## Batch 2: Direct Deletion Without Compatibility Entry Points
+
+- Deleted `InnerLoop`, `KernelCycleImprover`, Host continuation-prompt generators, legacy recursion wrappers, legacy
+  `iteration_session`, and `legacy_improve`; canonical entry points execute Agent-owned sessions exclusively.
+- Deleted legacy policies, the `ScoreBackend` registry, answer-session scoring, and historical closing formats.
+  `EvalBroker` must bind an explicit `EvaluationBackend` or modern `EvaluationAdapter`; permission filtering,
+  Monitor auditing, candidate freezing, and Agent-submitted final selection are retained.
+- Deleted legacy workspace collector recovery, historical evaluation Python source reloading, and named legacy Formal mounts.
+  Current recovery requires native checkpoints, fully recorded workspace bindings, and matching evaluator identity.
+- Current resume manifests and Broker state use format `v2`; legacy formats are rejected outright without automatic conversion.
+- Removed legacy progress mirroring and legacy CLI loop flags. Progress writes exclusively to `.rsi_iteration_status.json`; authoritative progress for configured runs
+  continues to be read through the Unified Gate (`AgentGate`), and the Agent decides whether to continue turns.
+- Deleted compatibility reads of `extra.train_image`; the three training task configurations and adapters now uniformly use
+  `extra.lease_images.train`. Presence of the legacy field is rejected prior to resource provisioning.
+- Deleted launchers, smoke scripts, and test cases serving only retired paths. Abstract `ThreeBlockKernel`,
+  `TargetScope`, `Monitor`, public Compute interfaces, and current multi-worker recursion configuration remain intact.
+- Rebuilt the Docker-build input wheel offline from clean source, verifying that deleted modules are absent and key source files
+  match the repository. `Dockerfile` no longer embeds hardcoded PJLab proxy URLs. No images were built/deployed and no live runs were executed.
+
+Existing experiment directories, raw datasets, model weights, and Git history are left untouched. Those files are historical records rather than live platform compatibility
+features; legacy runs will not be resumed through the new codebase.
+
+The next step is converging public service interfaces for task plugins and configuration assembly, investing zero further effort in legacy format migration.
+
+Batch 2 verification: full local regression recorded 1374 passed and 69 skipped (Windows platform capabilities and uninstalled
+optional Godel dependencies), with 1 upstream deprecation warning during tar extraction. Subsequent removal of the last orphaned wrapper code,
+documentation updates, and package rebuild passed 128 tests across affected task, entry point, configuration, and distribution package checks.
+All four current launch examples passed `RunConfig.check`. Added rejection tests for legacy resume manifests and legacy Broker
+states, alongside wheel checks confirming the absence of retired modules and source consistency for active modules. No claim is made regarding physical
+GPU or paper-benchmark acceptance; live runs remain paused.
+
+## Batch 4: Five-Task Launch Configurations and Parameter Checks
+
+Added standard `RunConfig` files for AI4AI and AAR, documenting historical deployment provenance, assets pending verification, and AAR judge mapping
+differences. All five tasks plus the local ARC example pass structural validation and `TaskSetup`/`DriverService` parameter checks; these checks are not treated
+as backend, asset, budget, or scientific research acceptance.
+
+Added an explicit `--check-plugins` flag that imports trusted factories and inspects Python call signatures without invoking constructors
+or lifecycle hooks; standard `--check` continues without importing plugins. Run startup now validates this same
+parameter contract before instantiating the compute backend, ensuring missing or unknown keyword arguments fail before backend creation. No task-name branches or legacy interface shims were added.
+
+The initial full regression run recorded 1377 passed, 69 skipped, and 1 failed; the sole failure came from an older test expecting the compute
+plugin to load first. After updating that test's assertion to reflect the earlier parameter-validation order, all 38 related entry point, compute, and package contract tests passed.
+No production source code was altered for that assertion. The wheel was rebuilt offline from clean source and diff checks passed. Live runs remain paused,
+with no resource provisioning, model invocations, or remote deployments.
+
+## Batch 5: Agent Final Selection and Session Closing
+
+Removed `request_final`'s fallback behavior of implicitly selecting the most recent candidate, requiring an explicit string `attempt_id`; the CLI
+correspondingly requires `--attempt-id`. Safe progress status now exposes `selected_attempt_id`, and reading or publishing a selection no longer marks
+evaluation feedback as read. Deleted the legacy prompt-only continuation helper and the dead `stop=None` branch.
+
+`EvalBroker` continues to cap new evaluation submissions; when the evaluation limit is reached without a final selection, the Runner continues honoring Agent-authored
+continuations so the Agent can compare feedback and submit a final choice, without generating Host prompts or granting extra evaluation quota.
+Voluntary stopping without a selection returns `selection_missing`; Driver failures take precedence over evaluation-limit completion checks.
+Wall-clock and total budget deadlines terminate execution as before, and the Runner verifies candidate selection through the Gate before reporting run success.
+
+Added local protocol tests using a live Broker and frozen candidate artifacts: after two evaluations, a third submission is rejected, and the Agent-authored
+third session step selects the Round 1 artifact while subsequent workspace edits leave its frozen contents unaffected. This provides scripted Harness
+protocol evidence rather than autonomous model research or paper reproduction acceptance. Failure, timeout, and missing-selection paths are also covered.
+Full local regression now stands at 1385 passed and 69 skipped, with 1 existing tar extraction deprecation warning. The wheel was rebuilt
+offline and diff checks passed. No training jobs, model APIs, cluster workloads, or image deployments were executed.
+
+## Batch 6: Unified Evaluation Receipt Boundary (2026-10-12)
+
+The public `validate_evaluation_receipt` helper verifies receipt types, declared protocol fingerprints, frozen candidate digests,
+all declared metrics, finite numeric values, and JSON serializability, returning an immutable copy. Synchronous Adapters and native asynchronous
+Backends share this exact validation inside `EvalBroker`; thread-bridge execution and recovery of completed receipts enforce the same contract.
+A native backend reporting `completed` does not automatically make its receipt acceptable. Unfinished candidates and references restored during recovery
+are re-validated against the active configuration when their receipts are read.
+
+`EvalBroker` deep-freezes evaluation targets and passes independent JSON copies to factories and scorers; the thread bridge validates receipts against the pre-execution
+immutable target so a plugin mutating its local copy cannot alter the validation baseline. Synchronous invocations
+now also receive a Host-generated `execution_context`. The command wrapper no longer overwrites explicitly supplied empty or mismatched
+identities and clears any stale current receipt upon failure. No task- or library-specific branches were added to the Kernel.
+
+Deleted the unreferenced `restore_completed_code_attempt` method, closing the legacy path that injected `dataset_scores` directly;
+restoration of current candidates, handles, and receipts remains intact. Updated plugin integration documentation and wheel source-consistency checks.
+Added 17 boundary test cases covering synchronous mismatched identities/types/metrics, native candidate and reference protocol mismatches,
+recovery validation, plugin config mutation, thread-bridge baseline mutation, explicit mismatched command identities, and stale receipt clearing.
+Final full regression recorded 1402 passed and 69 skipped, with 1 existing tar extraction deprecation warning. No live runs or deployments were performed.
+
+Standalone backend invocations without declared identity validate only known structural fields and do not count as fixed-protocol acceptance evidence. Verification of
+real task assets and environments across all five tasks, live library integration, live Agent closed-loop runs, isolation, full-scale budgets, and multi-layer RSI remains pending.
+
+## Batch 7: Startup Capability Negotiation and Configuration Ownership (2026-10-12)
+
+Cleaned up residual ownership settings in the configuration layer: `EvaluationConfig` and `RunIntent` now accept `agent_owned` exclusively, with default values and
+`TaskPackage` compilation defaults unified to Agent ownership; legacy Host and hybrid ownership modes are rejected at configuration load time.
+Task index `ownership` fields now reflect the current architecture, preserving prior evidence classifications under `historical_evidence_ownership`,
+and all five task acceptance statuses are explicitly marked `pending`. The index validator reports actual row counts rather than hardcoding five entries.
+
+`EvaluationBackend` registry assembly and direct Broker binding now share capability negotiation: plugins must provide complete
+lifecycle methods alongside well-typed, immutable `capabilities`. Misconfigured operation names, duplicate requirements,
+invalid types, or incompatible API versions are rejected before plugin instantiation. `async` execution mode automatically requires `asynchronous` capability so asynchronous Agent requests
+cannot bypass synchronous declarations; raw synchronous callables cannot satisfy full backend lifecycle requirements. Feedback modes unsupported by the Broker
+are rejected at bind time. Valid capability declarations do not imply that the underlying execution environment has been independently verified.
+
+Removed the fixed three-member enum for `modality`, accepting any non-empty user label negotiated against the backend's declared support set; added
+simulation tests confirming that custom domains integrate without Kernel modifications while undeclared modalities are rejected.
+No task-, model-, library-, or cluster-name branches were added, nor any legacy-mode compatibility shims.
+
+Added 34 capability and configuration boundary checks; final full local regression recorded 1436 passed and 69 skipped, with 1 existing
+tar extraction deprecation warning. All six launch examples passed structural and plugin parameter checks, and task index validation passed.
+The wheel was rebuilt offline from clean source. Live runs remain paused, with no resource provisioning, model requests, or remote deployments.
+
+## Batch 8: Evaluation Observation Contract and Candidate Library Selection (2026-10-12)
+
+Standardized validation of backend handles, `status`/`wait`/`cancel` observations, and resource usage reporting. Invalid observations leave pending jobs intact;
+`resume` may attach only to the original handle, and terminal states cannot regress or mutate. Cancellation executes according to negotiated capabilities. Composite evaluation
+observation timeouts continue waiting on the original underlying task—fixing a bug where observation timeouts were misclassified as component failures—while component configurations are frozen and
+share unified receipt validation without adding task- or library-specific branches.
+
+Added 27 observation boundary checks, 8 reusable backend conformance checks, and 1 composite-wait regression test. Reference
+fixtures run controlled CPU subprocesses to verify that cancellation, recovery, and waiting do not trigger duplicate scoring, without invoking models.
+Rebuilt the wheel from clean source; full local regression recorded 1472 passed and 69 skipped, with 1 existing tar
+extraction deprecation warning. Live third-party libraries, models, and cross-process runtime recovery remain unverified.
+
+Added `OPEN_SOURCE_ADAPTER_CANDIDATES.md` comparing candidate frameworks for training, inference, and evaluation, defining the boundary
+between container images and platform adapters, environment dependency conflicts, selection phases, and acceptance order. Public training plugins are not yet implemented.
+Next, the user selects the initial library stack for adapter implementation and testing; no resource requests, live runs, or remote deployments were performed.
+
+## Batch 9: Configuration Adaptation for the Selected lm-eval Plugin (2026-10-12)
+
+Following the user's selection of LlamaFactory + vLLM + `lm-evaluation-harness`, audited the official `v0.4.9.2`
+CLI and extended the `lm-eval` plugin to support `samples`, `gen_kwargs`, `include_path`, prompt templates, `device`, and
+`system_instruction`. Native configuration rejects unknown fields, invalid types, and conflicting sampling flags; `model_args`
+uses the official JSON format bound to the submitted candidate, interpolating only generated placeholder slots while preserving literal commas, quotes, and braces inside file paths and generation
+arguments. Custom task directories are verified against configured digests before and after scoring,
+explicit `samples` specifications must match actual evaluated item counts, and receipts record requested sample indices. Item counts are not treated as dataset identity proofs.
+
+Added 39 configuration and identity boundary checks plus 8 public lifecycle conformance
+checks against native `lm-eval` result payloads; the latter execute controlled CPU subprocesses without importing `lm_eval` or invoking models. Rebuilt the wheel from clean source
+and added the `lm-eval` plugin to wheel source-consistency checks; full regression recorded 1519 passed and 69 skipped,
+with 1 existing tar extraction deprecation warning. All library-specific logic resides strictly inside the plugin, with zero task-specific Kernel branches.
+
+This does not constitute integrated acceptance of the three-library stack. The `image` field alone does not launch containers and still relies on the configured Python interpreter's
+execution environment; unified container-image execution assembly, `TrainingAdapter`, and inference assembly remain to be implemented. No
+candidate libraries were installed, no GPUs were requested, no models were invoked, and no remote deployments were performed; all five reproduction acceptances remain `pending`.
+
+## Batch 10: Configured Compute Evaluation Execution (2026-10-12)
+
+Added the public `ComputeEvaluationAdapter`, whose explicit `execution` configuration wires synchronous scoring plugins onto
+the Host-injected `ComputeAdapter`: requesting `HEVAL` resources, waiting for readiness, staging frozen candidates, assets, and platform
+source archives, assembling the scorer inside the worker, retrieving receipts, and releasing resources. `command`, `lm-eval`, and `Inspect` share the exact same
+assembly helper, which user-supplied synchronous scoring plugins can likewise reuse; there are no task- or scheduler-name branches. Workers
+receive only serialized configuration and staged files, never Host context objects. The platform source digest must be bound in configuration; inputs
+are verified before and after scoring, and custom assets bind to worker-local paths by logical name rather than inheriting Host interpreter paths.
+
+Resource readiness observation timeouts and transient observation errors continue waiting on the original lease, aborting only when the configured total readiness deadline expires.
+Once scoring has started, jobs are never automatically resubmitted. Lease release failures block score publication. The thread bridge captures measured resource usage from the scorer's `usage()`
+method—including usage incurred by failed scoring runs—and completed-run recovery preserves original measured usage while unknown usage remains `null`.
+Current state schemas explicitly require the `measured_usage` field without legacy-format compatibility shims.
+
+Added 23 configuration and live CPU end-to-end checks covering `command`/`lm-eval` output parsing, controlled native
+CLI argument routing, completed recovery without rescoring, scoring failures, mid-run candidate/asset tampering, lease release failures, missing
+context rejection, invalid resources/roles/configurations, and readiness observation failures versus configured deadlines. The CLI runner acts as a protocol fixture
+with no live `lm_eval` model execution. Rebuilt the wheel from clean source; full regression recorded 1542 passed and
+69 skipped, with 1 existing tar extraction deprecation warning. Added `CONFIGURED_COMPUTE_EVALUATION`
+documentation covering configuration and boundaries, and included the new execution module in wheel source-consistency checks.
+
+`LocalProcessBackend` provides no OS-level isolation and ignores container image tags; this batch does not verify container runtime isolation or remote execution isolation.
+No GPUs were requested, no candidate libraries were installed, no models were invoked, and no remote deployments occurred. `TrainingAdapter`, inference assembly,
+live three-library integration, and the five benchmark tasks remain pending acceptance and will continue to be built exclusively across public interfaces and plugins.
+
+## Batch 11: Public Training Plan and Initial LlamaFactory Adapter (2026-10-12)
+
+Added `TrainingCapabilities`, `TrainingAdapter`, `TrainingPlan`, and `training` registry assembly.
+Immutable plans bind `ArtifactRef` inputs, recipes, commands, environment variables, package dependencies, `TRAIN` resource specs, and executor digests;
+`TrainService.run_plan` reuses the existing `ComputeClient`, `PolicyGateway`, budget accounting, and `ArtifactStore`.
+The worker validates input digests and dependency versions, binds worker-local paths, executes training, and collects outputs, recording provenance and
+plan digests on the resulting candidate. Resource waiting was extracted into a shared Compute readiness helper so training and evaluation share identical observation and deadline
+semantics without introducing a separate scheduler or Host research loop. `env` variables continue passing through `PolicyGateway` and cannot bypass policy filtering.
+
+Audited the LlamaFactory plugin against the official CLI module entry point and JSON configuration file arguments, declaring full-parameter SFT and DPO support only.
+Model, dataset, and output paths alongside training stage flags are bound by the plugin and re-verified during `train`, rejecting manually rebound plans;
+the plugin validates dataset registries and complete weight-file structures, refusing to accept partial LoRA adapter outputs as standalone full models.
+Library-specific CLI flags, source assumptions, and output validation remain encapsulated inside the plugin, keeping the Kernel free of model-, task-, or training-library branches.
+
+Added 13 live CPU-process protocol checks covering both SFT and DPO recipe requests, input freezing, invalid recipes,
+resource release on execution failure, `fixed_recipe` rejection of arbitrary plans, manual rebinding rejection, lease reuse across observation timeouts, and
+rejection of partial LoRA outputs. Fixture metadata and dummy weight files serve protocol verification only and do not represent live LlamaFactory training.
+Rebuilt the wheel from clean source with source-consistency coverage for the new modules; full regression recorded 1555 passed and
+69 skipped, with 1 existing tar extraction deprecation warning. Configuration and contract details are documented in `CONFIGURED_TRAINING_ADAPTERS`.
+
+This iteration exposes a synchronous Host-side assembly API not yet wired into unified launch configurations or the Agent CLI; mutable recipe
+field policies, asynchronous status/recovery, and comprehensive Monitor training receipts follow in subsequent batches. No GPUs, models,
+candidate library installations, or remote deployments were used; live three-library integration and the five task reproductions remain `pending`.
+
+## Batch 12: Configured Recipe Mutation Permissions (2026-10-12)
+
+Added the public `TrainingRecipePolicy`, freezing `base_recipe` and `mutable_fields` prior to run startup. Plan compilation
+requests accept JSON Pointer patches exclusively, authorizing edits against decoded path segments; unauthorized fields, parent-object
+replacements attempting to bypass leaf-level permissions, parent/child path conflicts, and non-finite numeric values are rejected, defaulting to zero mutable fields when omitted. Compiled plans bind the policy digest,
+applied patches, and requested model/dataset identities, cross-checking the plugin-returned plan against declared capabilities. Training library hyperparameter names are never enumerated
+inside the Kernel. Full Agent CLI entry points and model/dataset selection scopes remain for subsequent assembly.
+
+Hardened `TrainingPlan` `ArtifactRef` and metadata schema validation; LlamaFactory re-verifies the dataset registry at execution time so
+callers cannot bypass `prepare` via hand-crafted recipes. Synchronous registry assembly rejects plugins declaring asynchronous or in-flight recovery
+capabilities so unimplemented capabilities cannot leak through. Added 11 public permission checks and 1 dataset-declaration bypass check.
+
+Full regression surfaced a Windows `ConnectionAbortedError` in an existing Driver identity-rejection test:
+the proxy returned HTTP `400` and closed the socket before draining an authenticated, valid, length-bounded request body. Fixed the proxy to consume
+that validated frame before returning the identity rejection, leaving early rejections for unauthenticated or invalid-length requests unchanged and forwarding nothing upstream.
+Existing identity, retry, and budget tests pass with zero live model calls. Rebuilt the wheel from clean source and
+added `driver_proxy` to wheel source-consistency checks. Final full regression recorded 1567 passed and 69 skipped,
+with 1 existing tar extraction deprecation warning. No GPUs, models, library installations, or remote deployments were used.
+
+This remains Host-side compilation and protocol verification and makes no claim that the Agent training loop, three-library stack, or five tasks
+have passed acceptance. Next steps continue unifying launch configurations, Agent action bindings, and the training lifecycle.
+
+## Batch 13: Configured Agent Training Entry Point (2026-10-12)
+
+Added `training` assembly to unified `run_config`: before the Agent session starts, startup freezes base models and static assets, binds recipe
+mutation policies, and attaches the submission workspace. The Agent operates training via the Gate's `train.describe`/`submit`/`status`/`wait` endpoints and matching CLI
+subcommands, with asynchronous execution managed by the public `TrainingAction`; the Host neither synthesizes training data nor authors next-turn research decisions.
+This entry point coexists alongside existing `TaskAction` definitions without displacing other tasks' operations. Actors cannot submit arbitrary plans,
+resource specs, container images, or Host filesystem model paths; only workspace-relative request files, dataset paths, and policy-authorized recipe patches are accepted.
+
+Callers must supply a stable `request_id`: resubmitting the same ID reuses the existing job only when inputs match identically, whereas mutating dataset contents under the same ID is rejected.
+Observation timeouts keep the underlying job running without resubmission. When configured, runs may reference a `base_job_id` produced by a completed training job within the same run,
+binding the parent candidate and inheriting its weights without altering the Agent's own Driver. Source directories forbid path traversal and symlinks, and frozen artifacts enforce
+configured byte limits; OS-level guarantees against adversarial concurrent writes or filesystem quota exhaustion are not claimed.
+
+Job completions and failures write structured Monitor events and state evidence while scrubbing arbitrary `stderr` from public failure payloads; the service retains
+lease receipts per plan and reports incurred resource usage even when library output validation fails. On Host shutdown, authorized in-flight training jobs drain before
+resources are released. In-flight and terminal recovery are not yet implemented, so the canonical `resume` entry point explicitly rejects runs configured with `training`.
+Training completions return artifact references only—weights are neither automatically exported into the Agent's writable directory nor auto-submitted to evaluation.
+
+Added 12 passing local checks plus 1 check skipped on Windows due to symlink privileges, exercising the real CLI over an
+authenticated TCP Gate across two sequential training requests, idempotency versus mutation rejection, recipe-policy and Host-research-request rejection, failed-job usage reporting,
+pre-startup binding, authorized parent-model chaining, and observation timeouts. Production ML libraries and models were not executed; fixtures provide
+CPU protocol verification only. Rebuilt the wheel from clean source and added the new modules plus Host/Gate/CLI changes to wheel source-consistency
+checks; full regression recorded 1579 passed and 70 skipped, with 1 existing tar extraction deprecation warning.
+
+Next steps continue with secure training-artifact handoff to evaluation, inference/serving assembly, and training recovery. No GPUs, live
+Agent/model calls, candidate library installations, or remote deployments were performed; three-library integration and the five task protocols remain pending acceptance.
+
+## Batch 14: Ownership-Verified Training Artifact Submission to Evaluation (2026-10-12)
+
+Introduced the trusted server-granted `CandidateArtifactBinding` type: `EvalBroker` verifies source digests and byte sizes first,
+re-freezes and re-verifies the payload inside its own `ArtifactStore`, and then enters the standard pipeline for `kind` validation, budget accounting, Monitor metadata and
+anti-tamper checks, asynchronous scoring, receipt validation, and feedback projection. Network requests cannot supply raw artifact references directly or
+substitute bound paths. Monitor logs record candidate provenance in `provenance` metadata rather than fabricating Agent workspace paths.
+Training and evaluation may operate backed by separate `ArtifactStore` instances without treating store-local IDs as globally resolvable identifiers.
+
+Added `train.evaluate` for the Agent, accepting only a completed training job from the active run, a stable `attempt_id`, and
+the Agent's own submission rationale and target metadata. Training plugins declare evaluation-compatible artifact representations, rejecting submissions when incompatible with asynchronous evaluation targets;
+duplicate requests observe the existing attempt without allowing task or metadata substitution under the same identity. Unacknowledged submissions
+are never automatically retried, and neither training nor scoring auto-selects a final candidate or initiates a subsequent turn. Model weights are never materialized into Agent-writable
+directories; evaluation consumes a private frozen copy while the Agent Driver remains completely separate.
+
+Added 6 local end-to-end checks exercising the real CLI across two training jobs, two fixed evaluations, feedback reads, and explicit final candidate selection,
+plus rejection of unknown jobs, identity rebinding, raw artifact references, source tampering, and mid-freeze mutations. Scoring
+uses a controlled CPU protocol fixture rather than live model metrics or autonomous LLM Agent research. Rebuilt the wheel from clean source
+and added the `candidate` module to source-consistency checks. Full regression recorded 1585 passed and 70 skipped,
+with 1 existing tar extraction deprecation warning. No GPUs were requested, no models were invoked, no libraries were installed, and no remote deployments occurred.
+
+Live library/model compatibility, vLLM inference assembly, training recovery, remote isolation, and the five fixed benchmark protocols remain pending acceptance.
+This batch neither narrows the platform's overall delivery goals nor treats scripted pipeline tests as autonomous Agent research acceptance.
+
+## Batch 15: Initial Target Batch Inference Plugin (2026-10-12)
+
+Added `InferenceAdapter`, `InferenceCapabilities`, and `inference` registry assembly, with the vLLM plugin owning
+engine and sampling configuration, package version checks, input identity hashing, and native output parsing. `InferService` reuses the existing
+`INFER` resource role, budget accounting, compute execution, and artifact collection, adding CPU, RAM, disk, GPU memory, Python interpreter, and
+`env` configuration while sharing the common Compute readiness observation mechanism. No Driver rebinding or training-library/task research branches were introduced.
+
+Text batch requests accept unique item IDs and prompts only, loading model weights and tokenizers from the submitted checkpoint; the worker
+verifies model digests, input items, and dependency versions before and after execution while checking original prompt ordering and completion counts. The Host independently re-verifies model,
+input, and protocol identities alongside item IDs, generated text strings, and measured token counts, ensuring malformed outputs never return as successes. The synchronous batch
+interface rejects asynchronous or long-lived serving capability declarations and makes no claim of persistent serving or VLM support.
+
+Added 11 CPU protocol checks using explicit vLLM module and package-metadata fixtures across live subprocesses, covering
+configuration and input rejections, version mismatches, mid-run model tampering, prompt-order violations, invalid text payloads, and lease release guarantees. No
+live vLLM engine or neural model was invoked. Rebuilt the wheel from clean source and expanded wheel source-consistency checks; full regression
+recorded 1596 passed and 70 skipped, with 1 existing tar extraction deprecation warning. Documentation is available in
+`CONFIGURED_INFERENCE_ADAPTERS.md`.
+
+Currently exposed as a Host-side service interface not yet wired to the Agent inference CLI, configured serving, or recovery; live container-image/model compatibility,
+the three-library model loop, and the five task protocols remain `pending`. No GPUs were requested, no libraries were installed, and no remote deployments occurred.
+
+## Batch 16: Enforcing Artifact Content Byte Limits During Copy (2026-10-12)
+
+An audit found that byte-size limits on training request and dataset directories were previously checked only after copying completed, allowing oversized temporary
+payloads to be written to disk first. Added `max_bytes` enforcement directly inside `ArtifactStore.add_path`, sharing a remaining content-byte budget across the entire directory tree,
+checking byte counts incrementally during reads, and aborting before oversized bytes hit disk. POSIX platforms traverse directory trees via file descriptors without following symlinks, while non-POSIX platforms use
+portable copy routines guarded by explicit symlink and file-type checks. Training request and dataset snapshots now route through this streaming copy budget without adding library- or
+task-specific special cases.
+
+Failure cleanup verifies that temporary staging directories reside inside the target `ArtifactStore` and removes only the unregistered snapshot from the failed attempt; read-only files or subdirectories
+do not block cleanup. Snapshots within budget preserve identical content digests without needing legacy-format shims. Content-byte
+limits do not cap inode counts, directory entry metadata, or filesystem block allocation overhead, and the portable Windows path makes no claim of
+POSIX `openat`-equivalent kernel isolation against adversarial concurrent path-swap races.
+
+Added 11 artifact boundary checks and 1 training entry point check covering exact-limit payloads, multi-file cumulative totals, mid-copy source growth,
+write-budget enforcement, partial-write cleanup, read-only file cleanup, invalid/zero limits, and verification that rejected submissions create no training jobs. Rebuilt the wheel
+from clean source and added the `artifacts` module to source-consistency checks; full regression recorded 1608 passed and
+70 skipped, with 1 existing tar extraction deprecation warning. No GPUs, models, library installations, or remote deployments were used.
+
+Agent inference CLI entry points, serving, recovery, live models/images, and the five task reproductions remain to be implemented and accepted.
+
+## Batch 17: Configured Agent Inference Requests and Trained Model Handoff (2026-10-12)
+
+Extended canonical run configuration with `inference`, binding plugin environments, pinned base-model names and digests, optional in-run trained
+model sources, workspace input directories, and concurrency/byte limits. The Agent submits batch jobs via `infer describe`/`submit`/`status`/`wait`,
+selecting only a logical model name and workspace input file without being able to rebind container images, engine flags, compute resources, or its own Driver.
+`CandidateCatalog` permits trusted startup assembly to register custom model-source resolvers while keeping public mechanisms agnostic to specific libraries or tasks;
+completed training model sources have their ownership and frozen artifacts verified by `TrainingAction`.
+
+Training and inference now share `workspace_inputs` snapshotting. `OperationJobs` provides stable job IDs, asynchronous state tracking,
+Monitor auditing, bounded observation waits, and graceful shutdown draining; duplicate submissions with identical bindings observe the original execution, and observation timeouts
+never trigger resubmission. Plugin result projections must be JSON objects and are barred from overriding reserved public status or identity fields. Zero Host-authored continuation turns exist.
+
+CPU protocol checks cover the live CLI and Gate, input and environment boundaries, duplicate requests, immutability of public status fields,
+startup bindings, and end-to-end model-digest handoff where the Agent submits a training job and subsequently runs inference against the resulting checkpoint. Explicit
+LlamaFactory and vLLM test doubles were used; no claim is made regarding live model compatibility or scientific benchmark performance.
+
+Current recovery explicitly rejects runs configured with training or inference operations, as neither in-flight nor terminal job recovery is wired yet; resource usage from failed inference jobs
+is accounted in `PolicyGateway`, while public failure-receipt projection remains to be surfaced. Output byte limits are checked after plugin result projection rather than acting
+as streaming memory caps. Serving, multimodal inputs, live three-library closed loops, the five benchmark protocols, and N-layer RSI remain pending acceptance.
+No GPUs were requested, no libraries were installed, no models were invoked, and no remote deployments occurred. Rebuilt the wheel from clean source and expanded package
+source-consistency contracts; full regression recorded 1625 passed and 70 skipped, with 1 existing tar extraction deprecation warning.
+An initial regression pass triggered a frozen-digest mismatch because source files were edited mid-run; rerunning the full suite after freezing source files passed cleanly.
+
+## Batch 18: Request-Scoped Resource Evidence for Failed Inference (2026-10-12)
+
+Added an isolated receipt-capture scope to `InferService` that records the exact lease receipts produced at the `Compute.release` boundary for each individual operation.
+When plugin command execution, output schema validation, file staging, or result parsing fails, the Agent can still inspect incurred resource
+usage and lease release status; failed jobs never return partial predictions or artifacts and never expose raw Python exception tracebacks publicly. No library-name
+branches, model-digest-keyed shared receipt caches, or double-billing paths were introduced.
+
+`ReceiptCapture` adheres to the shared Compute contract: repeated release calls on the same lease never double-count usage; across multiple leases,
+durations sum while peak metrics take the maximum, and any missing measurement renders the corresponding aggregate field unknown (`null`). Rejections prior to resource provisioning report `usage=null`
+with an empty receipt list; release failures lacking a backend receipt likewise refrain from claiming zero consumption. The `PolicyGateway` ledger remains the single authoritative budget record.
+
+`OperationJobs` now allows trusted assembly to register failure projections subject to the same invariant that public status and identity fields cannot be overridden.
+Agent query responses and `state.json` retain complete receipt records alongside `null` fields. Because Monitor's list projection truncates deeply nested
+objects, resource evidence is emitted as per-lease release events followed by a terminal summary event, without widening visibility of private diagnostic data.
+
+Added checks covering request-scoped receipt isolation, idempotent duplicate releases, unknown-metric aggregation, command/validation/parse/transport failures,
+pre-provisioning rejections, non-leakage of private diagnostics, and prevention of failure projections spoofing success states. CPU protocol fixtures do not prove
+live vLLM, model, container-image, or scientific task acceptance. Recovery, serving, and the five benchmark acceptances remain pending.
+No libraries were installed, no compute was provisioned, and no remote deployments occurred. Rebuilt the wheel from clean source and expanded package contracts;
+full regression recorded 1633 passed and 70 skipped, with 1 existing tar extraction deprecation warning.
+
+Next steps unify training receipt scoping by removing plan-digest-keyed failure receipt lookups—preventing independent requests sharing identical plans
+from overwriting one another's receipts—followed by designing the research-operation recovery contract for the new runtime. Existing Agent session and
+workspace recovery does not imply training or inference jobs are recoverable, so the `resume` gate remains closed for now.
+
+## Batch 19: Shared Request-Scoped Receipts Across Training and Inference (2026-10-12)
+
+Migrated `TrainService` to the same isolated receipt-capture scope used by `InferService`, deleting the shared plan-digest-to-receipt
+cache and `receipt_for_plan` lookup. `TrainingAction` now reads succeeded or failed resource usage directly from the active request scope,
+preserving per-lease receipts and Monitor release events; plan content digests are no longer conflated with execution instance identities.
+An Agent may execute the exact same compiled plan under distinct `request_id`s, and a pre-execution rejection on a subsequent request will never inherit resource consumption from an earlier run.
+
+Training terminal state, candidate bindings, measured usage, and lease receipts are published atomically under a single lock so concurrent observers never see job completion before usage accounting settles.
+Unknown usage metrics remain `null`; `PolicyGateway` remains sole owner of cumulative budget deduction, and presentation projections never bill twice. No library-, task-,
+or compute-backend branches were added, nor any Host-driven automatic retries or legacy receipt compatibility paths.
+
+Added tests executing the exact same typed plan across a sequence of success, pre-execution rejection, and second success—verifying
+empty failure receipts, distinct lease IDs, and non-overwriting of prior job state—plus verification that Monitor release
+events on output-validation failures match public failure receipts. Targeted checks across training, inference, and artifact-to-evaluation handoff passed; rebuilt the
+wheel from clean source, with full regression recording 1635 passed and 70 skipped, plus 1 existing tar extraction deprecation warning.
+No libraries were installed, no GPUs were requested, no models were invoked, and no remote deployments occurred.
+
+A recovery audit confirmed that Compute currently supports workspace-retention reconstruction only and lacks an in-flight research-execution reattachment contract,
+while Agent session recovery does not encompass training or inference jobs. Subsequent batches must persist operation inputs, policy digests, model
+provenance, and execution identities, verify terminal artifacts, declare in-flight backend reattachment capabilities, and deduplicate post-recovery budgets.
+The `resume` rejection for configured research services cannot yet be lifted, and re-running original commands from scratch must never masquerade as recovery.
+
+## Batch 20: Pre-Execution Operation Manifests and Cold-Read Artifact Verification (2026-10-12)
+
+Added public `OperationEvidence` to exclusively publish a Host-private manifest prior to execution, binding the `request_id`,
+semantic `binding`, startup configuration and runtime permission digests, request `payload`, and typed input artifacts. Training manifests persist the complete
+compiled plan and parent candidate identity, while inference manifests persist the resolved model identity; job state and Monitor submission events record the manifest SHA-256 digest, exposing only
+the digest to the Agent. Pre-existing manifests lacking a registered terminal outcome block overwrite re-execution, and oversized manifests fail prior to execution according to the configurable
+`max_manifest_bytes` limit. Zero task-name or library-name branches and zero legacy experiment manifest shims were introduced.
+
+A fresh-reader verifier checks manifest digests, operation kinds, startup authorization, and every retained input artifact from disk. `ArtifactStore` cold reads
+now support safe nested relative paths, and both hot and cold reads re-verify entry types, byte sizes, content digests, and symlink-free boundaries so
+recovery cannot be tricked into accepting directories or symlinks where regular files were frozen. Subsequent Agent workspace edits cannot alter frozen requests. Host-private manifest `fsync`
+does not constitute a distributed filesystem transaction or power-loss recovery guarantee, and canonical `resume` continues rejecting research operations.
+
+Added checks covering fresh-reader cold verification, post-submission workspace mutations, config/manifest/input tampering, prevention of re-execution on uncommitted manifests,
+byte-limit enforcement, corrupted artifact metadata, and nested relative filenames; CLI tests verify persisted training
+plans and inference model declarations on disk. Targeted suite recorded 90 passed and 3 skipped; full regression recorded 1647 passed and 71 skipped,
+with 1 existing tar extraction deprecation warning. Rebuilt the wheel from clean source with package contracts covering the new module.
+No models, GPUs, dependency installations, or remote deployments were used.
+
+The full recovery design and remaining evidence requirements are documented in `RESEARCH_OPERATION_RECOVERY.md`: next steps persist provisioning and
+execution identities alongside sealed terminal evidence, restore typed plans, candidates, and evaluation `handoff` records, and then wire explicit backend
+`attach`/`observe`/`get`/`release` primitives with cumulative budget reconciliation. Pre-execution manifests alone do not mean job recovery is active.
+
+## Batch 21: Sealed Terminal Evidence and Host-Level Completed Operation Recovery (2026-10-12)
+
+Extended `OperationEvidence` with write-once terminal evidence files binding the original pre-execution manifest, final outcome, and typed output
+artifacts. Job `state` and Monitor completion events record `terminal_sha256`; `max_terminal_bytes` is configurable and
+defaults to `8388608`. If terminal evidence publication fails, the job never reports early success—instead transitioning to `unresolved` without automatic resubmission.
+
+The Host layer can now explicitly restore sealed completed or failed training and inference operations. Recovery validates all pre-execution manifests, terminal records, input and output artifacts,
+lease receipts, and Ledger settlements before populating active registries; any unfinished, missing, or conflicting record aborts recovery immediately. Training recovery
+reconstructs typed plans while verifying executor digests, recipe policies, capabilities, and candidate/parent provenance; inference recovery re-verifies
+authorized model provenance and parses retained output artifacts through a new `project_artifact` plugin hook without invoking `run` or fabricating
+synthetic execution receipts. Original `request_id`s, candidate digests, and result identities remain invariant, and duplicate submissions simply observe the restored terminal state.
+
+Ledger verification distinguishes authoritative lease settlements from subsequent diagnostic entries so diagnostics cannot clobber settled receipts, cross-checking aggregate usage totals. Auditing
+uncovered a bug where repeated `PolicyGateway` `release` calls dropped previously measured `usage`; `PolicyGateway` now preserves the original receipt from the first settlement while ensuring duplicate
+releases never bill twice. Zero library- or task-specific branches govern failure handling, recovery, or research decisions.
+
+CPU protocol checks against fresh Host/`ArtifactStore` instances and the live CLI verified recovery of succeeded and failed training and inference jobs,
+preserved candidate identities, budget start timestamps, zero new leases on duplicate post-recovery requests, and rejection of tampered results, artifacts, ledgers, or unfinished
+states—plus transitions to `unresolved` on evidence-write failure and recovery of original settlements after infrastructure errors. All 32 targeted
+recovery, anomaly, and inference checks passed; full regression recorded 1659 passed and 71 skipped, with 1 existing tar
+extraction deprecation warning. Rebuilt the wheel from clean source with source-consistency checks covering the Gateway receipt fix.
+
+Canonical native `resume` still rejects runs configured with research operations: joint startup prechecks, Agent session restoration, model catalogs,
+evaluation `handoff` state, and Driver bindings are not yet assembled together and must not be unlocked merely because the Host-level API passes. In-flight job
+reattachment still requires backend contracts, and all five task reproductions remain pending acceptance. No models, GPUs, installations, or remote deployments were used.
+
+## Batch 22: Recovery Assembly for Startup Sources and Evaluation Handoffs (2026-10-12)
+
+Added public `startup_sources` persistence: configuration factories freeze base-model and static-asset references at initial launch while preserving inference model
+`Candidate` identities. Host recovery reloads those frozen references and catalog entries rather than re-reading live filesystem source paths, allowing prior results
+to remain readable with unchanged model IDs even if original external model files were moved or removed. Startup bindings must be complete and match configured digests;
+no legacy source-format fallbacks or live-path re-import workarounds are provided.
+
+Added public `EvaluationHandoffs` to exclusively persist handoff intent and candidate bindings before calling `EvalBroker`, sealing an
+`ack` record once accepted. Removed `TrainingAction`'s previous in-memory and summary-file handoff cache; recovery verifies training job ownership and cross-checks
+candidate provenance and method metadata via `EvalBroker`'s new `submission_identity` query. If crash interruption occurred after Broker acceptance but before `ack` sealing, recovery simply observes the existing
+`attempt` without resubmitting or rescoring. Unaccepted handoffs remain `unresolved`, whereas sealed `ack` records whose corresponding Broker entry is missing or conflicting
+abort recovery. Submission acknowledgment (`ack`) remains distinct from scoring completion, and final candidate selection still requires an explicit Agent request.
+
+Auditing also revealed that an initialized `EvalBroker` previously wrote no disk `state` prior to the first evaluation submission, preventing clean recovery if interrupted before Round 1 evaluation. Initial
+Broker setup now persists an explicit empty state immediately, while pre-existing state requires explicit `resume` and forbids silent re-initialization overwrite.
+Zero task-name branches, Host-driven research retries, or legacy experiment format shims were added.
+
+Added checks covering post-launch removal of external startup sources, recovery across configuration factories, fresh Hosts, and the CLI, startup identity conflicts,
+recovery of acknowledged and lost-`ack` evaluations, non-resubmission of unknown acknowledgments, and rejection of Broker metadata conflicts.
+Targeted recovery and native-path suites recorded 32 passed and 1 skipped. Rebuilt the wheel from clean source; full
+regression recorded 1670 passed and 71 skipped, with 1 existing tar extraction deprecation warning.
+Joint prechecks for canonical native `resume`, in-flight job reattachment, and the five task acceptances remain unfinished.
+No live model/GPU runs, dependency installations, or remote deployments occurred.
+
+## Batch 23: Canonical Native Terminal Research Recovery and Startup Prechecks (2026-10-12)
+
+Lifted the blanket `resume` rejection for runs configured with `training` or `inference`, wiring a read-only research recovery precheck into canonical startup.
+Before instantiating compute backends or provisioning a new Agent worker, startup verifies original frozen startup sources, typed plans and recipe policies, all terminal research
+records and artifacts, original budget `start` timestamps and Ledger settlements, evaluation handoffs, and frozen Broker candidates—reusing the exact same recovery validators
+rather than introducing a looser precheck path. Unfinished jobs, missing files, tampered digests, or conflicting identities abort startup without authorizing re-execution.
+
+Added Host-private checkpoint binding and static submission-identity verification to `EvalBroker`, with handoff records storing actual checkpoint locations and
+protocol digests rather than assuming every deployment uses a uniform checkpoint directory layout. Once the new Agent worker becomes ready, the Host restores and re-verifies
+the Broker, model catalog, training and inference registries, and evaluation handoffs before resuming the native Agent
+session. Lost-`ack` handoffs reconcile against and observe the original Broker submission while preserving original feedback visibility, frozen candidates, and budget deadlines. Final selection
+remains an explicit Agent action, with zero Host-authored research turns, task-name branches, or legacy format shims.
+
+Canonical entry-point CPU tests cover full end-to-end training → evaluation → interruption → resumed feedback read → explicit final selection, trained-checkpoint
+inference recovery, and lost-`ack` handoff recovery, alongside pre-backend rejection of unfinished jobs, handoff conflicts, tampered training inputs, and tampered Broker candidates.
+Targeted native and handoff suites recorded 32 passed and 1 skipped. Rebuilt the wheel after freezing source files;
+full regression recorded 1677 passed and 71 skipped, with 1 existing tar extraction deprecation warning.
+
+In-flight job reattachment, interruptions prior to provisioning confirmation, and Host-managed local Driver reconstruction remain rejected pending backend contracts.
+Live Agent sessions, production ML libraries/models/images, physical isolation, and the five scientific benchmark acceptances remain unfinished; no live models,
+GPUs, library installations, or remote deployments were executed.
+
+## Batch 24: Optional Compute Execution Identity and Original Command Observation (2026-10-12)
+
+Added library- and scheduler-agnostic `ExecutionRequest`, `ExecutionHandle`, `ExecutionObservation`, and
+`ExecutionTrackingBackend` contracts. Backend `Capabilities` explicitly declare `tracked_executions`; backends lacking this capability
+reject tracked execution calls outright rather than emulating them via synchronous `exec`. `PolicyGateway` and `ComputeClient` enforce existing lease authorization,
+policy-filtered `env`, and timeouts while binding a stable execution ID to command inputs so subsequent observations preserve original execution identity; unconfirmed launches perform read-only `lookup` only.
+In-flight tracked executions forbid overlapping tracked commands or synchronous `exec` calls on the same resource, and terminal execution states can never revert to `running`.
+
+Host-only execution checkpoints omit raw command strings and `env` payloads, allowing trackers to reconstruct read-only observation handles against matching `backend` and resource identities.
+This primitive alone is not yet lease reattachment or canonical in-flight recovery; training and inference services have not switched over yet, and existing in-flight `resume` rejections remain enforced.
+Subsequent batches must persist provisioning intents and lease bindings, wire backend `attach`, reconcile original clocks and budgets, and connect service-level output collection.
+
+Live CPU subprocess conformance tests use atomic counter files to verify single-execution guarantees across lost launch acknowledgments and fresh tracker instances,
+covering observation errors, input/handle mismatches, overlap rejections, role boundaries, and checkpoint redaction privacy.
+Targeted Backend and existing recovery checks recorded 40 passed, while an additional interface/configuration suite recorded 36 passed. Rebuilt the
+wheel from clean source; full regression recorded 1682 passed and 71 skipped, with 1 existing tar extraction deprecation warning.
+No models/GPUs, environment installations, or remote deployments were used.
+
+## Batch 25: Original Lease Reattachment Interface and Constraints (2026-10-12)
+
+Added the optional `ResourceRetentionBackend` contract alongside Host-only lease `checkpoint` and `restore` primitives.
+Reattachment validates matching task ID, `run` ID, `backend` identity, resource `handle`, and permission digest; remaining lease deadlines deduct elapsed wall-clock interruption time,
+while backward clock jumps, already-settled Ledger leases, conflicting checkpoints, and invalid execution digests are rejected.
+No task-name branches, Host research loops, or legacy format shims were added. Lease checkpoints exclude raw commands and `env` variables.
+
+CPU fixtures running persistent child processes within a shared backend service verify that a fresh `PolicyGateway` instance observes the original running command
+with an execution count of `1`, honors the original lease deadline, and returns idempotent receipts across duplicate releases. This fixture does not prove cross-process persistence in production cluster backends or
+fencing against split-brain legacy controllers. Automatic transactional persistence of provisioning intents, training/inference service reattachment, and canonical in-flight recovery remain pending.
+No model/GPU experiments, environment installations, or remote deployments were executed.
+After freezing source files, rebuilt the wheel from a clean directory; full regression recorded 1702 passed and 71 skipped,
+with only the existing tar extraction deprecation warning. The user's pre-existing `uv.lock` was left untouched and excluded from this batch.
+
+## Batch 26: Persistence of Original Compute Provisioning and Execution Intent (2026-10-12)
+
+Host-private `control/compute_leases` now stores write-once provisioning, lease, and execution-identity records, while the Ledger
+records corresponding SHA-256 digests and sequence numbers. Tracked commands persist a `prepare` record flushed to disk before invoking `begin`; lost launch acknowledgments recover observation via the persisted execution ID.
+Recovery validates the original `RunAuthority`, the unbroken hash/sequence chain, and original provisioning intents, rejecting missing, tampered, or uncommitted records rather than falling back to stale
+checkpoints or re-issuing commands. Interrupted synchronous commands/sessions and unconfirmed `provision` requests remain explicitly marked `unresolved`.
+
+Configuration adds only `TaskSpec.extra.compute_retention.max_checkpoint_bytes`, with zero task-name
+branches, Host research loops, or legacy experiment format shims. Repeated polling of unchanged states avoids redundant disk writes, whereas any single record exceeding the byte cap
+or failing atomic publication halts further execution. The interface remains a Host-only Python API; the Agent has zero read access to the `control/` directory.
+Shared-service CPU fixtures verify automatic journaling, lost-acknowledgment recovery, single-execution guarantees, and ledger/directory permission boundaries.
+Shared root ledgers isolate resource indices per `RunAuthority`, backed by additional tests for multi-execution scopes, byte-limit rejections, and orphaned records.
+Production backend persistence/fencing, release confirmation recovery, training/inference service reattachment, and live five-task acceptance remain pending.
+Targeted compute-evidence and execution-contract suites recorded 39 passed, and existing Gateway/Host/budget suites recorded 55 passed.
+Rebuilt the wheel from frozen source; full regression recorded 1716 passed and 71 skipped, with 1 existing tar warning.
+No model/API/GPU experiments, library installations, or remote deployments were launched.
+
+## Batch 27: Shared Command Collection Path for Training and Inference (2026-10-12)
+
+Added explicit `sync` versus `tracked` execution mode configuration for `train` and `infer` under `TaskSpec.extra.service_execution` (defaulting to
+`sync`); selecting `tracked` against a compute backend that does not declare tracked-execution support fails prior to Host startup and resource provisioning rather than silently falling back.
+Compiled training plans, helper scripts, and inference runs share a single execution-policy runner where lost acknowledgments or transient observation errors query the original execution ID only.
+Artifact collection proceeds exclusively after observing a genuine `completed` terminal state, bounded by the original lease deadline; receipt-capture contexts
+bind to the frozen execution policy so post-startup mutations to configuration dicts cannot alter runtime execution behavior.
+
+Zero task-name branches, Host research loops, or Driver/Target conflations were introduced. CPU protocol doubles exercise SFT/DPO
+training artifact collection alongside inference output and receipt capture; live ML libraries and neural models were not executed. Production Backend execution persistence,
+joint cold recovery of in-flight service operations and compute leases, idempotent provisioning confirmation, and release confirmation remain to be implemented.
+Service and library protocol suites recorded 47 passed; Agent entry point and existing recovery suites recorded 51 passed and 1 skipped;
+execution-policy configuration and live CPU collection tests recorded 11 passed. Rebuilt the wheel from frozen source; full regression
+recorded 1727 passed and 71 skipped, with 1 existing tar deprecation warning. No live model/API/GPU runs or remote deployments occurred.
+
+## Batch 28: Persistent Binding Between Operations and Original Leases/Executions (2026-10-12)
+
+Added generic `OperationComputeBindings` with typed cross-references flushed exclusively to disk and anchored via a Ledger `NOTE` before any compute lease request or command is issued,
+recording the parent operation `manifest` digest, authority scope, requested lease spec, `resolved` resource digest,
+and semantic plus concrete execution digests while omitting raw `argv` and `env` secrets. Training and inference share `ReceiptCapture` binding integration,
+Monitor logs request lifecycle transitions and evidence digests only, and public job states expose path-redacted `compute_bindings` summaries.
+
+Terminal operation recovery no longer trusts receipts in isolation: it cross-checks complete original compute bindings, Ledger `NOTE` anchors, and receipt lease ownership,
+rejecting missing, tampered, orphaned, misattributed, manifest-deleted, or cross-lease borrowed receipts.
+A single operation may bind multiple sequential leases while duplicate execution requests against the same bound lease neither rewrite records nor re-dispatch commands.
+Zero benchmark-name branches, Host research loops, or legacy format converters were added.
+
+Canonical joint reattachment of in-flight operations, production Backend identity/isolation, and provisioning/release confirmation recovery remain unfinished.
+This batch performed CPU protocol development and verification only, with zero live model/API/GPU runs or remote deployments.
+Binding, evidence, and receipt suites recorded 23 passed and 1 skipped; Agent entry point and existing recovery suites recorded 50 passed and 2 skipped.
+Rebuilt the wheel from frozen source; full regression recorded 1737 passed and 71 skipped, with 1 existing tar warning.
+Ownership metadata alone does not enforce runtime access control on service leases; operational authorization for service resources follows in the next batch.
+
+## Batch 29: Operational Authorization for Service Resources (2026-10-12)
+
+Training, inference, and environment services now execute under Host-minted service access scopes, with each operation binding delegating an isolated per-operation sub-scope.
+`PolicyGateway` rejects attempts by generic Agent compute clients to operate on service-owned leases, cross-operation lease borrowing, and service attempts to hijack raw Agent-owned
+leases. Scopes strictly narrow existing role permissions rather than escalating privileges, and `service_scopes.roles` allows configuration to extend scope enforcement to custom user services.
+Deferred contexts and adapter hooks remain supported; interactive sessions re-verify access scopes on every command, ensuring new connections never inherit stale authorization.
+
+Lease `owner` descriptors are anchored in the Ledger prior to `provision` and preserved across lease checkpoints. Recovery verifies both the original `owner` identity and
+permission digest, preventing ownership metadata from being stripped or rewritten to expose a service lease to raw Agent commands; only explicit Host rebinding mints a fresh runtime
+capability handle while invalidating prior handles. Public lease descriptions and forged fields sent over `AgentGate` cannot function as access credentials.
+Zero benchmark branches, Host research loops, or legacy experiment format shims were added.
+
+This batch verifies `PolicyGateway` API authorization; production Backend controller fencing, OS-level container isolation, and canonical joint recovery
+of in-flight operations remain pending. No live model/API/GPU experiments, library installations, or remote deployments occurred.
+Service authorization, session, and Agent entry point suites recorded 69 passed, while retained-resource and research recovery suites recorded 48 passed.
+Updated one fault-recovery test to verify both rejection of unauthorized generic Agent release calls and idempotent original receipt return on authorized Host release without
+double billing (39 related tests passed). With source frozen and the runtime wheel synchronized, final full regression
+recorded 1765 passed and 71 skipped, with 1 existing tar extraction deprecation warning.
+
+## Batch 30: Original Execution Prechecks and Original Artifact Collection (2026-10-12)
+
+Added `OperationExecutionRecovery` to discover in-flight resources from operation `manifest`s and the Ledger, validating complete compute bindings,
+unsettled leases, `owner` scopes, resource specs, concrete and semantic command digests, and execution `tracker` state—re-verifying invariants immediately prior to `attach`.
+Recovery reattaches strictly to the original lease and execution handles while rebinding service access capabilities, never provisioning fresh resources or re-dispatching commands. Partial attachment verification failures never
+report success, repeated calls within the same Host preserve active capability handles, and tracked commands require unambiguous unique IDs.
+
+Extended the shared execution-policy runner with `collect` so normal execution and post-reattachment recovery share identical artifact-collection paths for training plans, while inference likewise
+collects outputs directly from the original execution. Zero input re-uploads, command resubmissions, Host research turns, or benchmark branches exist.
+CPU protocol doubles confirm that a fresh Host instance collects SFT, DPO, and batch inference outputs produced by an already-running child process while resource provision and command execution counts stay at `1`.
+This is not yet canonical in-flight `resume`: wiring operation registries, Adapter output validators, native Agent sessions, and
+receipt/terminal sealing together—alongside production backends and live neural models—remains pending acceptance.
+Targeted in-flight execution, service, and existing recovery suites recorded 41 passed; after freezing source and rebuilding the wheel, full regression
+recorded 1777 passed and 71 skipped, with 1 existing tar extraction deprecation warning. No live model/API/GPU
+experiments, library installations, or remote deployments were conducted.
+
+## Batch 31: In-Flight Registry and Adapter Validation Assembly (2026-10-12)
+
+Added explicit Host-side `restore_running` entry points to the training and inference registries: recovery first validates persisted job state, pre-execution `manifest`s,
+model and input scopes, authorized recipe patches, resource specs, and compute bindings before reattaching to the original lease and invoking `collect`.
+Shared platform code delegates strictly to plugin collection and validation hooks, keeping library-specific rules such as managed output paths encapsulated inside Adapters.
+Normal execution and in-flight recovery share identical LlamaFactory and vLLM input/output validators with zero benchmark-name branches.
+
+Receipt-capture contexts restore original `compute_bindings`, and registries seal write-once terminal records under the original `job_id`. Subsequent Agent `status`/
+`wait` queries and downstream model selections read the recovered outputs seamlessly, duplicate requests under the same ID trigger zero re-execution, and output validation failures release leases cleanly without
+publishing invalid candidates. CPU protocol doubles verify single-execution counts, scope ownership, terminal sealing, and negative tampering rejections.
+
+Canonical `run_from_config` native prechecks and worker-readiness assembly have not yet enabled this mode, so public
+`resume_running` capability reporting remains `false`. Production Backends, Drivers, and the five live scientific benchmark acceptances remain unfinished;
+no live model/API/GPU runs, library installations, or remote deployments occurred in this batch.
+In-flight registry protocol tests recorded 6 passed, and recovery/handoff/authorization suites recorded 30 passed; after freezing source and
+rebuilding the wheel, full regression recorded 1783 passed and 71 skipped, with 1 existing tar extraction deprecation warning.
+
+## Batch 32: Configured In-Flight Research Recovery (2026-10-12)
+
+Extended `RunResume` to explicitly select `research_recovery=terminal` or `tracked`, recording the chosen mode in the persisted resume
+`request` and Monitor audit log. Before instantiating backends, the canonical entry point runs the read-only research-evidence precheck, then verifies
+that the configured compute backend declares both `tracked_executions` and `ResourceRetentionBackend` support prior to provisioning a replacement Agent worker; once the worker is ready, startup re-verifies in-flight
+operations and collects their results through the training and inference registries. Shared layers remain completely agnostic to benchmark or library names, leaving library output checks inside
+Adapters. Original research commands are never re-dispatched and no Host research loop exists.
+
+Joint CPU protocol tests exercise end-to-end recovery from an in-flight training job and in-flight inference job through resumed Agent feedback inspection and explicit final candidate selection, confirming request deduplication, preserved
+lease receipts, deducted lease deadlines, and consistent cumulative budgets. Backends lacking retention or tracking capabilities fail cleanly before replacement worker
+provisioning. `workspace_relative` normalizes logical relative paths so Windows `Path` separators never mismatch POSIX
+research manifest paths. Targeted recovery suites recorded 45 passed and 1 skipped.
+
+Current production cluster Backends do not yet implement the in-flight reattachment contract, and dynamic Gate endpoints or mutated environment variables appropriately cause permission-fingerprint checks
+to reject reattachment rather than weakening verification or writing secrets to disk. Host-managed local Drivers and the five live scientific benchmark acceptances remain unfinished.
+No live model/API/GPU runs, library installations, or remote deployments occurred.
+Rebuilt the runtime package after freezing source; full regression passed (1864 items collected, including environment-skipped items),
+retaining only the existing tar extraction deprecation warning.
+
+## Batch 33: Configured Service Resource Entry Points and Five-Task Migration Audit (2026-10-12)
+
+Restricting access to already-provisioned service leases alone would not stop an Agent from provisioning a separate raw lease to bypass controlled training recipes or review gates.
+Added `TaskSpec.extra.service_only_roles` to restrict designated resource roles exclusively to Host-minted service contexts
+during Agent-initiated provisioning, rejecting direct `ComputeClient` or `AgentGate` lease requests prior to Backend `provision`.
+Configured services still bill against the Agent requester, preserving role permissions, concurrency/resource caps, and cumulative budgets, while public
+owner metadata cannot spoof runtime access capabilities. Lease reattachment during recovery enforces preserved service-role restrictions identically.
+
+Agent `describe` responses now expose `request_routes`, accompanied by reusable configuration snippets under `examples/config_fragments`.
+Custom user services and worker roles validate under the exact same policy without task-name or training-library branches.
+Two-round training, evaluation handoff, and in-flight job recovery all pass CPU protocol verification with `service_only_roles` enabled; related
+Gateway, service-authorization, and CLI suites passed, and the rebuilt runtime wheel passed package contract checks.
+Targeted checks for this batch totaled 82 passed and 2 skipped; a full-repository regression rerun was omitted for this incremental check.
+
+Added `FIVE_TASK_PUBLIC_INTERFACE_MIGRATION.md`, auditing each of the five benchmark tasks against current source code across entry points,
+evaluation paths, and remaining migration gaps. Because the five existing `run_configs` did not yet bind public training/inference adapters, their
+raw-lease task briefs were left unaltered and `service_only_roles` was not prematurely enabled where it would break current configurations. Next steps migrate GPQA first,
+validate arbitrary authorized training methods via PostTrainBench, and preserve Formal replay and AAR review-gate semantics.
+No live model/API/GPU experiments, library installations, or remote deployments occurred, and five-task completion is not claimed.
+
+## Batch 34: GPQA Migration to the Public Training Interface (2026-10-12)
+
+GPQA no longer exposes a hardcoded trainer script or raw `TRAIN` lease commands to the Agent. The task now requires a configured `training` service,
+driving data synthesis, fine-tuning, and checkpoint handoff through `train.describe`/`submit`/`wait`/`evaluate` while keeping all compute provisioning
+strictly triggered by Agent research requests. `TaskSetup` declares service dependencies via `required_research_services`,
+validated by generic startup prior to Backend instantiation while task-specific invariants remain encapsulated inside the GPQA plugin. Zero
+GPQA- or LlamaFactory-name branches were added to shared platform code. Training Adapters now declare an `input_contract` projected directly to the Agent.
+
+GPQA startup verifies that `training` and the baseline evaluation share the exact same base-model path and cross-checks the actual baseline model directory-tree digest against
+the declared training base-model digest. `path_identity` reuses `ArtifactStore` hashing and symlink-boundary checks in
+read-only mode without duplicating multi-gigabyte weight directories. GPQA now enables `service_only_roles` on `TRAIN` and `INFER`, retiring the legacy fixed trainer script,
+its orphaned unit tests, legacy raw-lease task brief instructions, and historical operational scratch notes in `task_spec`.
+
+The sample GPQA `training` configuration selects LlamaFactory full-parameter SFT (1 epoch, seed `23`, single GPU with 8 CPUs and 128 GiB RAM),
+allowing the Agent to iterate purely on training data and optionally chain off completed checkpoints within the run—an explicit adaptation from the historical LoRA recipe.
+Model tree SHA-256 digests, exact library versions, chat templates, and training container image references retain explicit operator placeholders so the example cannot be
+mistaken for a ready-to-launch live run without fabricating asset digests. The task `README` documents operator preparation steps.
+
+Canonical entry-point CPU protocol tests pass baseline evaluation plus 5 training rounds against the 100-question evaluation protocol through explicit Agent final selection,
+and confirm pre-Backend rejection of missing services or mismatched base-model bindings alongside pre-training rejection of baseline digest mismatches.
+ML libraries and inference engines use explicit protocol doubles rather than constituting scientific reproduction evidence. Production environments,
+live Drivers/models, and migration of the remaining four tasks remain pending acceptance; no installations or live runs occurred.
+After freezing source and rebuilding the runtime wheel, full regression passed (1877 items collected, including environment-skipped items),
+retaining only the existing tar extraction deprecation warning.
+
+## Batch 35: Generic Method Bundles and PostTrainBench Migration (2026-10-12)
+
+Added the generic `python_method` training Adapter: the Agent edits method code and auxiliary data inside configured writable workspace roots,
+and the public training service freezes the method bundle and invokes the declared `entrypoint` with standardized `model`, `recipe`, and `output`
+arguments. Algorithms, package dependencies, environment variables, output checkpoint requirements, and compute specs are all declared via configuration, keeping both the Adapter and shared services agnostic
+to benchmark names. This preserves full algorithmic code-modification freedom without constraining PostTrainBench to fixed SFT hyperparameter tuning.
+
+Introduced `TrainingPlan.v2` adding digest-bound `output_subdir` collection so shared services collect strictly the declared output subdirectory; `v1` plans are rejected without automatic
+up-conversion. Normal execution and in-flight `collect` recovery share identical plan, recipe, and output validators while preserving original operation identities across receipts and budgets.
+CPU checks verify custom-named output subdirectories, iterative code/data revisions, lease release on output validation failure, and in-flight
+execution reattachment with atomic execution counts confirming zero duplicate runs on recovery.
+
+Migrated the AIME (PostTrainBench) task to `train.submit`/`wait`/`evaluate`, providing the baseline starter implementation at `methods/starter/run.py`
+while allowing the Agent to author and select alternative authorized training methods. Every training job starts cleanly from the initial base model, cross-checking the baseline directory-tree
+digest against the training base-model declaration; legacy `train_image` and `train_python` parameters on `TaskSetup` moved into top-level
+`training` configuration. Workspace inputs, base-model provenance, complete `final_model` weight validation, and the official 30-problem AIME evaluation protocol remain strictly isolated.
+`TRAIN` and `INFER` roles enforce `service_only_roles`, and the Host runs fixed evaluation exclusively on candidates explicitly submitted by the Agent.
+
+Canonical entry-point CPU tests exercise baseline evaluation, two distinct code-and-data training methods, feedback reads, explicit final
+selection, and final evaluation protocol execution on the chosen checkpoint. Trained weights and scorers use explicit CPU doubles with no live MiniCPM weights,
+official vLLM inference, GPUs, or external API runs; container images, library versions, model digests, and production isolation still require live acceptance.
+After freezing source and rebuilding the runtime wheel, full regression passed (1888 items collected, including environment-skipped items),
+retaining only the existing tar extraction deprecation warning.
+
+## Batch 3: Public Task Plugin Interfaces and Overall Delivery Goal
+
+Task plugins now inspect candidate selection outcomes exclusively through `Host.evaluation_session()` and the read-only `EvalBroker.selected_attempt_id`
+property instead of accessing private Host or Broker attributes. When no candidate has been selected,
+`selected_payload_path()` raises an explicit error rather than allowing read helpers to silently fall back to the latest attempt; final selection continues to be recorded solely via
+the Agent's `request_final` request. No task-name branches or legacy interface compatibility shims were added.
+
+Added `PLATFORM_DELIVERY_GOAL.md` defining shared platform modules, the five validation tasks, current implementation status, and
+final acceptance criteria, explicitly marking the original planning baseline table as a historical snapshot. Filling out remaining standard launch configuration examples follows in subsequent batches.
+Across eight affected test modules, 70 tests passed, followed by a clean full local regression pass (1441 items collected, including existing environment-skipped items)
+retaining only the existing tar extraction deprecation warning. Rebuilt the Docker-build input wheel offline from clean source, with package contract
+checks verified inside the full regression run. No compute resources were requested, no models were invoked, and no live experiments were launched.

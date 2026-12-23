@@ -88,10 +88,12 @@ HISTORY = ("docs/evidence/", "docs/progress/", "docs/development_records/", "doc
 #: Files whose job is to spell the old name.
 ALLOWED = {
     "docs/RELEASE_NOTES.md",                       # the AC002 and AC001 sections, as released
+    "docs/zh/RELEASE_NOTES.md",                    # Chinese edition of the same release notes
     "src/multivac_rsi/legacy_identifiers.py",      # the table
     "tests/test_legacy_identifiers.py",
     "tests/test_one_cut_rename.py",
     "docs/MIGRATION_MULTIVAC_RSI.md",
+    "docs/zh/MIGRATION_MULTIVAC_RSI.md",
 }
 MARKED = "scripts/site_leak_check.py"              # three marked lines: the table's standalone copy
 #: The inference layer's three measured sources. The runtime compares each file's byte sha256
@@ -197,7 +199,8 @@ def test_outside_history_the_old_name_is_spelled_only_where_it_is_allowed():
     # and the placeholder count did not move. Measured by this clause, not added
     # up -- the comment above records what happened the last time a split here was
     # described rather than asserted.
-    assert (images, with_registry, bare) == (103, 28, 75), (
+    # 108/31/77 since adding the bilingual docs/zh/ mirrors (+3 placeholder, +2 bare).
+    assert (images, with_registry, bare) == (108, 31, 77), (
         "old-name image references kept: %d, of which %d are written with a site placeholder in "
         "front and %d bare. These go down as the images are rebuilt under the new name; move all "
         "three on purpose." % (images, with_registry, bare))

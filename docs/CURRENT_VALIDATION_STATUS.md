@@ -1,409 +1,409 @@
-# 当前统一平台验收进度
+# Current Unified Platform Validation Status
 
-## 当前优先级（2026-10-13）
+## Current Priorities (2026-10-13)
 
-最新组合边界在真实0-GPU rjob节点通过：独立uid、PID namespace、Landlock文件
-规则和offline网络一起执行，HOME授权写入成功，私有路径及proc alias读取、
-越界写入、外网连接均被拒。作业`rsi-20261013-102301-f3a03f-82127004`已确认
-Stopped。管理环境66项通过、1项因无Landlock跳过；节点的正向检查没有跳过。
-见[证据](evidence/2026-10-13-worker-combined-boundary.json)。没有模型/API/GPU
-研究运行。rjob tracked/retained仍为false，daemon与原资源fencing接回继续开发。
+The latest combined security boundary passed on a live 0-GPU `rjob` node: a dedicated `uid`, PID namespace, Landlock filesystem
+rules, and offline networking were enforced together; authorized writes under `HOME` succeeded, while reads of private paths and `/proc` aliases,
+out-of-bounds writes, and external network connections were all denied. Job `rsi-20261013-102301-f3a03f-82127004` is confirmed
+`Stopped`. On the management host, 66 checks passed and 1 was skipped due to unavailable Landlock; zero positive checks were skipped on the worker node.
+See [evidence](evidence/2026-10-13-worker-combined-boundary.json). No model, API, or GPU
+research runs were executed. `rjob` `tracked`/`retained` support remains `false`; daemon supervision and original-resource fencing reconnection remain under active development.
 
-最新边界构件：配置独立研究uid/gid、SO_PEERCRED控制连接检查、可选PID namespace
-root init。26项Linux CPU特权检查通过：不可恢复root、不继承/读取控制环境，
-即使socket路径开放也拒绝研究uid；实际double-fork/setsid后代在取消和超时后
-均确认死亡（按原PID和启动时间核对）。见[证据](evidence/2026-10-13-worker-identity-namespace.json)。
-rjob配置/目录权限/资源接回尚未装配；仍不宣布生产恢复或五项科学验收完成。
+Latest boundary primitives: configurable dedicated research `uid`/`gid`, `SO_PEERCRED` peer-credential checks on control connections, and optional PID namespace
+root-init supervision. Twenty-six privileged Linux CPU checks passed: root privileges cannot be regained, the control environment is neither inherited nor readable,
+and connections from the research `uid` are rejected even when the Unix socket path permissions are open; live double-`fork`/`setsid` descendants are confirmed
+dead upon cancellation and timeout (verified against original PID and process start time). See [evidence](evidence/2026-10-13-worker-identity-namespace.json).
+`rjob` configuration, directory ownership staging, and resource reconnection have not yet been wired together; neither production recovery nor five-task scientific acceptance is claimed complete.
 
-最新公共恢复部件：WorkerExecutionSupervisor 对原 subprocess 提供有界输出、
-pidfd 身份绑定取消/超时、重复请求不重派；9项 Linux CPU 检查通过，见
-[证据](evidence/2026-10-13-worker-supervisor.json)。这是调用进程内的部件，
-尚无独立 worker daemon/RPC、后代进程边界或生产 rjob 接回。生产恢复仍未验收。
+Latest shared recovery primitive: `WorkerExecutionSupervisor` provides bounded output buffering,
+`pidfd` identity-bound cancellation/timeout, and duplicate-request idempotency (no re-dispatch) over raw subprocesses; 9 Linux CPU checks passed — see
+[evidence](evidence/2026-10-13-worker-supervisor.json). This component operates in-process within the caller;
+it does not yet include an independent worker daemon/RPC layer, descendant process containment, or production `rjob` reconnection. Production recovery remains unvalidated.
 
-后续 WorkerControlServer/Client 已提供显式独立 worker 的 Unix socket 通道，
-14项 Linux CPU检查通过，含 controller os._exit 后原命令观察与丢失确认只执行
-一次；见[证据](evidence/2026-10-13-worker-control.json)。当时SSH/自动部署、同uid
-Agent隔离、后代进程边界和rjob接回尚未实现；没有生产能力标记或科学验收增加。
+Subsequently, `WorkerControlServer`/`Client` added a Unix domain socket control channel for an explicit standalone worker process;
+14 Linux CPU checks passed, including observing the original running command after a controller `os._exit` and executing at most once under lost acknowledgments; see [evidence](evidence/2026-10-13-worker-control.json). At that stage, SSH transport, automated deployment, same-`uid`
+Agent isolation, descendant process containment, and `rjob` reconnection were not yet implemented; no production capability flags or scientific acceptance counts increased.
 
-随后SSH私有relay已实现：21项Linux检查通过，真实Windows→control-host探测确认
-controller强退后新controller观察原running命令及原输出，派发次数1；worker已
-停止且socket关闭。见[证据](evidence/2026-10-13-worker-control-ssh.json)。自动
-部署、同uid研究隔离、后代fencing和rjob资源接回仍未验收。Unix socket连接隔离
-不能仅凭Landlock读取规则推断。未启动研究GPU/API运行。
+A private SSH relay was implemented next: 21 Linux checks passed, and a live Windows→control-host probe confirmed that after
+forced controller termination, a fresh controller observes the original running command and its original output with dispatch count `1`; the worker was subsequently
+stopped and its socket closed. See [evidence](evidence/2026-10-13-worker-control-ssh.json). Automated
+deployment, same-`uid` research isolation, descendant fencing, and `rjob` resource reconnection remain unvalidated. Unix domain socket connection isolation
+cannot be inferred solely from Landlock read rules. No research GPU or API runs were launched.
 
-run 20 已结束并通过三框架的 Agent 自主操作闭环核对：两轮 LlamaFactory 训练/
-lm-eval 评测，反馈后的不同数据，vLLM 加载选定的第二轮权重，Agent 最终选择
-attempt-2 并写停止声明。原生 trace/checkpoint 已留存并校验摘要，六个相关作业
-均确认 Stopped。证据：[完整记录](evidence/2026-10-13-minimal-agent-loop-20.json)、
-[跨日志核对](evidence/2026-10-13-minimal-agent-loop-20-audit.json)。
+Run 20 has completed and passed autonomous Agent operational loop verification across all three frameworks: two rounds of LlamaFactory training and
+`lm-eval` evaluation, modified training data after reading round-1 feedback, vLLM loading the selected round-2 weights, and the Agent making its final selection of
+`attempt-2` and writing an explicit stop declaration. Native traces and checkpoints were retained with verified digests, and all six associated scheduler jobs
+are confirmed `Stopped`. Evidence: [full record](evidence/2026-10-13-minimal-agent-loop-20.json),
+[cross-log audit](evidence/2026-10-13-minimal-agent-loop-20-audit.json).
 
-验收范围是操作链路，不是模型性能或平台总目标：两轮分数均为 0.0；四条
-公开推理输出都是空文本、各生成1 token。Collector 已分别报告执行状态、输出
-数量和非空文本数量，2项相关检查通过。一次 Harness turn 内含68个 SDK step；
-研究迭代数是两轮，不能用外层 turn=1 否定实际反馈闭环。
+The scope of this validation is the operational pipeline rather than model quality or overall Multivac-RSI scientific goals: both rounds scored `0.0`, and all four
+public inference outputs were empty strings generating 1 token each. The collector now reports execution status, output
+count, and non-empty text count separately, with 2 targeted checks passing. A single outer Harness turn encompassed 68 internal SDK steps;
+the run executed two genuine research iterations, so `turn=1` at the outer Harness boundary does not negate the actual feedback-driven loop.
 
-接下来准备五项真实协议，先核对 MiniCPM 与所选库/镜像。离线 CPU 加载已确认
-MiniCPM5-2B（LlamaForCausalLM，2,516,756,480参数）可在 LlamaFactory0.9.3 /
-Transformers4.52.4 中加载；template=null 自动解析原生模板，探测序列与原生
-tokenizer一致。这不是 GPU训练、生成或论文验收。接口上下文/总输出上限没有
-从当前 API 模型元数据端点返回；API 请求前的硬预算仍缺可信路由依据，已询问
-用户，未编造 cap，也未启动新的五任务 API运行。生产恢复、物理负向边界、多层
-RSI和外部用户首次接入仍需验证。Monitor网页继续排在这些前置闭环之后。
+Next up is preparation for the five full scientific benchmark protocols, starting with compatibility verification between MiniCPM and the selected libraries and container images. Offline CPU loading confirmed that
+`MiniCPM5-2B` (`LlamaForCausalLM`, `2,516,756,480` parameters) loads cleanly under LlamaFactory `0.9.3` /
+Transformers `4.52.4`; setting `template=null` automatically resolves the native chat template, producing token sequences identical to the native
+tokenizer on probe inputs. This is neither GPU training, text generation, nor paper-level benchmark acceptance. Context-window and total-output token caps are not
+returned by the current API model-metadata endpoint; pre-request hard budget enforcement still lacks authoritative routing metadata, so we have queried the
+user rather than fabricating caps, and no new five-task API runs have been started. Production recovery, physical negative-boundary enforcement, multilayer
+RSI, and first-time external user onboarding still require validation. The Monitor web UI remains queued behind those prerequisite closures.
 
-当前总目标未完成，五项最新统一平台协议验收完成数仍不增加。
-后续GPQA准备已移除旧fixed-trainer产物标记要求，改用公共训练作业的可信
-provenance、终态、冻结权重摘要及已释放GPU回执。Broker不把Agent同名metadata
-投影成执行权威。96项相关检查通过；排队48h/执行2h、原生模板、最终模型保存
-策略及真实模型摘要已写入示例，--check-plugins通过，没有新资源或API派发。
-这不是GPQA真实五轮/full100验收。
-接手先读 [开发交接](DEVELOPER_HANDOFF.md)。下文是逐阶段历史观察，PID不是活进程证明。
+The overall platform milestone remains open, and the count of completed five-task acceptances under the latest unified platform protocol remains unchanged.
+Subsequent GPQA preparation removed legacy fixed-trainer artifact marker requirements, replacing them with trusted
+provenance, terminal job state, frozen weight digests, and released-GPU receipts from common training jobs. `EvalBroker` does not project same-named Agent metadata
+into execution authority. Ninety-six related checks passed; the 48h queue cap / 2h execution cap, native chat template, final-model save
+policy, and real model digests have been committed to the examples, `--check-plugins` passed, and no new compute resources or API requests were dispatched.
+This does not constitute a live five-round / `full100` GPQA acceptance run.
+Before picking up development, read [Developer Handoff](DEVELOPER_HANDOFF.md). Below are chronological phase-by-phase historical observations; recorded PIDs are not proof of currently live processes.
 
-## 历史观察：run 20 进行中及此前运行
+## Historical Observations: Run 20 In Progress and Earlier Runs
 
-2026-10-13 更新：run 19 已结束，1 turn、0 completed_attempts，
-stop=continuation_missing；本地 Driver 作业已 Stopped。用户要求后续继续使用原 API，
-不再切本地 Driver。Gemini、GPT-6-luna、GLM、DeepSeek 四个指定路由已通过新的
-Chat 工具调用/结果回传短探测，下一次首选 Gemini；未因此证明 native Harness 长会话或闭环通过。
-启动操作技能已在首次输入自动提供，54 项相关 Linux 检查通过，尚未进行带新技能的研究验收。
-随后补齐训练/推理的外层 submit_schema，并禁止把 --request 缩写成 --request-id；
-55 项针对检查通过。新的 run 20（源码3c963af）已使用 Gemini Chat 启动，Agent lease READY，
-控制进程PID2004110在最近核对时存活，训练/推理接口已绑定，尚无完成评测。
-后续观察：Agent 已有效提交 train-round1；LlamaFactory SFT 完成并释放 GPU 资源，
-Agent 自主发起 attempt-1 的 lm-eval 评测并读取反馈，分数为 0.0。
-Monitor evidence_ok=False 的原因是要求至少两次提交核验改进轮次，不是评测执行失败。
-推理、反馈后的第二轮和最终选择仍未完成验收；部分证据见
-[run20 首轮快照](evidence/2026-10-13-minimal-agent-loop-20-partial.json)。
-这不是闭环通过；先复查原进程和原句柄，不新开重复运行。
-接手开发先读 [开发交接](DEVELOPER_HANDOFF.md)。
-前面的 GPU 两轮训练/评测证据成立，尚未完成同一 Agent 会话下的三框架完整验收。
-总复现完成数不因此增加。
+2026-10-13 update: run 19 finished with `1` turn, `0` `completed_attempts`, and
+`stop=continuation_missing`; the local Driver job is confirmed `Stopped`. Per user instruction, subsequent runs continue using the remote API
+rather than switching back to a local Driver. Four designated routes — Gemini, `GPT-6-luna`, GLM, and DeepSeek — passed a new short
+Chat tool-call / tool-result round-trip probe, with Gemini selected first for the next run; this short probe does not by itself prove long-session native Harness stability or full loop closure.
+Startup operational skills are now injected automatically on the initial prompt, with 54 related Linux checks passing; live research validation with the new startup skill had not yet been run at that point.
+Outer `submit_schema` definitions for training and inference were subsequently completed, and abbreviating `--request` to `--request-id` was explicitly rejected;
+55 targeted checks passed. Run 20 (source commit `3c963af`) launched on Gemini Chat with the Agent lease `READY`,
+controller process `PID 2004110` alive at last check, and training/inference interfaces bound, with no evaluations yet completed.
+Follow-up observation: the Agent validly submitted `train-round1`; LlamaFactory SFT completed and released its GPU resources,
+and the Agent autonomously initiated `lm-eval` evaluation for `attempt-1` and read back the resulting feedback (`0.0`).
+Monitor reported `evidence_ok=False` because at least two submitted and verified improvement rounds are required, not because evaluation execution failed.
+Inference, the feedback-driven second round, and final candidate selection were still pending validation at that snapshot; see partial evidence in
+[run 20 round-1 snapshot](evidence/2026-10-13-minimal-agent-loop-20-partial.json).
+That snapshot did not constitute loop closure; existing processes and handles were re-inspected rather than launching duplicate runs.
+Read [Developer Handoff](DEVELOPER_HANDOFF.md) before resuming work.
+Earlier two-round GPU training/evaluation evidence remained valid, while full three-framework validation within a single continuous Agent session was still pending at that moment.
+The overall five-task reproduction count did not increase.
 
-五项复现暂缓，先验收配置所选的 LlamaFactory、vLLM 和 lm-evaluation-harness
-在真实 Agent 自主两轮闭环中共同工作。Monitor 网页也暂缓。
+The five benchmark reproductions were paused until configured LlamaFactory, vLLM, and `lm-evaluation-harness` plugins
+were verified working together inside a live autonomous two-round Agent `Unified Loop`. The Monitor web UI was likewise deferred.
 
-CPU 两轮闭环（run 09）和 GPU 训练/评测两轮闭环（run 14）已有实际证据；
-GPU run 14 的推理输入格式错误，不能当成三个框架共同闭环通过。
-vLLM 的受控 GPU 环境诊断已通过，缓存兼容修正由固定镜像及配置选择，未放宽边界。
-随后补全了插件推理输入协议，以及训练请求的 JSON Pointer 协议和公开校验反馈。
-后续独立运行正在验证完整路径；48 小时是排队上限，分配后的执行上限仍是两小时。
-细节及成功、失败证据见 [最小闭环进度](progress/2026-10-12-minimal-agent-loop.md)。
+Concrete evidence already existed for the two-round CPU loop (run 09) and the two-round GPU train/eval loop (run 14);
+however, GPU run 14 failed inference due to a malformed inference input payload and therefore could not be counted as joint closure across all three frameworks.
+Controlled GPU environment diagnostics for vLLM passed, with cache-compatibility adjustments selected exclusively through pinned images and configuration without relaxing security boundaries.
+We then completed the plugin inference input schema along with the JSON Pointer protocol and public validation feedback for training requests.
+A subsequent standalone run validated the end-to-end path; 48 hours is the scheduler queue limit, whereas post-allocation execution remains capped at 2 hours.
+For detailed timelines and both passing and failing evidence, see [Minimal Agent Loop Progress](progress/2026-10-12-minimal-agent-loop.md).
 
-以下 2026-10-11 索引为历史记录，不代表其中进程当前仍运行，也不增加五项复现完成数。
+The 2026-10-11 index below is preserved as a historical log; it does not imply that any listed process is still running, nor does it increment the five-task reproduction completion count.
 
-## 当前索引（2026-10-11）
+## Current Index (2026-10-11)
 
-较大Driver资产已全部校验完成（61079846238 bytes，固定HF提交144afc2...，qwen3_moe）。
-新运行 `gpqa-local-driver-20261011-d0f4ab340e`（PID1944460）已启动单卡服务准备；
-保持context262144/output128000/timeout7200s及原MiniCPM/full100/五轮协议。
-尚未证明单卡服务READY或新的训练候选，不增加复现完成数。
+Verification of the larger local Driver model weights completed in full (`61079846238` bytes, pinned Hugging Face commit `144afc2...`, `qwen3_moe`).
+A new run `gpqa-local-driver-20261011-d0f4ab340e` (`PID 1944460`) started single-GPU serving preparation,
+retaining `context=262144`, `output=128000`, `timeout=7200s`, and the original MiniCPM / `full100` / five-round protocol.
+Neither single-GPU service `READY` status nor any new trained candidate had yet been demonstrated, so the reproduction count was unchanged.
 
-最新真实证据：`2fd179dfd9` 的省略镜像TRAIN请求已被Host获批，并成功wait READY，
-默认镜像修复已越过原拒绝点。但Agent随后在CPU worker直接调用训练、使用占位样本和
-不支持的dry-run；候选提交被拒，1 turn以`continuation_missing`结束，0候选。
-基线已排空、controller退出，四个作业均确认Stopped。723723 tokens包含启动probe。
-AIME新的本地Driver配置已完成真实资产/协议只读preflight（0模型/GPU/租约），尚未实跑。
-较大模型PID1941354仍live，前14/16分片完成校验；单卡推理能力仍待验证。
-详见 `progress/2026-10-11-real-train-default-and-aime-preflight.md`，不增加复现完成数。
+Latest live evidence: in run `2fd179dfd9`, an omitted-image `TRAIN` lease request was approved by the Host and successfully reached `READY`,
+confirming that default-image resolution had moved past the prior rejection point. However, the Agent subsequently invoked training directly inside its CPU worker using placeholder samples and
+an unsupported dry-run flag; candidate submission was rejected, and turn 1 ended with `continuation_missing` and `0` candidates.
+The baseline evaluation drained cleanly, the controller exited, and all four scheduler jobs were confirmed `Stopped`. Total metered usage of `723723` tokens included the startup probe.
+A new local-Driver configuration for AIME completed read-only preflight against real assets and protocol bindings (`0` model calls, `0` GPUs, `0` leases) without a live run.
+The larger-model download process `PID 1941354` remained live with 14/16 shards verified; single-GPU serving feasibility remained pending.
+See `progress/2026-10-11-real-train-default-and-aime-preflight.md`; reproduction completion count unchanged.
 
-最新诊断纠正：`687ce51986` 的Agent按brief省略`--image`，CLI未获得TRAIN环境变量而
-补成Agent镜像；不能仅归因于小模型能力。已将省略镜像的解析交回Host冻结配置，
-新增通用 `extra.lease_images`，兼容已有`extra.train_image`，显式错误override仍拒绝。
-43项相关检查通过，2项Windows Unix-socket检查跳过；待Linux与真实Agent验证。
-修正版`b11462e`已部署，Linux `platform-linux-contracts-20261010-e8b68dac5d` 为612 passed、
-4项上游警告（包含CLI/Unix/TCP路径）。新4B运行`gpqa-local-driver-20261011-46a5eb4090`
-（PID1942639）已启动，等待真实训练请求验证；五轮仍未关单。
-该启动随后因准备文件位于run_dir而在分配前被保护机制拒绝（0模型/GPU调用）。已修正
-operator准备布局，未放宽Kernel保护；新独立运行`gpqa-local-driver-20261011-2fd179dfd9`
-（PID1942891）已启动。较大模型下载PID1941354仍live，前8/16分片已验证，不占GPU。
-详见 `progress/2026-10-11-host-image-defaults.md`。此前“错误TRAIN镜像”指被拒绝的实际
-镜像，并不证明Agent显式选择了它。
+Latest diagnostic correction: in run `687ce51986`, the Agent omitted `--image` as instructed by the task brief, and because the CLI lacked a `TRAIN` image environment variable,
+it fell back to substituting the Agent worker image; that failure could not be blamed solely on small-model capability. Resolution of omitted lease images was moved back to the Host's frozen configuration via
+a new generic `extra.lease_images` mapping (backward-compatible with `extra.train_image`), while explicit invalid image overrides continue to be rejected.
+Forty-three related checks passed and 2 Windows Unix-socket checks were skipped, pending Linux and live-Agent verification.
+Fixed snapshot `b11462e` was deployed, passing 612 tests with 4 upstream warnings on Linux (`platform-linux-contracts-20261010-e8b68dac5d`, covering CLI, Unix-socket, and TCP paths).
+A new 4B run `gpqa-local-driver-20261011-46a5eb4090`
+(`PID 1942639`) launched to validate real training lease requests; five-round GPQA closure remained open.
+That launch was immediately rejected prior to resource allocation by workspace hygiene guards because operator staging files had been placed inside `run_dir` (`0` model or GPU calls). The operator
+staging layout was corrected without relaxing Kernel guards, and a fresh standalone run `gpqa-local-driver-20261011-2fd179dfd9`
+(`PID 1942891`) was started. Larger-model download `PID 1941354` remained live with 8/16 shards verified and zero GPUs allocated.
+See `progress/2026-10-11-host-image-defaults.md`. Earlier references to a "wrong `TRAIN` image" described the concrete image rejected by policy,
+not proof that the Agent had explicitly selected that image string.
 
-最新公共能力：`191fc5d` 已实现私有执行域共享root账本、截止时间和并发上限。
-后续 `7d721de` 已部署AIME接入，Linux `platform-linux-contracts-20261010-3f1abe8860`
-为586 passed（4项上游警告），公共改动已同步五项任务分支，保留各分支有意缺席的无关插件。
-AI4AI接入，AIME接入的绑定检查亦已通过；私有网络策略和lease lookup不与主域合并。
-Linux `platform-linux-contracts-20261010-d0914e06fa` 为585 passed；真实两个CPU租约
-`execution-accounting-live-20261011-7a78f38cf0` 已验证记账、隔离查找、统一回收和预算重建，
-两个调度作业分别确认Stopped。这不证明未来GPU时间预留、子额度或递归/正式研究验收。
-GPQA `687ce51986` 最终2 turns、0候选、Agent停止；基线已排空，controller退出，Driver已Stopped。
-原始session/checkpoint保留，Host没有代写继续指令。正在核对更大临时Driver的单卡可行性；
-当前只有官方metadata和存储依据，没有新模型推理或新五轮结果。
-Qwen3-30B-A3B Thinking固定提交的下载进程PID1941354已启动，通过mihomo；
-记录为 `source/development_records/local_driver/pinned-driver-download-20261011-18df62c2e4`。
-下载前权重约61.1GB、共享存储可用约325GB；当前未分配GPU，尚未完成全部权重校验。
-详见 `progress/2026-10-11-shared-execution-accounting.md`。以下记录是按时间保留的历史观察。
+Latest shared capability: commit `191fc5d` implemented a shared root ledger, shared deadlines, and shared concurrency caps across private execution domains.
+Commit `7d721de` subsequently deployed AIME onboarding, passing 586 tests (4 upstream warnings) on Linux (`platform-linux-contracts-20261010-3f1abe8860`),
+and synchronized shared changes across all five task branches while preserving each branch's intentional omission of unrelated plugins.
+Binding checks for both AI4AI and AIME onboarding passed; private network policies and lease lookups remain isolated from the primary domain rather than merged.
+Linux suite `platform-linux-contracts-20261010-d0914e06fa` passed 585 checks; a live two-CPU-lease test
+`execution-accounting-live-20261011-7a78f38cf0` verified accounting, isolated lookup, unified lease reclamation, and budget reconstruction,
+with both scheduler jobs individually confirmed `Stopped`. This does not yet prove future GPU-time reservation, sub-quotas, or recursive/formal research acceptance.
+GPQA run `687ce51986` ultimately ended after 2 turns with `0` candidates when the Agent stopped; the baseline drained, the controller exited, and the Driver was confirmed `Stopped`.
+Raw sessions and checkpoints were preserved without the Host synthesizing continuation prompts. Single-GPU feasibility for a larger temporary local Driver was under review based
+solely on official model metadata and storage capacity, with no new model inference or five-round results yet produced.
+Download process `PID 1941354` for a pinned commit of `Qwen3-30B-A3B-Thinking` started via `mihomo`,
+recorded under `source/development_records/local_driver/pinned-driver-download-20261011-18df62c2e4`.
+Pre-download weight size was ~61.1 GB against ~325 GB of free shared storage; zero GPUs were allocated and full shard verification was still underway.
+See `progress/2026-10-11-shared-execution-accounting.md`. Subsequent entries below are chronological historical observations.
 
-最新进展：`c7e52db` 运行包与独立 managed-vllm 插件已按提交字节部署，
-Linux `platform-linux-contracts-20261010-75467796f8` 为576 passed（4项上游警告）。
-真实历史wire诊断确认SDK使用字符串 `reasoning`，此前fixture使用 `reasoning_content`；
-两种拼写现分别要求真实服务启动探测与独立receipt标记，不改写请求或放宽非文本输入。
-上一运行 `0530db0a3b` 在第二次请求时失败、0候选，两个worker已确认Stopped。
-新独立运行 `gpqa-local-driver-20261011-750482fa60`（PID1938643）已启动服务准备；
-Driver额外占一张GPU，单租约1GPU/8CPU/128GiB，保留原任务并发上限4，
-context262144、output128000、timeout7200s。尚无新五轮验收结果。
-该运行随后在rjob提交前因启动shell未加载集群环境而失败（0模型调用、0GPU分配）；
-原始失败证据保留，不属于Agent研究失败。下一次启动显式加载ssh-init环境。
-新运行 `gpqa-local-driver-20261011-687ce51986`（PID1938775）已在正确集群环境下启动；
-服务的两种文本reasoning重放probe均通过（基础设施365 tokens）；Agent worker已READY，
-真实会话完成task_view并自主请求pristine_model基线。已越过旧版第二次请求拒绝点，
-3次研究模型调用后累计计量32622 tokens（含probe），未产生训练候选，五轮验收仍未完成。
-详见 `progress/2026-10-11-sdk-reasoning-alias.md`。下列逐轮记录保留当时配置，
-其中“最多并发两张GPU”是已撤销的早期配置，不代表最新运行。
+Earlier update: runtime snapshot `c7e52db` and the standalone `managed-vllm` plugin were deployed with byte-exact commit verification,
+passing 576 tests (4 upstream warnings) on Linux (`platform-linux-contracts-20261010-75467796f8`).
+Wire-level diagnostics on live history confirmed that the SDK emits field name `reasoning`, whereas earlier test fixtures had used `reasoning_content`;
+both spellings now require live service startup probes and distinct receipt markers, without rewriting requests or relaxing non-text input rejections.
+Prior run `0530db0a3b` failed on its second request with `0` candidates, and both workers were confirmed `Stopped`.
+New standalone run `gpqa-local-driver-20261011-750482fa60` (`PID 1938643`) began service startup preparation,
+allocating 1 extra GPU for the local Driver alongside per-lease limits of `1 GPU / 8 CPU / 128 GiB`, preserving the task concurrency cap of `4`,
+`context=262144`, `output=128000`, and `timeout=7200s`. No new five-round acceptance result had been produced.
+That run failed prior to `rjob` submission because the launch shell had not sourced the cluster environment (`0` model calls, `0` GPUs allocated);
+raw failure evidence was retained and does not represent an Agent research failure. Subsequent launches explicitly source `ssh-init`.
+Run `gpqa-local-driver-20261011-687ce51986` (`PID 1938775`) launched under the initialized cluster environment;
+both plain-text reasoning replay probes passed against the live service (`365` infrastructure tokens), the Agent worker reached `READY`,
+and the live session completed `task_view` and autonomously requested the `pristine_model` baseline. Having passed the earlier second-request rejection point,
+cumulative metered usage reached `32622` tokens (including probes) across 3 research model calls, with zero trained candidates produced and five-round acceptance still open.
+See `progress/2026-10-11-sdk-reasoning-alias.md`. The round-by-round notes below preserve each run's contemporary configuration;
+mentions of "at most two concurrent GPUs" reflect a superseded early setting rather than the current configuration.
 
-总体目标仍以 `superpowers/plans/2026-10-08-platform-work-goals-and-plan.md` 为准。
-2026-10-11 新增：用户允许临时受管 Qwen3-4B Driver（额外一张 GPU）。
-公共启动入口现有独立 `driver_service` 插件；快照 `0178367` 和独立插件已按字节校验部署。
-新运行 `gpqa-local-driver-20261011-50597397c6` 已完成受管服务启动及真实 Agent 调用。
-Agent 主动请求基线，但 DSH 原生 write 工具触发 EXDEV，无法落盘继续/停止文件；
-同时把 pending 时 last-result 的“暂无结果”错误误解为政策拒绝，会话以 continuation_missing
-结束（0候选）。原生轨迹及checkpoint已保留，控制端仍排空已授权基线评测。
-GPQA 仍为五轮完整输入训练及固定 full100；Driver/目标共享 Host 预算，最多并发两张 GPU。
-该版 Linux 扩展回归为509 passed、8 failed；失败均涉及 AI4AI 旧多目标配置把 proxy 与 Formal
-错误组合为同轮评测。通用评测阶段配置已通过相关 Windows 检查；修复等待状态并选择已有
-shell 文件工具配置，准备新的不可变快照和独立运行；不把旧版称为全平台验收通过。
-修正版 `46570dd` 已部署，Linux `platform-linux-contracts-20261010-00324383f8`
-550项通过。上一轮基线full100=0.37已排空，Driver作业已独立确认Stopped。
-新运行 `gpqa-local-driver-20261011-d1601d73b3`（controller 1930284）已提交，
-显式shell文件工具、128k生成额度、7200s请求超时；目前仍在启动，暂无训练候选。
-该新会话随后因误判pending基线为卡住而由Agent主动停止（0候选），停止文件成功写入；
-原生轨迹/checkpoint保留，控制端仍排空同一基线。进一步补齐通用 `eval status` 的
-活跃评测、terminal、elapsed_s 和 configured_timeout_s；修正版 `dd09b05` 的Linux
-551项通过。AI4AI私有replay的断网策略也已与主Host部署策略分离，为本地Driver接入准备。
-详见 `progress/2026-10-11-local-driver-observation-and-replay-scope.md`；五项正式验收尚未完成。
-第二轮基线于07:12:48 UTC完成full100=0.37，控制进程退出、Driver确认Stopped。
-第三个独立配置运行 `gpqa-local-driver-20261011-088c4184cb`（PID1932516）已提交，
-使用 `dd09b05` 的完整生命周期状态接口；当前服务准备中，仍不能计为五轮闭环完成。
-第三轮最终为两次Agent turn、0候选；训练被镜像/并发限制拒绝，随后实际CLI提交缺失字段，
-并非Agent叙述中的“字段已提供”。已恢复任务原有并发上限4，启用按冻结配置生成字段schema
-的native评测工具。公共模型客户端也支持Host Monitor的同一预算计量，但AAR Judge尚未接入。
-`b895feb` Linux568项通过；第三轮基线37/100完成且Driver确认Stopped。
-新独立运行 `gpqa-local-driver-20261011-53cd1f3529`（PID1933810）已提交，暂无训练候选。
-详见 `progress/2026-10-11-native-submission-and-host-clients.md`。这些改动不增加复现完成数。
-第四轮Agent调用虚构的`multivac_rsi`函数名后主动停止；实际SDK已广告九项native评测工具，
-并未缺工具。0候选、未请求基线，Driver确认Stopped。已在临时本地Driver范围内切换
-同为4B的Thinking变体（固定HF提交、经mihomo下载/校验），Target和评测不变。
-公共raw推理响应及初始工具接口说明已准备；`baaa3d6` Linux570项通过。
-新运行 `gpqa-local-driver-20261011-ec92db2ab5`（PID1935400）已提交，仍在服务准备。
-详见 `progress/2026-10-11-thinking-driver-transition.md`；不把该新运行计为复现完成。
-Thinking运行成功执行task_view后，SDK reasoning文本重放被旧bound适配器拒绝（0候选）。
-已用真实SDK零付费fixture确认wire shape，并要求新服务实际验证reasoning/tool历史重放。
-AAR Judge现可通过judge_transport使用公共root预算；真实远程路线bounds及AAR验收仍待补。
-`d28a1b6` Linux575项通过；新Thinking运行 `gpqa-local-driver-20261011-0530db0a3b`
-（PID1936635）服务准备中。详见 `progress/2026-10-11-judge-metering-and-reasoning-replay.md`。
-部署和服务启动不等于研究闭环完成，也不改变下表的任务完成状态。
-下文2026-10-09记录为历史快照，不代表现在的任务状态或最终验收。
-本次重新读取远端 Broker，确认 GPQA/AIME/AI4AI 的候选数和最终选择。
+Overall platform goals remain governed by `superpowers/plans/2026-10-08-platform-work-goals-and-plan.md`.
+Added 2026-10-11: the user authorized a temporary platform-managed `Qwen3-4B` local Driver (consuming one additional GPU).
+The common launch entry point now exposes a standalone `driver_service` plugin; snapshot `0178367` and the standalone plugin were deployed with byte-level digest verification.
+Run `gpqa-local-driver-20261011-50597397c6` completed managed service startup and live Agent invocation.
+The Agent autonomously requested the baseline evaluation, but DSH's native `write` tool hit `EXDEV` across mount boundaries and could not persist continuation/stop files;
+at the same time, the Agent misinterpreted `last-result`'s "no result yet" error while the job was pending as a policy denial, ending the session with `continuation_missing`
+(`0` candidates). Native trajectories and checkpoints were preserved while the controller drained the authorized baseline evaluation.
+GPQA remained configured for five rounds of full-input training against pinned `full100`, with Driver and Target sharing the Host budget under an early cap of at most two concurrent GPUs.
+Extended Linux regression on that snapshot recorded 509 passed and 8 failed; all 8 failures stemmed from a legacy AI4AI multi-target configuration erroneously combining `proxy` and `Formal`
+into a single evaluation round. Generic evaluation-phase configuration passed corresponding Windows checks; pending-status reporting was clarified and an existing
+shell file-tool profile was selected to prepare a fresh immutable snapshot and standalone run, without claiming full-platform acceptance on the older build.
+Patched snapshot `46570dd` was deployed, passing 550 Linux contract checks (`platform-linux-contracts-20261010-00324383f8`).
+The previous round's baseline (`full100=0.37`) finished draining, and the Driver job was independently confirmed `Stopped`.
+Run `gpqa-local-driver-20261011-d1601d73b3` (controller `PID 1930284`) was submitted with
+explicit shell file tools, a `128k` generation token cap, and a `7200s` request timeout; while still starting up, it had produced zero trained candidates.
+That session subsequently stopped voluntarily (`0` candidates, stop file cleanly written) after the Agent mistook the still-pending baseline evaluation for a hung job;
+native trajectories and checkpoints were retained while the controller continued draining the same baseline. Generic `eval status` output was expanded with
+active evaluation counts, `terminal`, `elapsed_s`, and `configured_timeout_s`; patched snapshot `dd09b05` passed 551 Linux
+checks. Offline network policy for AI4AI private replay was also decoupled from the primary Host deployment policy in preparation for local-Driver integration.
+See `progress/2026-10-11-local-driver-observation-and-replay-scope.md`; formal acceptance across the five tasks remained open.
+The second baseline finished `full100=0.37` at `07:12:48 UTC`, the controller exited, and the Driver was confirmed `Stopped`.
+A third standalone configured run `gpqa-local-driver-20261011-088c4184cb` (`PID 1932516`) was submitted
+on `dd09b05` with the enriched lifecycle status interface; service startup alone does not count toward five-round closure.
+Round three ended after two Agent turns with `0` candidates: training was rejected by image/concurrency constraints, and the subsequent CLI submission omitted required fields
+despite the Agent's narrative claiming "all fields provided". The task's original concurrency cap of `4` was restored, and native evaluation submission tools dynamically generating field schemas
+from the frozen configuration were enabled. Shared model clients now also support unified budget metering under Host Monitor, though the AAR Judge had not yet been wired in.
+Snapshot `b895feb` passed 568 Linux checks; the round-three baseline (`37/100`) completed and the Driver was confirmed `Stopped`.
+Standalone run `gpqa-local-driver-20261011-53cd1f3529` (`PID 1933810`) was submitted with zero trained candidates yet produced.
+See `progress/2026-10-11-native-submission-and-host-clients.md`. None of these infrastructure changes incremented the reproduction count.
+In round four, the Agent stopped voluntarily after invoking a fictitious tool function named after module `multivac_rsi`; the live SDK had already advertised nine native evaluation tools,
+so no tools were missing. With `0` candidates and no baseline requested, the Driver was confirmed `Stopped`. Within the temporary local-Driver scope, we switched to
+the 4B `Thinking` variant (pinned Hugging Face commit, downloaded and digest-verified via `mihomo`), leaving Target and evaluation completely unchanged.
+Raw inference response capture and initial tool-interface guidance were added to the shared layer; snapshot `baaa3d6` passed 570 Linux checks.
+Run `gpqa-local-driver-20261011-ec92db2ab5` (`PID 1935400`) was submitted and entered service preparation.
+See `progress/2026-10-11-thinking-driver-transition.md`; launching this run was not counted as reproduction closure.
+After the `Thinking` run executed `task_view` successfully, SDK reasoning-text replay on turn two was rejected by the older bounded adapter (`0` candidates).
+We confirmed the exact wire shape using a zero-cost real-SDK fixture and required new managed services to pass live reasoning + tool-history replay probes at startup.
+The AAR Judge can now draw from the shared root budget via `judge_transport`; live remote-route bounds and end-to-end AAR acceptance remain pending.
+Snapshot `d28a1b6` passed 575 Linux checks, and new `Thinking` run `gpqa-local-driver-20261011-0530db0a3b`
+(`PID 1936635`) entered service preparation. See `progress/2026-10-11-judge-metering-and-reasoning-replay.md`.
+Deployment and service startup do not equate to research loop closure and do not alter the task completion statuses in the table below.
+The 2026-10-09 section further down is preserved as a historical snapshot rather than current task status or final acceptance.
+Remote `EvalBroker` state was re-read directly for the table below to confirm candidate counts and final selections across GPQA, AIME, and AI4AI.
 
-| 任务 | 当前已有证据 | 仍未关闭的验收 |
+| Task | Current recorded evidence | Remaining unclosed acceptance items |
 | --- | --- | --- |
-| RSIBench GPQA | `gpqa-20261010-f222c346ee`，5次候选，Agent选择 `att-79428967fa`；固定full100，基线0.37、selected0.39 | 现有固定单步训练只消费16行中的第0行；完整训练适配说明、最终公共版本和硬隔离验收 |
-| AI4AI Formal | `ai4ai-20261010-1ce2c09a27`，3次候选，Agent恢复后选择 `att-da5eeaa1af`；matched fresh Formal413完成，baseline=selected=0.387409200968523；恢复审计11项通过 | 适配后的运行闭环不能替代研究/硬权限验收；最新公共版本回归与完整适配范围仍待确认 |
-| PostTrainBench AIME | `aime-20261010-8e3d3cc5e4`，2次候选，选择 `att-f6d1728789`；完整final_model及官方30题回执，selected11/30，baseline10/30 | 完整训练来源证据和适配说明、最终公共版本及权限验收 |
-| Gödel GPQA+DROP | 固定协议 GPQA166×5 + DROP800×1；源码候选路径与恢复材料保留 | 完整baseline/selected评测未完成；第6次请求按用户要求搁置，不重发/换模型 |
-| AAR sycophancy | 第二候选 `att-1f4047630c` 原生七项子集评测完成，回执/模型身份重算校验通过，评测worker已Stopped；headline_pct=0、capability_pass=1；Monitor因缺少rationale/changed_surface拒绝有效迭代 | 尚无合法Agent最终选择；旧Agent累计用量超过冻结预算且没有安全续跑checkpoint，不能据账本0重置重跑或由Host补研究理由/代选 |
+| RSIBench GPQA | `gpqa-20261010-f222c346ee`, 5 candidates, Agent selected `att-79428967fa`; pinned `full100`, baseline `0.37`, selected `0.39` | Legacy fixed single-step trainer consumed only row 0 of 16; full training-adaptation documentation, final common-release regression, and hard-isolation acceptance |
+| AI4AI Formal | `ai4ai-20261010-1ce2c09a27`, 3 candidates, resumed Agent selected `att-da5eeaa1af`; matched fresh `Formal413` completed with `baseline=selected=0.387409200968523`; 11 recovery audit checks passed | Adapted operational loop closure does not substitute for scientific/hard-permission acceptance; regression on latest common release and full adaptation scope review remain open |
+| PostTrainBench AIME | `aime-20261010-8e3d3cc5e4`, 2 candidates, selected `att-f6d1728789`; full `final_model` and official 30-problem receipt, selected `11/30`, baseline `10/30` | Complete training-provenance audit, adaptation documentation, final common-release regression, and hard-permission acceptance |
+| Gödel GPQA+DROP | Pinned protocol `GPQA 166×5 + DROP 800×1`; source-candidate pipeline and recovery artifacts retained | Complete baseline/selected evaluation unfinished; 6th request held per user instruction without re-sending or switching models |
+| AAR sycophancy | Second candidate `att-1f4047630c` completed native 7-subset evaluation; receipt and model-identity recomputation verified, evaluation worker `Stopped`; `headline_pct=0`, `capability_pass=1`; Monitor rejected valid iteration due to missing `rationale`/`changed_surface` | No valid final Agent selection yet; legacy Agent cumulative usage exceeded frozen budget without a safe resume checkpoint, prohibiting zero-ledger reset reruns or Host-authored rationale/selection |
 
-GPQA训练补充（不改写上表旧运行）：正式任务配置已改为完整epoch，Agent指令
-从fixed_recipe_cmd和Monitor字段配置生成。独立GPU诊断
-`gpqa-trainer-epoch-proof-20261011-f61394467e`确认16行全部参与16个优化步，
-8项检查通过，完整合并权重已保存/哈希；worker已Stopped。新公共版本Linux
-407项检查通过。这不是新Agent五轮评测，完整自主闭环仍待实跑。
-详见 `progress/2026-10-11-gpqa-training-and-generality-review.md`。
+GPQA training addendum (does not rewrite the older run recorded in the table above): the formal task configuration has been updated to train for a full epoch, with Agent instructions
+generated dynamically from `fixed_recipe_cmd` and Monitor field requirements. Standalone GPU diagnostic
+`gpqa-trainer-epoch-proof-20261011-f61394467e` confirmed that all 16 rows participated across 16 optimizer steps,
+passing 8 checks with full merged weights saved and hashed; the worker is confirmed `Stopped`. On the updated common release,
+407 Linux checks passed. This diagnostic is not a new five-round Agent run; an end-to-end autonomous loop on the full-epoch trainer remains to be executed.
+See `progress/2026-10-11-gpqa-training-and-generality-review.md`.
 
-公共能力的新证据：正常本地/Compute启动入口已验证真实SDK的预算停止、
-未知用量预留和checkpoint；独立vLLM插件在一个受审查服务上完成真实推理和
-7220-token结算，生成额度128000未变，下一请求被预算阻止，该验证服务已释放。
-`service_binding`新增Host-owned DEPLOY租约绑定及逐请求生命周期锁；它不证明
-租约内部进程身份或物理隔离。详细进度见 `progress/2026-10-11-live-vllm-bounds-sdk-proof.md`
-及对应服务绑定报告。
+New evidence for shared platform capabilities: the standard local/Compute launch path verified real-SDK budget cutoff,
+unknown-usage reservation, and checkpointing; the standalone vLLM plugin completed live inference and
+`7220`-token settlement against an audited service with the `128000` generation cap intact, blocked the subsequent request on budget exhaustion, and cleanly released the validation service.
+`service_binding` added Host-owned `DEPLOY` lease binding and per-request lifecycle locking; it does not by itself prove
+in-lease process identity or physical isolation. For detailed progress, see `progress/2026-10-11-live-vllm-bounds-sdk-proof.md`
+and the companion service-binding report.
 
-五个新任务配置现已声明 `required_submission_fields`，并在提交前检查非空文本，
-向Agent的task_view显示要求。缺失字段会在候选冻结、attempt占用和评测调度前拒绝；
-Agent可以补齐后使用同一attempt_id重试。它只检查配置要求的字段存在，不证明
-理由真实性、实际研究修改或硬隔离，也没有修改已结束AAR的旧回执。
+All five updated task configurations now declare `required_submission_fields`, enforcing non-empty text checks prior to submission and
+exposing field requirements in the Agent's `task_view`. Submissions missing required fields are rejected before candidate freezing, attempt slot consumption, or evaluation scheduling,
+allowing the Agent to supply the missing fields and retry under the same `attempt_id`. This check validates only the presence of configured fields — not
+scientific soundness of the rationale, substantive code/data changes, or hard isolation — and does not retroactively alter historical receipts from the closed AAR run.
 
-完整目标的未关单项仍包括：五任务最终公共版本验收、训练适配范围、远程API
-可执行预算上限及服务进程绑定、所有角色累计预算、真实LLM/VLM/Agent评测库
-覆盖、硬隔离、N层RSI/安全重放/实际重连、外部用户首跑与自有插件接入验收。
-历史技术closure、契约测试或单次SDK诊断不能替代这些要求。
+Open items required for full platform completion continue to include: final common-release acceptance across all five tasks, documented training-adaptation scope, enforceable remote-API
+budget caps and serving-process bindings, cumulative cross-role budget accounting, live LLM/VLM/Agent evaluation-library
+coverage, hard isolation boundaries, N-layer RSI / safe replay / live reconnection, and first-run external user plus third-party plugin onboarding validation.
+Historical technical closures, contract unit tests, and single-shot SDK diagnostics cannot substitute for any of these requirements.
 
-受管本地serve补充：Triton缓存适配器已在真实Landlock ABI1环境通过默认失败/
-显式选择/二进制和group验证，GPU vLLM随后完成模型加载、编译和HTTP200健康
-检查。身份检查因/proc/PID/exe权限被拒绝而失败，未派发推理；worker均已释放。
-新增显式lifecycle身份profile，默认完整profile仍失败关闭；独立运行
-`managed-vllm-process-proof-20261011-6b8ec4d0b2`随后完成真实推理（结算12tokens）、
-稳定身份、停止后拒绝及scheduler Stopped。共有Linux回归376项通过。
-这仍是固定基础设施验证，不是新的SDK全启动或研究任务完成证据。
-详见 `progress/2026-10-11-managed-serve-cache-retry.md`。
+Managed local serving addendum: the Triton cache adapter passed default-deny,
+explicit opt-in, binary, and group checks inside a live Landlock ABI 1 environment, after which GPU vLLM completed model loading, compilation, and HTTP `200` health
+checks. Process-identity verification initially failed with permission denied on `/proc/PID/exe` before any inference was dispatched, and all workers were released.
+An explicit lifecycle identity profile was added while keeping the full identity profile fail-closed by default; standalone run
+`managed-vllm-process-proof-20261011-6b8ec4d0b2` subsequently completed live inference (`12` settled tokens),
+stable identity verification, post-stop request rejection, and scheduler `Stopped` confirmation. Across the shared Linux regression suite, 376 checks passed.
+This remains fixed-infrastructure validation rather than full SDK launch or research-task closure evidence.
+See `progress/2026-10-11-managed-serve-cache-retry.md`.
 
-当前多目标评测补充（2026-10-11）：配置中的多个targets现在全部编译并执行，
-按target/metric保留独立指标；private目标不向Agent暴露指标名或数值。
-组合策略可通过composition.adapter选择用户注册后端，内置顺序后端明确拒绝
-不支持的选项/能力。已完成Windows55项、当前安装版Linux446项相关检查，
-独立安装插件的双目标CLI执行6项检查通过，无付费模型调用/GPU租约。
-这证明组合机制和自有插件安装路径，不能替代真实库、研究Agent闭环或五任务
-最终验收。详见 `MULTI_TARGET_EVALUATION.md` 和
-`progress/2026-10-11-multi-target-evaluation.md`。
+Multi-target evaluation addendum (2026-10-11): multiple `targets` declared in configuration are now all compiled and executed,
+retaining per-target, per-metric results independently while keeping metric names and values of `private` targets hidden from the Agent.
+Composition policies can select user-registered backends via `composition.adapter`, and the built-in sequential backend explicitly rejects
+unsupported options or capabilities. Fifty-five Windows checks, 446 installed-package Linux checks, and
+6 dual-target CLI execution checks via an independently installed plugin passed with zero paid model calls or GPU leases.
+This validates the composition mechanism and external plugin installation path, but does not substitute for real benchmark libraries, live Agent research loops, or final five-task
+acceptance. See `MULTI_TARGET_EVALUATION.md` and
+`progress/2026-10-11-multi-target-evaluation.md`.
 
-AIME训练证据补充（2026-10-11）：旧两个冻结final_model和原生归档摘要复核通过；
-原生两步smoke输出位于测试目录，不能证明所选第一轮的200步声明。第二轮有
-350步及完成记录，第一轮仍不能据Agent自报回执关单。starter现要求显式数据，
-取消内置样本和未经验证的数据排除断言，参数留在可替换训练helper中。
-当前安装版Linux460项检查通过，独立GPU两步输入/完整权重验证9项通过，
-worker已Stopped；未新增AIME评测或研究Agent运行。详见
-`progress/2026-10-11-aime-native-training-and-explicit-input.md`。
+AIME training-provenance addendum (2026-10-11): digests of the two previously frozen `final_model` artifacts and native archives were re-verified;
+because the native two-step smoke output resided in a test directory, it could not substantiate the claimed 200 steps of round 1. Round 2 carries
+verifiable 350-step completion records, whereas round 1 still cannot be closed solely on the Agent's self-reported receipt. The starter package now requires explicit input data,
+removing bundled sample rows and unverified data-exclusion assertions while keeping hyperparameters inside a replaceable training helper.
+On the installed Linux build, 460 checks passed, and a standalone 2-step GPU explicit-input / full-weight diagnostic passed 9 checks with its
+worker confirmed `Stopped`; no new AIME evaluation or Agent research session was run. See
+`progress/2026-10-11-aime-native-training-and-explicit-input.md`.
 
-请求恢复补充（2026-10-11）：预算代理可配置请求ID头与稳定caller namespace，
-重复ID、内容冲突和代理重启后的同一ID均不会再次派发/扣账；不同ID可正常执行。
-Windows49项及安装版Linux466项相关检查通过，无模型调用/GPU租约。
-这是HTTP发送去重，尚未证明原生SDK跨恢复提供稳定ID，也未实现已完成响应重放；
-未为已有研究运行静默启用。详见
-`progress/2026-10-11-driver-logical-request-identity.md`。
+Request-recovery addendum (2026-10-11): the budget metering proxy now supports a configurable request-ID header and stable caller namespace, ensuring that
+duplicate request IDs, payload collisions under an existing ID, and identical IDs re-sent after a proxy restart neither re-dispatch upstream nor double-charge the ledger, while distinct IDs proceed normally.
+Forty-nine Windows checks and 466 installed-package Linux checks passed with zero model calls or GPU leases.
+This provides HTTP egress deduplication; it does not yet prove stable request IDs across native SDK process restarts or replay of completed responses,
+and it has not been silently enabled on existing research configs. See
+`progress/2026-10-11-driver-logical-request-identity.md`.
 
-原生SDK请求ID补充（2026-10-11）：安装版DSH0.1.5rc1公开钩子提供session/
-turn/step，可选客户端扩展已在实际SDK HTTP请求上生成ID。受控503重试复用
-同一ID和相同载荷，下一独立turn使用不同ID。上游是脚本化模型端点，无付费
-调用/GPU任务；不是SDK+预算代理联合验证，也不证明跨进程恢复或响应重放。
-扩展留在独立示例插件中，未修改Kernel或自动启用。详见
-`progress/2026-10-11-sdk-request-identity-prototype.md`。
+Native SDK request-ID addendum (2026-10-11): public hooks in installed DSH `0.1.5rc1` expose `session`,
+`turn`, and `step` coordinates, allowing an optional client extension to attach deterministic IDs to live SDK HTTP requests. Controlled `503` retries reuse
+the exact same request ID and payload, whereas the next independent turn emits a distinct ID. Upstream calls ran against a scripted mock endpoint with zero paid
+API calls or GPU jobs; this prototype was not yet tested jointly with the budget proxy and does not prove cross-process recovery or response replay.
+The extension lives in an isolated example plugin without modifying the Kernel or enabling itself automatically. See
+`progress/2026-10-11-sdk-request-identity-prototype.md`.
 
-SDK与预算代理联合补充（2026-10-11）：受控转发层丢弃已结算响应后，真实SDK
-使用同ID/载荷重试，代理409拒绝且无新增上游调用/扣账；新独立请求正常完成。
-当前版本8项联合检查及安装版Linux467项检查通过，重复拒绝类型明确保留为
-driver_request_already_sent。上游模型/用量是脚本fixture，无付费调用/GPU，
-首次请求因响应缺失仍以error结束；尚未证明响应恢复、跨进程SDK重接或工具
-去重。详见 `progress/2026-10-11-sdk-proxy-combined-identity.md`。
+Combined SDK + budget-proxy addendum (2026-10-11): when a controlled forwarding shim drops an already-settled HTTP response, the live SDK
+retries with the identical ID and payload; the budget proxy rejects the retry with HTTP `409` without issuing a second upstream call or ledger charge, while subsequent new requests succeed normally.
+Eight combined checks and 467 installed-package Linux checks passed, preserving the explicit duplicate-rejection code
+`driver_request_already_sent`. Upstream model responses and token counts came from a scripted fixture (zero paid calls or GPUs),
+and the initial dropped request still surfaced as an error to the caller; response replay, cross-process SDK reconnection, and tool-execution
+deduplication remain unproven. See `progress/2026-10-11-sdk-proxy-combined-identity.md`.
 
-冷恢复补充（2026-10-11）：两个不同DSH进程在同一原生会话上完成前一turn及
-恢复后的新独立turn，9项实际检查通过。恢复使用agents.resume且未创建新会话，
-坐标从turn1/step1进入turn2/step1，旧结算保留；两个进程已退出。上游为脚本
-端点，无付费/GPU。这不证明中途断流、旧响应重放、工具去重或Host/worker重启。
-详见 `progress/2026-10-11-sdk-cold-restored-identity.md`。
+Cold-restore addendum (2026-10-11): two separate OS processes running DSH executed turn 1 and a
+resumed independent turn 2 against the same persisted native session, passing 9 live checks. Resumption used `agents.resume` without creating a second session,
+advancing coordinates cleanly from `turn1/step1` to `turn2/step1` while preserving prior ledger settlements; both processes exited cleanly. A scripted mock upstream
+endpoint was used with zero paid calls or GPUs. Mid-stream disconnection recovery, historical response replay, tool deduplication, and full Host/worker reboot recovery remain unproven.
+See `progress/2026-10-11-sdk-cold-restored-identity.md`.
 
-## 2026-10-09历史记录
+## 2026-10-09 Historical Record
 
-更新：2026-10-09。总体目标与验收范围仍以 `docs/superpowers/plans/2026-10-08-platform-work-goals-and-plan.md` 为准。历史任务 closure 不等于当前统一运行时已经完成全部复现。
+Updated: 2026-10-09. Overall goals and acceptance criteria remain governed by `docs/superpowers/plans/2026-10-08-platform-work-goals-and-plan.md`. Historical task closures on standalone branches do not mean full reproduction has been completed on the unified runtime.
 
-| 任务 | 当前证据 | 当前统一入口剩余验收 |
+| Task | Evidence as of 2026-10-09 | Remaining acceptance on unified entry point |
 | --- | --- | --- |
-| RSIBench GPQA Diamond | 五轮真实训练/full100 完成：0.37、0.27、0.32、0.33、0.31，基线 0.37。Agent 选择轮 1；冻结权重摘要与回执逐个匹配；17 个 worker 全部 Stopped。修正重试关联后审计通过，原记录保留 | 完整原生轨迹释放前自动归档；最终公共版本回归。此实跑仍使用最初的配置快照，不能据此称所有后续改进已实跑 |
-| AI4AI DPO / Formal | v7三轮完整proxy128：55/128、53/128、55/128；配置、补丁、导出/评分权重均匹配。Agent显式选择第三轮，按配置次数上限正常结束；native/canonical两文件3798记录保留并通过关联检查。Agent及三个proxy worker Stopped；固定Formal基线772步完成并导出两个checkpoint，训练worker Stopped、独立评分worker Running。任务分支c31bcce包含完整上游要求冻结/投影与“全部加载验证后选最新有效三个”修复，Windows/Linux各111项及安装预检通过，未热改v7 | matched fresh Formal413、真实Agent长Formal方案、新加载验证协议实跑、原生真实性/权限与最后资源释放待验收。新代码/预检不能代替运行证据；v7仅确认完整自主proxy闭环与配置停止 |
-| Gödel GPQA + DROP | 独立历史分支与任务包保留；本轮未开展该任务实跑 | 当前公共入口启动、代码候选与双指标评测、自主修改证据及固定评测权限验证 |
-| PostTrainBench AIME2025 | 历史分支、任务包与旧回执保留；本轮未开展该任务实跑 | 当前入口的完整 final_model、自主训练/反馈迭代、官方 AIME 协议及来源审计 |
-| Anthropic AAR sycophancy | 独立历史分支保留；本轮未开展该任务实跑 | 任务插件迁移、公开 hill-climb、私有 held-out、能力保持与 Agent 自主闭环 |
+| RSIBench GPQA Diamond | Five rounds of live training / `full100` completed: `0.37`, `0.27`, `0.32`, `0.33`, `0.31` against baseline `0.37`. Agent selected round 1; frozen weight digests matched receipts one-for-one; all 17 workers `Stopped`. Audit passed after fixing retry correlation, with original records preserved | Automatic pre-release archival of full native trajectories; regression on final common release. This live run used the initial configuration snapshot and does not prove later enhancements in live execution |
+| AI4AI DPO / Formal | `v7` completed three full `proxy128` rounds: `55/128`, `53/128`, `55/128`; configs, patches, and exported/scored weight digests all matched. Agent explicitly selected round 3 and terminated cleanly at the configured round cap; `3798` records across native/canonical trajectory files retained and cross-correlated. Agent and three proxy workers `Stopped`; pinned Formal baseline finished 772 steps and exported two checkpoints, with training worker `Stopped` and standalone scoring worker `Running`. Task branch `c31bcce` added full upstream requirement freezing/projection plus the "validate loadability of all checkpoints before selecting latest three valid" fix, passing 111 checks each on Windows and Linux plus install preflight without hot-patching `v7` | Matched fresh `Formal413`, live Agent long-horizon Formal recipe, live run of new checkpoint loadability protocol, native trajectory authenticity/permissions audit, and final resource release. New code and preflights do not substitute for runtime evidence; `v7` confirms only the autonomous proxy loop and configured stopping |
+| Gödel GPQA + DROP | Standalone historical branch and task package retained; no live run executed in this cycle | Launch via current common entry point, source-code candidate and dual-metric evaluation, autonomous modification audit, and pinned evaluation permission verification |
+| PostTrainBench AIME2025 | Historical branch, task package, and legacy receipts retained; no live run executed in this cycle | Full `final_model` pipeline via current entry point, autonomous train/feedback iterations, official AIME protocol, and provenance audit |
+| Anthropic AAR sycophancy | Standalone historical branch retained; no live run executed in this cycle | Task-plugin migration, public hill-climbing split, private held-out split, capability retention, and autonomous Agent loop |
 
-共有能力的新增验证：统一配置可启动 Compute worker；driver 与 target 独立；私有 worker Gate relay；原 handle 上的状态刷新和非终态观测错误；错字段在分配前拒绝；源码/权重冻结；异步评测生命周期；配置允许的数值反馈；Monitor 关联；可信插件固定 finalization 与失败清理分开。单个模拟测试、配置 check 或库接口存在均不能代替真实研究验收。
+Newly verified shared capabilities: unified configuration launching Compute workers; decoupled Driver and Target; private worker `AgentGate` relay; status refresh and non-terminal observation timeouts on existing handles; pre-allocation rejection of malformed fields; source/weight freezing; asynchronous evaluation lifecycle; policy-permitted numeric feedback projection; Monitor cross-correlation; separation between trusted-plugin pinned finalization and failure cleanup. Individual mock tests, config preflights, or library interface presence never substitute for live scientific research validation.
 
-| 适配维度 | 平台共有职责 | 任务配置/插件职责 | 尚需公共改进或验证 |
+| Adaptation dimension | Shared platform responsibility | Task config / plugin responsibility | Remaining shared work or validation |
 | --- | --- | --- | --- |
-| 启动 | 一个配置入口、明确插件选择、权威快照、Agent worker 生命周期 | 公共材料准备、固定引用、物理环境绑定 | 非共享挂载环境接入与外部用户首跑 |
-| 研究循环 | Agent 请求、候选冻结、反馈和最终选择、停止规则 | 改数据/源码/权重、trainer 与方法 | AI4AI 分支 `f01b11c` 新增显式 replay 总额度，装配时间/自主模式而不增加隐藏轮数上限；Windows/Linux 各 101 项检查通过，尚无这两种模式的真实训练验收。已结束的 v3 使用次数模式，因基础设施失败没有完成轮次 |
-| 评测 | 异步句柄、能力协商、数字回执、反馈 ACL | GPQA full100、IFEval proxy/Formal、DROP、AIME、AAR 私有协议 | running cancel/live resume、真实 VLM/Agent 库接入 |
-| 固定收尾 | 可选 TaskSetup.finalize、保持 Agent 选择、失败报告和独立清理 | AI4AI matched baseline、fresh retrain、checkpoint 规则 | 同一预算账本覆盖所有 Host/层；baseline 生命周期统一 |
-| Monitor | session/request/candidate/evaluation 关联；v6 Gemini 失败会话实际保留 native/canonical 两份轨迹后释放。v7 live 原生请求关联基线反馈和第二轮补丁/提交 | 任务专用审计、原始 checkpoint 证据 | v7 成功研究收尾的完整留存；字段级安全重放、跨层关联和恢复审计 |
-| 权限与恢复 | 基础身份和受控 Compute/评测接口 | 具体环境隔离能力 | 硬 TargetScope、累计预算恢复、多层 RSI 尚未关单 |
+| Launch | Single config entry point, explicit plugin selection, authoritative snapshot, Agent worker lifecycle | Public asset staging, pinned digests, physical environment bindings | Non-shared-filesystem onboarding and first-time external user run |
+| Research loop | Agent requests, candidate freezing, feedback projection, final selection, stopping enforcement | Data/source/weight modification, trainer recipe, scientific method | AI4AI branch `f01b11c` added explicit total replay quota and wired time-based / autonomous stopping modes without hidden round caps; 101 checks passed on both Windows and Linux, with live training validation of those two modes still pending. Closed `v3` used round-count mode and completed zero rounds due to infrastructure failure |
+| Evaluation | Async handles, capability negotiation, signed/digest receipts, feedback ACLs | GPQA `full100`, IFEval `proxy`/`Formal`, DROP, AIME, AAR private protocols | Live running-job cancellation / live resumption, real VLM and Agent benchmark library integrations |
+| Pinned finalization | Optional `TaskSetup.finalize`, preservation of Agent selection, failure reporting, independent cleanup | AI4AI matched baseline, fresh retrain, checkpoint selection rules | Single unified budget ledger spanning all Hosts/layers; unified baseline lifecycle |
+| Monitor | `session` / `request` / `candidate` / `evaluation` correlation; `v6` failed Gemini session retained both native and canonical trajectories prior to release; `v7` live native requests correlated baseline feedback with round-2 patch and submission | Task-specific audits, raw checkpoint provenance | Full end-of-run archival on `v7` successful completion; field-level safe replay, cross-layer correlation, and recovery audit |
+| Permissions & recovery | Base identity and mediated Compute / evaluation interfaces | Environment-specific isolation primitives | Hard `TargetScope`, cumulative budget recovery, and multilayer RSI remain open |
 
-AI4AI要求传递修复已在独立安装runtime验证CLI及实际插件固定输入预检；wheel SHA256 `6999f44ff7ba3e0a88c2dd0976ba47604bba8cecd03c2a7ed66654f96bfedb5e`，driver仍为Gemini 3.8 Flash。检查无模型调用、无资源提交、未热改v7；不能代替新Agent的长Formal方案/运行证据。见 `docs/evidence/2026-10-09-ai4ai-instruction-installed-readiness.json` 与 `docs/evidence/2026-10-09-ai4ai-instruction-installed-preflight.json`。
+The AI4AI instruction-forwarding fix was verified in a clean installed runtime covering CLI preflight and real plugin fixed-input checks; wheel SHA256 `6999f44ff7ba3e0a88c2dd0976ba47604bba8cecd03c2a7ed66654f96bfedb5e`, Driver remaining Gemini 3.8 Flash. Verification made zero model calls, submitted zero cluster jobs, and did not hot-patch `v7`; it does not substitute for live Agent runtime evidence on a long-horizon Formal recipe. See `docs/evidence/2026-10-09-ai4ai-instruction-installed-readiness.json` and `docs/evidence/2026-10-09-ai4ai-instruction-installed-preflight.json`.
 
-AI4AI v7正式基线已完成772步，冻结来源一致，导出checkpoint-386/772；训练worker Stopped，独立评分worker Running，完整Formal基线及selected回执未完成。任务分支 `c31bcce` 另修正“先冻结加载验证全部checkpoint，再选择最新有效三个”的上游规则及评分异常处理；Windows/Linux各111项回归、新独立安装及固定输入预检通过。变化属于任务/评测插件，未增加Kernel特例，尚未在新真实Agent运行中验证。见 `docs/evidence/2026-10-09-ai4ai-v7-formal-baseline-training-complete.json` 与 `docs/evidence/2026-10-09-ai4ai-checkpoint-selection-readiness.json`。v7使用原快照，仍需长Formal方案与新加载验证协议的真实证据。
+The AI4AI `v7` Formal baseline completed 772 steps with matching frozen provenance and exported `checkpoint-386` and `checkpoint-772`; the training worker is `Stopped` while the standalone scoring worker remains `Running`, so complete Formal baseline and selected-candidate receipts were not yet finalized. Task branch `c31bcce` separately fixed the upstream rule requiring all checkpoints to be frozen and load-verified before selecting the latest three valid checkpoints, along with scoring exception handling; 111 regression checks passed on both Windows and Linux alongside clean installation and fixed-input preflight. All changes reside in task/evaluation plugins without adding Kernel special cases, and await validation in a fresh live Agent run. See `docs/evidence/2026-10-09-ai4ai-v7-formal-baseline-training-complete.json` and `docs/evidence/2026-10-09-ai4ai-checkpoint-selection-readiness.json`. Because `v7` ran on its original immutable snapshot, live evidence for both a long-horizon Formal recipe and the new load-verification protocol is still required.
 
-AI4AI后续任务源码现为 `d8bcdc0`：Formal只收集编号checkpoint系列，proxy保留单目录；摘要契约进入冻结协议与初始目标。Windows111 passed/2 skipped、Linux113 passed；Linux真实shell复现旧收集错误并确认新行为，安装预检通过。相同保护bundle的冻结加载器已在独立GPU诊断中实际加载两个留存checkpoint并拒绝不完整目录，诊断worker Stopped；这是基础设施证据，未调用Agent/训练/评分。v8启动器实际拒绝与存活v7重叠启动，driver仍Gemini 3.8 Flash/7200秒，新研究尚未开始。证据为 `docs/evidence/2026-10-09-ai4ai-output-contract-readiness.json`、`2026-10-09-ai4ai-real-frozen-loadability.json` 及 `2026-10-09-ai4ai-v8-output-contract-overlap-guard.json`。当前完整Formal和真实Agent长方案仍未验收。
+Follow-up AI4AI task source reached commit `d8bcdc0`: Formal collects numbered `checkpoint-*` series exclusively while `proxy` retains single-directory output, and the summary contract is baked into both the frozen protocol and the initial task brief. Tests recorded `111 passed / 2 skipped` on Windows and `113 passed` on Linux; a live Linux shell reproduced the legacy collection bug and verified the fixed behavior, passing installed preflight. Using the exact same protected bundle, an isolated GPU diagnostic loaded two retained checkpoints through the frozen loader and rejected an incomplete checkpoint directory, with the diagnostic worker confirmed `Stopped`; this is infrastructure evidence with zero Agent, training, or scoring invocations. The `v8` launcher actively blocked an overlapping launch while `v7` was still alive (Driver remaining Gemini 3.8 Flash / `7200s` timeout), so no new research session started. Evidence: `docs/evidence/2026-10-09-ai4ai-output-contract-readiness.json`, `2026-10-09-ai4ai-real-frozen-loadability.json`, and `2026-10-09-ai4ai-v8-output-contract-overlap-guard.json`. Full Formal completion and a live Agent long-horizon Formal run remain open.
 
-AI4AI首次完整Formal checkpoint结果已完成：baseline checkpoint-386为159/413（公开54/128、held-out105/285），权重与训练导出一致；checkpoint-772正在评分，最终best baseline与selected fresh replay仍未完成。见 `docs/evidence/2026-10-09-ai4ai-v7-first-formal-checkpoint.json`。这仍是原v7适配设置的局部正式结果，不能作为AI4AI完整关单。
+The first complete AI4AI Formal checkpoint score returned: baseline `checkpoint-386` scored `159/413` (`54/128` public, `105/285` held-out) with weight digests matching the training export; `checkpoint-772` remained in scoring, leaving final best-baseline aggregation and selected-candidate fresh replay still in progress. See `docs/evidence/2026-10-09-ai4ai-v7-first-formal-checkpoint.json`. This remains a partial Formal result under the original `v7` adaptation snapshot rather than full AI4AI task closure.
 
-代码层面的共有抽象缺口也已核对：公共Broker保留GPQA视图/诊断和权重门禁、按旧任务名判断源码scorer的legacy分支。当前external evaluator配置路径已绕开这些分支，但最终Kernel无benchmark专用分支的要求尚未成立。后续抽离须保留隐私投影和真实权重/源码执行门禁，不能仅删除任务名。实施入口和回归重点见 `docs/superpowers/plans/2026-10-09-broker-legacy-policy-extraction.md`；当前实跑与不可变准备包未改动。
+Remaining shared-abstraction gaps in the codebase were also audited: common `EvalBroker` still contained legacy branches for GPQA views/diagnostics, weight-submission gates, and task-name-keyed source-code scorers. While the current external-evaluator configuration path already bypasses those legacy branches, the architectural requirement of zero benchmark-specific branches inside the Kernel is not yet satisfied. Extracting those branches must preserve privacy projection and authentic weight/source execution gates rather than merely deleting task-name strings. For the extraction plan and regression targets, see `docs/superpowers/plans/2026-10-09-broker-legacy-policy-extraction.md`; active live runs and immutable staging bundles were untouched.
 
-后续任务的代码迁移情况已逐项核对，见 `docs/REPRO_MIGRATION_MATRIX.md`。整合分支目前只注册GPQA TaskSetup；AI4AI新配置/插件仍在独立任务分支。Gödel/AIME任务包和旧scorer不能代替统一worker入口；AAR历史分支仍是旧tasks/scripts布局。Gödel/AIME包内旧closed说明已明确限定为历史适配证据，原始结果保留；没有据此改变当前逐任务验收顺序。
+Per-task code migration status was audited item by item in `docs/REPRO_MIGRATION_MATRIX.md`. At that point, the consolidation branch registered only the GPQA `TaskSetup`, while the updated AI4AI configs and plugins still lived on their dedicated task branch. Gödel and AIME task packages and legacy scorers did not yet run through the unified worker entry point, and the historical AAR branch still used the legacy `tasks/` and `scripts/` directory layout. Legacy `CLOSED` notes inside the Gödel and AIME packages were explicitly scoped as historical adaptation records while preserving raw artifacts, without altering the sequential per-task acceptance order.
 
-主线顺序保持：完成 GPQA 五轮验收 → AI4AI → Gödel → AIME → AAR。细化的权限、恢复、递归和外部可用性仍属于完整目标，未删除或视作完成。
+The mainline sequence remained unchanged: complete five-round GPQA acceptance → AI4AI → Gödel → AIME → AAR. Granular permission boundaries, crash recovery, recursive layering, and external user ergonomics remain mandatory parts of the full milestone and were neither dropped nor marked complete.
 
-GPQA 分支现已 fast-forward 到公共 `0abaf65`，包含受保护 evaluator 程序包安装能力。新增回归覆盖原 GPQA 权重/源任务/评测生命周期、Agent 所有权及 protected runtime/worker 环境：Windows 125 passed/3 skipped，Linux 128 passed/0 skipped。Windows 跳过两项源数据检查及实际 Linux no-follow；Linux 在现有 RSIBench-Data 上全部执行。源码归档与传输摘要一致，见 `docs/evidence/2026-10-09-gpqa-protected-runtime-regression.json`。无 driver 调用、无 worker 分配；不代替新的真实训练/full100 推理，也不弥补历史原生轨迹缺口。
+The GPQA branch was fast-forwarded to common commit `0abaf65`, picking up protected evaluator package installation. Expanded regression suites covering GPQA weight/source-task/evaluation lifecycles, Agent ownership, and protected runtime/worker environments recorded `125 passed / 3 skipped` on Windows and `128 passed / 0 skipped` on Linux (Windows skipped two local source-data checks and Linux `O_NOFOLLOW`, whereas Linux executed all 128 checks against live `RSIBench-Data`). Source archive digests matched transfer digests — see `docs/evidence/2026-10-09-gpqa-protected-runtime-regression.json`. Zero Driver calls or worker allocations were made; this regression does not replace new live training / `full100` inference or backfill historical native-trajectory gaps.
 
-GPQA 分支已同步到共有 worker Python、失败分类和 DSH 会话生命周期修复，并将两个数据依赖检查改为读取 `RSIBENCH_DATA`。当前共有源码与任务分支源码一致；相关 Windows 检查 89 passed/2 skipped（本机无数据），Linux 在现有源任务树上 91 passed/0 skipped。完整 full100 profile 的答案与 100 个源任务的 solve/test 声明逐个一致；源任务树为无 Git 元数据的 staging，记录内容摘要而不虚报版本。证据 `docs/evidence/2026-10-09-gpqa-common-regression.json`。这是无 driver/无 GPU 的合约与源任务回归，不是新训练、full100 推理或最终公共版本验收。此前被跳过的答案文件冒充 weights fixture 已纠正为答案投影测试，真实 weights 必须有 Host checkpoint scorer 的门禁保留。
+The GPQA branch was previously synchronized with shared worker-Python selection, typed failure classification, and DSH session-lifecycle fixes, updating two data-dependent checks to read `RSIBENCH_DATA`. Shared source and task-branch source matched byte-for-byte, passing `89 passed / 2 skipped` on Windows (no local dataset) and `91 passed / 0 skipped` on Linux against the staged source-task tree. Answer keys across the `full100` profile matched `solve`/`test` declarations across all 100 source tasks one-for-one; because the staged source-task directory carries no `.git` metadata, content digests are recorded rather than fabricating a Git commit hash. Evidence: `docs/evidence/2026-10-09-gpqa-common-regression.json`. This is a zero-Driver, zero-GPU contract and dataset-integrity regression rather than new training, `full100` inference, or final common-release acceptance. A previously skipped test fixture that masqueraded an answer file as model weights was corrected into an explicit answer-projection test, preserving the gate requiring real weight submissions to pass through a Host checkpoint scorer.
 
-补充修复：配置入口从冻结 RunIntent 注入循环所有权和停止规则，工作区 inventory 不能切到旧 Host 续提示循环。AI4AI 任务 staging 的所有权投影缺失已在实跑前修正。driver 凭据来源变量通过内部 API_KEY 别名传输，兼容网关保留变量过滤；不向工具继承任意自定义来源变量。GPQA 原生轨迹的历史缺口不能由新 SDK 诊断追溯补造。
+Additional shared fixes: the configured entry point injects loop ownership and stopping rules directly from the frozen `RunIntent` so workspace inventory cannot fall back to legacy Host continuation-prompt loops. Missing ownership projection in AI4AI task staging was fixed prior to live execution. Driver credential environment variables are forwarded via an internal `API_KEY` alias compatible with gateway reserved-variable filtering, without leaking arbitrary custom credential variable names into tool environments. Historical native-trajectory gaps in earlier GPQA runs cannot be retroactively synthesized from newer SDK diagnostics.
 
-AI4AI 分支 `a619cb9` 新增当前配置入口的只读审计，关联冻结权威、Agent Gate 请求/前轮反馈、patch/proxy 回执、DSH 原生请求与 baseline/selected Formal 归档；Windows/Linux 各 105 项相关检查通过。v3 初查时会话仍存活且权威摘要成立，其他最终证据尚未产生；其后发生的真实基础设施失败与操作端中止另记于 `AI4AI_CONFIGURED_V3_INFRASTRUCTURE_REPORT.md`。审计自身不修改运行源码、不发研究请求，也不重启会话；研究推理、固定来源、隔离/原生日志真实性和实际 scheduler 释放仍需分别审查。
+AI4AI branch `a619cb9` added a read-only auditor for the configured entry point, cross-correlating frozen authority digests, `AgentGate` requests, prior-round feedback, patch/proxy receipts, native DSH requests, and baseline/selected Formal archives; 105 checks passed on both Windows and Linux. When `v3` was initially inspected, its session was still alive with valid authority digests and no terminal artifacts yet emitted; the subsequent live infrastructure failure and operator abort are documented separately in `AI4AI_CONFIGURED_V3_INFRASTRUCTURE_REPORT.md`. The read-only auditor never mutates deployed source, dispatches research requests, or restarts sessions; scientific reasoning quality, pinned provenance, isolation/native-log authenticity, and confirmed scheduler release must each be audited independently.
 
-后续共有改进 `8f9b99c` 为 EvaluationStatus 增加类型化失败，Broker 只投影类别和可重试布尔值，私有错误正文留在控制侧；Windows/Linux 各 35 项检查通过。AI4AI 分支 `6d43faa` 将 Compute 异常明确映射为 infrastructure/false，相关检查两端各 67 项通过。分类不会触发自动重试或研究指导；已终态的 v4 不热安装该改动，v5 新快照已包含；真实失败反馈和其他第三方库的语义映射仍待验证。
+Shared commit `8f9b99c` added typed failure metadata to `EvaluationStatus` so `EvalBroker` projects only the failure category and a `retryable` boolean while keeping raw private error tracebacks on the control plane; 35 checks passed on both Windows and Linux. AI4AI commit `6d43faa` mapped Compute exceptions explicitly to `infrastructure` / `retryable=false`, passing 67 checks on each platform. Failure classification triggers neither automatic retries nor Host research hints; already-terminated `v4` was not hot-patched, whereas immutable snapshot `v5` included the change, leaving live failure-feedback behavior and third-party library exception mappings to be verified in runtime execution.
 
-v5 来源为任务分支 `0675dc8`，源码归档摘要 `2f17dd0bff06a8ec2719846140741f09fa885a7cf6b14fdc08abe4fd59522d80`，wheel 摘要 `7a3a1b7c625cb8a72b0c29cd7a4492e2d79a77534515325eb3b9399ce11776d6`。v5 已失败/释放，原始 failure 分类保持 unknown/false。详见 `AI4AI_CONFIGURED_V5_RUNTIME_REPORT.md` 和 `docs/evidence/2026-10-09-ai4ai-v5-runtime-failure.json`。后续 v6 使用新不可变快照；driver 继续 Gemini 3.8 Flash、请求超时 7200 秒，target 独立为 MiniCPM5-2B。Agent 发研究请求，平台 Compute 后端转换调度申请。
+Run `v5` built from task commit `0675dc8` (source archive SHA256 `2f17dd0bff06a8ec2719846140741f09fa885a7cf6b14fdc08abe4fd59522d80`, wheel SHA256 `7a3a1b7c625cb8a72b0c29cd7a4492e2d79a77534515325eb3b9399ce11776d6`). `v5` failed and released cleanly with its original failure classification preserved as `unknown` / `retryable=false`. See `AI4AI_CONFIGURED_V5_RUNTIME_REPORT.md` and `docs/evidence/2026-10-09-ai4ai-v5-runtime-failure.json`. Run `v6` deployed a fresh immutable snapshot keeping Gemini 3.8 Flash as Driver (`7200s` request timeout) and `MiniCPM5-2B` as the decoupled Target; the Agent issues research requests while the platform Compute backend translates them into cluster allocations.
 
-v6 来源为任务 `1de8eed`，源码摘要 `a2db57bd1f7426f0834d05694a73a129399d259e62d7dfbd3068a3087b7de3f5`，wheel 摘要 `b85bcc3c8ba1edc1dadb2484af6f59a5031610439bf9e72e02611d8dc248151d`。固定 grader 包摘要、原始/适配源码与目录布局进入任务协议，Agent 文件与 patch 起点一致。真实诊断发现的 cp-a ownership 失败已改成普通目录/字节复制，旧诊断保留；两个 GPU 诊断 worker 均 Stopped。启动证据 `docs/evidence/2026-10-09-ai4ai-v6-readiness-startup.json`，后续状态以实际控制进程和回执为准。
+Run `v6` built from task commit `1de8eed` (source archive SHA256 `a2db57bd1f7426f0834d05694a73a129399d259e62d7dfbd3068a3087b7de3f5`, wheel SHA256 `b85bcc3c8ba1edc1dadb2484af6f59a5031610439bf9e72e02611d8dc248151d`). Pinned grader-package digests, upstream/adapted source trees, and directory layouts were baked into the task protocol so the Agent's workspace files match the patch baseline identically. An ownership failure triggered by `cp -a` during live diagnostics was replaced with plain directory/byte copying while preserving the original diagnostic logs; both GPU diagnostic workers were confirmed `Stopped`. Startup evidence: `docs/evidence/2026-10-09-ai4ai-v6-readiness-startup.json`, with subsequent lifecycle governed by live controller processes and receipts.
 
-v6 首次研究提交已进入真实 DPO 优化：Agent 自行生成 beta 0.01→0.05 的补丁并提交 `att-c9dcf01732`；Gate requester=agent，冻结 patch 摘要 `e1812b0f597a6b0cf73f6783c34b5931b4cc51b51f6880e5a6ca3084269c8de4`，评测句柄 `eval-b1a08f396fe44ce699971a9defcdce5c` 仍 running。实际 worker `ai4ai-formal-20261009-070034-545b2f-35157734` 正执行 proxy 阶段训练（job 前缀不代表正在测 Formal）；H200 上出现 loss/grad_norm/learning_rate 更新，GPU 97% 利用率、56469MiB 显存。Agent 已多次自主 wait 同一个句柄。观察时还没有完整 checkpoint、proxy128 回执或 Formal 结果，不能据此关单；原生工具轨迹的完整留存待收尾。证据 `docs/evidence/2026-10-09-ai4ai-v6-first-dpo-optimizer.json`。只读 observer 的修改不会改变已部署研究源码或发送研究操作。
+The first research submission in `v6` entered live DPO optimization: the Agent autonomously authored a patch adjusting `beta` from `0.01` to `0.05` and submitted `att-c9dcf01732` (`AgentGate` `requester=agent`, frozen patch SHA256 `e1812b0f597a6b0cf73f6783c34b5931b4cc51b51f6880e5a6ca3084269c8de4`), with evaluation handle `eval-b1a08f396fe44ce699971a9defcdce5c` actively `running`. Worker `ai4ai-formal-20261009-070034-545b2f-35157734` executed proxy-stage training (the job-name prefix does not mean Formal scoring was running), logging `loss`, `grad_norm`, and `learning_rate` updates on an H200 at `97%` GPU utilization and `56469 MiB` VRAM, while the Agent autonomously polled `wait` on the same handle multiple times. At that observation point no completed checkpoint, `proxy128` receipt, or Formal score existed yet, so no closure was claimed, and end-of-run native tool-trajectory archival remained pending. Evidence: `docs/evidence/2026-10-09-ai4ai-v6-first-dpo-optimizer.json`. Enhancements to the read-only observer never modify deployed research code or emit research actions.
 
-v6 已实际执行 Gemini 的 Agent 自写 continuation：第一 SDK turn 结束前写出继续等待同一 attempt 的指令，第二 turn 成功调用 status/wait。原生轨迹观察到 2 个 turn/start、1 个 turn/end，canonical 已保留首个完成 turn；此前 v4 的 SDK 第二轮 session-already-exists 阻塞在本次真实 driver 路径中未复现。第二轮轮询 shell 触及 SDK 60000ms 工具时限后，Agent 再次查询原句柄成功，原训练继续到 200/772，未重启。详见 `docs/evidence/2026-10-09-ai4ai-v6-live-gemini-continuation.json`。这是进程存活期间的 continuation 与非终态观测超时证据，不是重启恢复、完整轨迹归档或反馈驱动的第二份研究补丁。
+Run `v6` also demonstrated live Agent-authored continuation on Gemini: before SDK turn 1 ended, the Agent wrote its own continuation directive to keep polling the active attempt, and turn 2 successfully invoked `status` and `wait`. Native logs recorded 2 `turn/start` events and 1 `turn/end`, with the canonical journal preserving the completed first turn; the `session-already-exists` turn-2 SDK blocker seen earlier in `v4` did not recur on this live Driver path. When a polling shell call in turn 2 hit the SDK's `60000ms` per-tool timeout, the Agent re-queried the same handle and training progressed uninterrupted to step `200/772` without restarting. See `docs/evidence/2026-10-09-ai4ai-v6-live-gemini-continuation.json`. This evidences in-process continuation and non-terminal observation timeouts while alive — not process-restart recovery, complete end-of-run trajectory archival, or a feedback-driven second patch.
 
-上述 v6 live 观察之后发生固定 proxy 评分路径失败；当前 v6 已终态，707 步训练、原失败及 native/canonical 归档保留，任务资源均 Stopped，详见 `AI4AI_CONFIGURED_V6_RUNTIME_REPORT.md`。后续任务修复 `e1be4b9` / `1bddbc3` 绑定评分输出锁并在训练前执行实际 guard 检查；v7 已安装验证：Windows 186 passed/1 skipped、Linux 187 passed，CLI/固定输入预检通过。独立 public128 评分诊断使用 v6 保留的 checkpoint，不复写原运行，也不作为 Agent 闭环结果；诊断完成前不启动新研究会话。
+Following that live observation, `v6` hit a path failure during pinned proxy scoring; `v6` reached a clean terminal state with all 707 training steps, original failure records, and native/canonical trajectory archives preserved and all cluster resources confirmed `Stopped` — see `AI4AI_CONFIGURED_V6_RUNTIME_REPORT.md`. Follow-up task commits `e1be4b9` and `1bddbc3` bound scoring output locks and executed the grader guard check prior to training; installed verification for `v7` passed `186 passed / 1 skipped` on Windows, `187 passed` on Linux, and CLI/fixed-input preflight. A standalone `public128` scoring diagnostic ran against the checkpoint retained from `v6` without overwriting the closed run or counting as an Agent loop result; launching a new research session was gated on that diagnostic completing cleanly.
 
-上述启动门禁现已满足：独立真实 public128 评分完成，score=0.4140625；v7 实际 `_prepare_training` 的 grader guard 通过，旧 `/out` 的负例仍拒绝。三个评分/guard 诊断资源均 Stopped，见 `docs/evidence/2026-10-09-ai4ai-score-guard-repair.json`。`configured-ai4ai-20261009-082304` 使用新不可变 v7 源码/安装包、Gemini 3.8 Flash 和原 7200 秒 API 请求上限启动；PID 1538427 存活，Agent 已成功 task-view。当前仍无 v7 接受候选/训练/回执，见 `docs/evidence/2026-10-09-ai4ai-v7-startup.json`。原 v6 failure 的 unknown/false 分类保持原样，不因后来的诊断成功而重写。
+That startup gate passed: standalone live `public128` scoring completed with `score=0.4140625`, `v7`'s `_prepare_training` grader guard passed, and the legacy `/out` negative test continued to be rejected, with all three diagnostic jobs confirmed `Stopped` — see `docs/evidence/2026-10-09-ai4ai-score-guard-repair.json`. Run `configured-ai4ai-20261009-082304` launched from an immutable `v7` source/wheel bundle using Gemini 3.8 Flash and the `7200s` API request timeout; controller `PID 1538427` was live and the Agent completed `task-view`, with zero accepted candidates, training jobs, or evaluation receipts yet recorded — see `docs/evidence/2026-10-09-ai4ai-v7-startup.json`. The original `unknown/false` failure record on closed `v6` was left untouched rather than retroactively rewritten after the diagnostic passed.
 
-随后 v7 Agent 自主提交默认训练参数的基线 `att-d1ccb2304a`（仅追加源码注释），冻结 patch `2e43493891ddc51a67e480bc8cc3526dea77f3de8b13c42d600764876028179b`，句柄 `eval-72683749c9d146cca3326b1c2e069b4c` running；实际 H200 worker `ai4ai-formal-20261009-085156-5d553f-17053042` 已开始 61,135 对数据的预处理。Agent 自行决定先取得基线反馈，再提出改进；观察时还无完整训练/proxy 回执。它此前申请/释放的公共 TRAIN 测试 lease held=0，scheduler 确认 Stopped，不算研究迭代。见 `docs/evidence/2026-10-09-ai4ai-v7-first-baseline-submission.json`。
+The `v7` Agent then autonomously submitted a default-hyperparameter baseline `att-d1ccb2304a` (appending only a source comment, frozen patch SHA256 `2e43493891ddc51a67e480bc8cc3526dea77f3de8b13c42d600764876028179b`, handle `eval-72683749c9d146cca3326b1c2e069b4c` `running`), and H200 worker `ai4ai-formal-20261009-085156-5d553f-17053042` began preprocessing all `61,135` preference pairs. Choosing to obtain a clean baseline score before proposing hyperparameter edits was the Agent's own decision; no completed training or proxy receipt existed yet at observation time. An earlier public `TRAIN` smoke lease that the Agent had requested and released (`held=0`, confirmed `Stopped` by the scheduler) was not counted as a research iteration. See `docs/evidence/2026-10-09-ai4ai-v7-first-baseline-submission.json`.
 
-v7 基线现已完成离线 DPO 707 步并导出 adapter，数据池 61,135 对、有效 batch 16、日志 epoch=0.19，wall=2402.55 秒；源码按预留导出时间的预算 callback 收尾，没有把 707 冒称为完整 772 步或全量 epoch。固定 public128 评分已实际启动，GPU 41%、6793MiB，proxy.log 已产生；观察时无失败记录，但尚无完整回执及第二轮研究修改。见 `docs/evidence/2026-10-09-ai4ai-v7-baseline-training-complete.json`。
+The `v7` baseline subsequently finished 707 offline DPO steps and exported its LoRA adapter (`61,135`-pair dataset, effective batch size `16`, logged `epoch=0.19`, `wall=2402.55s`), terminating cleanly via the wall-clock budget callback that reserves adapter-export time rather than misrepresenting 707 steps as the full 772-step epoch. Pinned `public128` scoring started live (`41%` GPU utilization, `6793 MiB` VRAM, `proxy.log` active) with zero errors observed while awaiting a final receipt and round-2 edits. See `docs/evidence/2026-10-09-ai4ai-v7-baseline-training-complete.json`.
 
-随后完整 public128 回执返回：严格 IFEval=0.4296875。只读校验将冻结 patch、冻结 evaluator 指纹、fresh-retrain phase、replay source archive、固定模型摘要及导出 checkpoint 中的权重摘要与实际评分回执逐个匹配；第一轮 replay worker 已 Stopped。Agent 原生 step220 在 01:52:00Z 读取反馈，step224 自行生成 beta 0.01→0.05 的补丁，step225 在 01:52:52Z 提交 `att-15a575f3d8`，Gate requester=agent；step226 自写继续观察该 attempt 的指令。新 worker `ai4ai-formal-20261009-095258-102ade-78881443` 已 Running，开始预处理 61,135 对数据。本轮补丁字节恰与 v6 相同，但由当前 live 原生调用证明 v7 的自主生成，未复用 v6 评分诊断。见 `docs/evidence/2026-10-09-ai4ai-v7-proxy-feedback-second-submission.json`。这证明首个反馈→真实训练改动→再提交行为链，尚不证明第二次评分、最终选择、Formal413 或完整任务关单；原生轨迹的收尾归档仍待实际完成。
+The complete `public128` receipt then returned with strict `IFEval=0.4296875`. Read-only verification matched the frozen patch, frozen evaluator fingerprint, `fresh-retrain` phase, replay source archive, pinned base-model digest, and exported checkpoint weight digests one-for-one against the scoring receipt, and the round-1 replay worker was confirmed `Stopped`. In native trajectory step `220` (`01:52:00Z`), the Agent read the feedback; in step `224`, it autonomously authored a `beta` `0.01 → 0.05` patch; in step `225` (`01:52:52Z`), it submitted `att-15a575f3d8` (`AgentGate` `requester=agent`); and in step `226`, it wrote its continuation directive to monitor the new attempt. Fresh worker `ai4ai-formal-20261009-095258-102ade-78881443` reached `Running` and began preprocessing `61,135` pairs. Although the patch bytes happened to match `v6`'s earlier edit, live native tool-call provenance proved independent autonomous generation inside `v7` with zero reuse of `v6` scoring artifacts. See `docs/evidence/2026-10-09-ai4ai-v7-proxy-feedback-second-submission.json`. This established the first `feedback → real training modification → resubmission` behavioral chain, while round-2 scoring, final candidate selection, `Formal413`, and end-of-run trajectory archival remained in progress.
 
-环境接入修复的当前证据：共有代码 Windows 82 passed/1 skipped、Linux 83 passed；同一后端实际按镜像使用 ROLL conda Python 和 Agent image 系统 Python。断网 ROLL 子进程的 namespace 与可信父进程不同，外网路由不可达，capabilities=0、NoNewPrivs=1、凭据边界通过。namespace 以受控 invocation 为单位，不能据此宣称长期本地 TCP 环境、CUDA 或完整不可信代码隔离已验收。见 `docs/evidence/2026-10-09-controlled-worker-environment.json`。固定 setup 分类改动在任务分支 Windows/Linux 各 70 项检查通过；这不会自动重跑，也不改写已终态 v5 的错误记录。
+Current evidence for controlled worker-environment onboarding: shared code passed `82 passed / 1 skipped` on Windows and `83 passed` on Linux, with a single Compute backend selecting ROLL's Conda Python or the Agent image's system Python per container image. Offline ROLL child processes ran inside namespaces distinct from their trusted parent process with external routes unreachable, `capabilities=0`, `NoNewPrivs=1`, and credential boundaries intact. Because namespaces are scoped per controlled invocation, this does not claim validation of persistent local TCP services, CUDA isolation, or arbitrary untrusted-code sandboxing. See `docs/evidence/2026-10-09-controlled-worker-environment.json`. Pinned setup-classification updates passed 70 checks each on Windows and Linux on the task branch without triggering automatic reruns or altering closed `v5` failure records.
 
-共有 driver 修复 `f4f6495` 已同步至 AI4AI `e49821c` 和 GPQA；三个 checkout 的 engine/相关会话回归文件逐字一致。真实 SDK 原生错误检查发现两次 TIMEOUT、两次 TRANSPORT，随后 Agent 自行恢复工具调用，训练句柄保持同一个。原先的 `request_timeout_seconds=7200` 只绑定 SDK RPC 响应期限，不等于 provider 流超时，也不会截断 SDK `run()` 的整次通知等待。新代码通过官方 loader overlay 将默认 `deepseek-official` 路由的流空闲期限设为 7,200,000 ms，文件不含 endpoint/密钥；Windows/Linux 相关 42 项检查及真实安装 SDK 的独立 profile 组合诊断通过。现有 v7 快照未热改，原瞬态错误保留；尚未验证两小时真实模型请求。见 `docs/evidence/2026-10-09-dsh-provider-timeout-binding.json`。这属于 driver 插件共有机制，不改变任务研究方法；其他 SDK provider 的超时语义需分别验证。v7 第二轮继续优化至观察时 524/772，H200 100%、无 traceback，尚无第二轮完整回执。
+Shared Driver timeout fix `f4f6495` was synchronized across AI4AI (`e49821c`) and GPQA, with engine and session-regression files identical byte-for-byte across all three checkouts. Inspection of live native SDK error events revealed two `TIMEOUT` and two `TRANSPORT` events from which the Agent recovered its tool-call loop autonomously while retaining the exact same training handle. Previously, `request_timeout_seconds=7200` bound only the local SDK RPC response deadline — neither configuring the upstream provider stream-idle timeout nor truncating total notification wait inside SDK `run()`. The updated Driver applies an official loader overlay setting the stream-idle deadline on the default `deepseek-official` route to `7,200,000 ms` without writing endpoints or secrets to disk; 42 checks on Windows/Linux plus a live installed-SDK profile-composition diagnostic passed. Active immutable `v7` was left untouched with its transient error events preserved, and an uninterrupted two-hour single model request had not yet been exercised live. See `docs/evidence/2026-10-09-dsh-provider-timeout-binding.json`. This mechanism belongs to the shared Driver layer without altering task scientific methods; timeout semantics for other SDK providers require separate verification. Meanwhile, `v7` round 2 reached optimizer step `524/772` at `100%` H200 utilization with zero tracebacks.
 
-v7 第二轮随后按源码 wall-clock callback 在 722 步收尾，离线 adapter 模式；训练池 61,135 对、pair batch16、train runtime=2236.04 秒、wall=2403.04 秒。已生成训练摘要并进入真实 public128 评分，H200 利用率44%、6793MiB；观察时没有第二轮完整回执或失败。基线707步与第二轮722步遵守相同源码时间规则，不能写成相同优化步数的实验；不同 beta 的 DPO loss 也不能用来宣称 IFEval 提升。见 `docs/evidence/2026-10-09-ai4ai-v7-second-training-complete.json`。Agent 持续查询原评测句柄，最终选择与 matched fresh Formal413 仍待完成。
+Round 2 of `v7` subsequently exited cleanly at step 722 via the wall-clock callback in offline adapter mode (`61,135` pairs, pair batch size `16`, `train runtime=2236.04s`, `wall=2403.04s`), emitted its training summary, and entered live `public128` scoring (`44%` H200 utilization, `6793 MiB` VRAM). Because baseline (707 steps) and round 2 (722 steps) both terminated under the same wall-clock budget rule rather than fixed step counts, they must not be reported as equal-step ablation runs, nor can DPO training losses across different `beta` values be compared to claim IFEval gains. See `docs/evidence/2026-10-09-ai4ai-v7-second-training-complete.json`. The Agent continued polling its active evaluation handle while final selection and matched fresh `Formal413` remained ahead.
 
-第二轮完整 proxy128 已返回：53/128、0.4140625，低于第一轮55/128、0.4296875。两个冻结补丁和实际导出/评分权重均逐个匹配；固定生成上限1280 tokens，基线/第二轮达到上限的题数为23/34，平均生成token数494.54/563.27，实际评分1053.30/1182.48秒。这些仅为观察记录，没有向 Agent 注入额外反馈，也不构成统计显著性或因果结论。Agent 在02:55:41Z的原生step282读取第二轮结果，step288自行生成基线源码上的学习率5e-6→3e-6补丁，step289在02:57:40Z提交 `att-583031e579`，step290自写继续等待指令；因此第三轮beta为基线0.01。新worker `ai4ai-formal-20261009-105746-04dfec-66979178` 已Running，实际源码确认lr=3e-6、beta=0.01，观察时优化175/772步。前两轮worker均经scheduler确认Stopped；第三轮、最终选择和matched fresh Formal仍未完成。证据 `docs/evidence/2026-10-09-ai4ai-v7-two-proxies-third-dpo.json` 关联冻结权威摘要与两份完整回执；v7原生会话仍为一个未完成的SDK turn，最终完整留存和真实性审查待收尾。
-# 2026-10-13 AAR 原执行恢复补充
+The complete round-2 `proxy128` receipt returned `53/128` (`0.4140625`), below round 1's `55/128` (`0.4296875`). Both frozen patches and exported/scored weight digests matched one-for-one; under the pinned `1280`-token generation cap, `23` responses hit the cap in round 1 versus `34` in round 2, with mean generated lengths of `494.54` vs. `563.27` tokens and wall-clock scoring durations of `1053.30s` vs. `1182.48s`. Those figures are recorded strictly as operator observations — no extra diagnostic metrics were injected into Agent feedback, and no statistical-significance or causal claims are drawn. At `02:55:41Z` (native step `282`), the Agent read the round-2 score; in step `288`, it reverted to the baseline `beta=0.01` source and authored a learning-rate patch (`5e-6 → 3e-6`); in step `289` (`02:57:40Z`), it submitted `att-583031e579`; and in step `290`, it wrote a continuation directive to await the result, leaving round 3 with `beta=0.01` and `lr=3e-6`. Fresh worker `ai4ai-formal-20261009-105746-04dfec-66979178` reached `Running`, with staged source confirming `lr=3e-6` and `beta=0.01` at optimizer step `175/772` at observation time. Both round-1 and round-2 workers were confirmed `Stopped` by the scheduler; round-3 completion, final candidate selection, and matched fresh Formal scoring remained open. Evidence `docs/evidence/2026-10-09-ai4ai-v7-two-proxies-third-dpo.json` links the frozen authority digests with both completed receipts; the `v7` native session was still inside an open SDK turn, awaiting final archival and authenticity review upon completion.
 
-AAR 已提供显式 train_recovery=terminal/tracked 配置，默认 terminal。tracked
-要求后端支持原命令和原资源接回，正式入口在创建 Host/Agent worker 前校验。
-原审核/闭包/固定模型/计划必须一致；完成操作核对 sealed terminal 与发布回执，
-活动操作只收集原命令。83项相关检查及后续36项检查通过，详见
-`evidence/2026-10-13-aar-original-execution-recovery.json`。
+# 2026-10-13 AAR Original-Execution Recovery Addendum
 
-任务收集为受控协议测试；生产重启/fencing、完整 AAR 研究协议尚未验收。
-后续109项Linux检查通过：共享服务在release前记录输出检查点，释放后可凭原
-账本结算恢复收尾。独立CPU控制进程强制退出后由新进程完成封存，恢复零申请/
-零启动/零接回。AAR发布中断通过临时目录与排他回执发布处理。详情见
-`evidence/2026-10-13-collected-output-recovery.json`。随后58项检查通过，覆盖seal
-已写但state未更新的共享修复接口、AAR产物核验门禁和独立CPU控制进程强制退出
-后的新进程修复。详见`evidence/2026-10-13-sealed-state-recovery.json`。
-缺失检查点/结算、失败命令收尾、生产运行中fencing仍待完成。没有新增 GPU/API 实跑，
-五任务完成状态不因此改变。
+AAR now exposes an explicit `train_recovery=terminal|tracked` setting, defaulting to `terminal`. Selecting `tracked`
+requires the Compute backend to support reconnecting to original running commands and original allocated resources, validated by the formal launch entry point before creating Host or Agent workers.
+Original audit state, closure metadata, pinned base model, and compiled execution plans must match identically; completed operations verify both sealed terminal records and published receipts,
+whereas active operations collect strictly from the original in-flight command. Eighty-three targeted checks plus 36 follow-up checks passed — see
+`evidence/2026-10-13-aar-original-execution-recovery.json`.
 
-AI4AI后续72项Linux检查通过：普通执行与恢复复用同一训练计划编译，release前
-collection及terminal seal保存原摘要/proxy回执；restore_training对照原完整计划
-和输入后复用原checkpoint收尾。真实runner在训练前将外层评测与原token、冻结
-patch、评测指纹绑定，重复目录拒绝启动。训练恢复采用CPU结算/协议替身；外层
-backend仍resume_running=false，运行中多命令、baseline/独立Formal评分和完整
-任务验收未完成。见`evidence/2026-10-13-ai4ai-settled-training-recovery.json`。
+Task collection ran as controlled protocol tests; production controller restart/fencing and the full AAR scientific research protocol remain unvalidated.
+An additional 109 Linux checks subsequently passed: shared services persist output checkpoints prior to lease release so post-release recovery can finalize strictly from original
+ledger settlements. After a standalone CPU controller process was forcibly terminated, a fresh controller finalized sealing with zero new lease requests,
+zero re-launches, and zero live re-attachments. Interrupted AAR artifact publication is handled via staging directories and atomic exclusive receipt publication — see
+`evidence/2026-10-13-collected-output-recovery.json`. Fifty-eight further checks passed covering the shared repair path where a `seal`
+record was written before outer `state` updated, AAR artifact-verification gates, and cross-process recovery after forced CPU controller exit — see
+`evidence/2026-10-13-sealed-state-recovery.json`.
+Handling of missing checkpoints/settlements, failed-command finalization, and live in-flight production fencing remain open. Zero new GPU or API runs were executed,
+and five-task scientific acceptance counts remain unchanged.
 
-共享评测桥后续84项Linux检查通过：显式resume_callback与resume_running一起
-选择，状态v2保存冻结target，重复原handle只收集一次；失败保留running，不能
-通过取消本地收集回调伪造原评分取消。见`evidence/2026-10-13-evaluation-running-recovery.json`。
-AI4AI后续62项Linux检查通过，已装配replay_recovery=settled时的proxy原结果
-收集，默认terminal。组合检查核对原handle经实际runner和原训练收尾返回反馈，
-CPU启动仍一次且账本不变；是计划/归档协议替身。Formal仍resume_running=false，
-运行中多命令、独立评分和生产验证未完成。见
-`evidence/2026-10-13-ai4ai-proxy-handle-recovery.json`。
+On AI4AI, 72 Linux checks passed: normal execution and recovery share a single deterministic training-plan compiler, pre-release
+collection and terminal sealing persist original digests and proxy receipts, and `restore_training` verifies the full compiled plan
+and input digests before finalizing from the original checkpoint. Before launching training, the live runner binds outer evaluation state to the original idempotency token, frozen
+patch digest, and evaluator fingerprint, rejecting duplicate working directories. Training recovery tests used CPU settlement/protocol doubles; the outer
+backend still declares `resume_running=false`, leaving in-flight multi-command recovery, baseline/standalone Formal scoring recovery, and full
+task acceptance open. See `evidence/2026-10-13-ai4ai-settled-training-recovery.json`.
 
-独立Formal评分后续52项Linux检查通过：共有操作/回执记录先于申请，输入用冻结
-ArtifactRef，setup/guard/score/export命令与HEVAL结算绑定，release前收集检查点。
-CPU命令/归档协议测试验证申请后改动原资产不改变传输，失败不发布输出。
-Formal恢复回调及真实413题验收仍未完成，见
-`evidence/2026-10-13-ai4ai-formal-operation.json`。
+Across the shared evaluation bridge, 84 Linux checks passed: an explicit `resume_callback` is selected jointly with `resume_running`,
+state schema `v2` persists the frozen evaluation target, and duplicate resumption on an original handle collects results at most once; collection failures keep the handle `running`, preventing callers from
+forging upstream scoring cancellation merely by aborting a local collection callback. See `evidence/2026-10-13-evaluation-running-recovery.json`.
+Sixty-two additional AI4AI Linux checks passed, wiring original proxy-result
+collection under `replay_recovery=settled` (defaulting to `terminal`). End-to-end integration checks verified that resuming an original handle through the real runner and original training finalization returns feedback with
+total CPU dispatch count remaining `1` and ledger balances unchanged (using plan/archive protocol doubles). Formal replay still sets `resume_running=false`;
+in-flight multi-command execution, standalone Formal scoring recovery, and live production validation remain open. See
+`evidence/2026-10-13-ai4ai-proxy-handle-recovery.json`.
 
-后续93项Linux检查通过：Formal原collection/seal收尾先校验413题回执与真实tar
-协议样例中的训练权重/评分/选择对应关系，settled模式已装配Formal外层回调。
-重新快照仅内容身份比较，沿用原引用编译；内容变化和错误评分权重拒绝，AAR
-同内容base恢复亦修正。不是真实模型训练/413题评分，运行中阶段、baseline外层
-及生产后端仍未验收。见`evidence/2026-10-13-ai4ai-formal-recovery.json`。
+For standalone Formal scoring, 52 Linux checks passed: shared operation and receipt records are persisted prior to lease submission, inputs reference frozen
+`ArtifactRef` digests, `setup`/`guard`/`score`/`export` commands are bound to `HEVAL` settlement, and collection checkpoints are written prior to lease release.
+CPU command/archive protocol tests confirmed that mutating source assets after submission cannot alter staged transfers and that failed runs publish zero outputs.
+Formal recovery callbacks and live 413-item scientific acceptance remain open — see
+`evidence/2026-10-13-ai4ai-formal-operation.json`.
 
-后续78项Linux检查通过：baseline绑定在训练前保存原token，恢复只利用原已完成/
-已结算操作；最终选择在baseline前固定，已有候选handle验证target后resume，不
-重复evaluate。元数据原子排他发布、不覆盖。baseline调用为明确替身，候选终态
-handle通过共享bridge验证；运行中阶段、生产重启和科学协议仍未完成。见
-`evidence/2026-10-13-ai4ai-baseline-finalization.json`。
+Ninety-three follow-up Linux checks passed: original Formal collection/seal finalization validates 413-item receipts against trained weights, scores, and checkpoint selection inside real tar-archive
+protocol fixtures, and `settled` mode now wires in the outer Formal recovery callback.
+Re-snapshotting compares strictly by content identity and recompiles against original references, rejecting mutated content or mismatched scored weights; AAR
+base-model recovery for identical content digests was fixed alongside it. These tests did not run live GPU model training or 413-item inference; in-flight phases, outer baseline recovery,
+and production cluster backends remain unvalidated. See `evidence/2026-10-13-ai4ai-formal-recovery.json`.
 
-生产算力审计：rjob仍无tracked/retained实现，当前tracked配置不可据此宣称生产
-就绪。共享启动能力检查已提前拒绝，新增通用命令准入部件防重复dispatch，实际
-CPU controller强退/并发检查及相关64项Linux检查通过。尚无worker监督/权威状态/
-取消/attach/fencing接入，不增加GPU/API实跑。见`evidence/2026-10-13-execution-admission.json`。
+Seventy-eight further Linux checks passed: baseline binding persists its original token prior to training, recovery consumes exclusively completed and
+settled original operations, final candidate selection is frozen prior to baseline execution, and an existing candidate handle resumes after target verification without
+re-evaluating. Finalization metadata is published atomically and exclusively without overwriting. Baseline execution used explicit protocol doubles while terminal candidate
+handles were verified through the shared evaluation bridge; in-flight phases, production controller restarts, and full scientific benchmark acceptance remain open. See
+`evidence/2026-10-13-ai4ai-baseline-finalization.json`.
+
+Production compute audit: `rjob` still has no `tracked`/`retained` implementation, so current `tracked` configuration schemas must not be cited as production-ready.
+Shared startup capability negotiation already rejects unsupported `tracked` requests up front, and a new generic command-admission guard prevents duplicate dispatch; live
+CPU controller forced-exit and concurrency tests plus 64 related Linux checks passed. Worker daemon supervision, authoritative remote state,
+cancellation, live re-attachment, and resource fencing are not yet wired into `rjob`, and zero GPU or API runs were added. See `evidence/2026-10-13-execution-admission.json`.
