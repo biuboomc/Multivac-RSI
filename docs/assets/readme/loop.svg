@@ -1,17 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 584" width="1280" height="584" role="img" aria-labelledby="loop_t loop_d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 512" width="1280" height="512" role="img" aria-labelledby="loop_t loop_d">
 <title id="loop_t">II · One Unified Loop — Six programmable positions compose free agents, standalone algorithms, and algorithm libraries</title>
 <desc id="loop_d">Three distinct hierarchy tiers across Observe, Transition, Change, Transition, Experiment, and Transition: Custom/Built-in (Free Agent, New-Loop), Standalone Algorithm Component (GEPA), and Algorithm Libraries / Collections (RSIHub with Hill Climb &amp; ACE; FlashRSI with OPRO).</desc>
 <defs>
-  <clipPath id="loop_clip"><rect x="1" y="1" width="1278" height="582" rx="15"/></clipPath>
+  <clipPath id="loop_clip"><rect x="1" y="1" width="1278" height="510" rx="15"/></clipPath>
   <marker id="loop_arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#64748B"/></marker>
 </defs>
 <g clip-path="url(#loop_clip)">
-  <rect x="1" y="1" width="1278" height="582" rx="15" fill="#FFFFFF"/>
+  <rect x="1" y="1" width="1278" height="510" rx="15" fill="#FFFFFF"/>
   <rect x="1" y="1" width="435" height="4" fill="#0F766E"/>
   <rect x="435" y="1" width="422" height="4" fill="#1D4ED8"/>
   <rect x="857" y="1" width="422" height="4" fill="#B45309"/>
 </g>
-<rect x="1" y="1" width="1278" height="582" rx="15" fill="none" stroke="#CBD5E1" stroke-width="1.5"/>
+<rect x="1" y="1" width="1278" height="510" rx="15" fill="none" stroke="#CBD5E1" stroke-width="1.5"/>
 
 <text x="40" y="36" fill="#0F766E" font-size="11.5" font-weight="700" font-family="'JetBrains Mono',SFMono-Regular,Menlo,Consolas,monospace" letter-spacing="2.0" dominant-baseline="middle">II · ONE UNIFIED LOOP</text>
 <text x="40" y="68" fill="#0F172A" font-size="24" font-weight="800" font-family="-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Helvetica,Arial,sans-serif" dominant-baseline="middle">Three stages and three programmable transitions compose any evolution.</text>
@@ -120,15 +120,8 @@
 <!-- Row 5: FlashRSI Library (e.g. OPRO) -->
 <text x="344" y="455" fill="#0F172A" font-size="14" font-weight="800" font-family="-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Helvetica,Arial,sans-serif" dominant-baseline="middle">FlashRSI</text>
 <text x="344" y="474" fill="#15803D" font-size="10.0" font-weight="600" font-family="'JetBrains Mono',SFMono-Regular,Menlo,Consolas,monospace" dominant-baseline="middle">e.g. OPRO</text>
-<rect x="482" y="438" width="374" height="50" rx="7" fill="#F0FDF4" stroke="#15803D" stroke-width="1.3"/><text x="669" y="456" fill="#15803D" font-size="12" font-weight="700" font-family="-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Helvetica,Arial,sans-serif" text-anchor="middle" dominant-baseline="middle">Population Search</text><text x="669" y="473" fill="#475569" font-size="10" font-weight="500" font-family="'JetBrains Mono',SFMono-Regular,Menlo,Consolas,monospace" text-anchor="middle" dominant-baseline="middle">spans Observe → Transition → Change as one coarse op</text>
+<rect x="482" y="438" width="374" height="50" rx="7" fill="#F0FDF4" stroke="#15803D" stroke-width="1.3"/><text x="669" y="456" fill="#15803D" font-size="12" font-weight="700" font-family="-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Helvetica,Arial,sans-serif" text-anchor="middle" dominant-baseline="middle">Population Search</text><text x="669" y="473" fill="#475569" font-size="10" font-weight="500" font-family="'JetBrains Mono',SFMono-Regular,Menlo,Consolas,monospace" text-anchor="middle" dominant-baseline="middle">spans Observe → Transition → Change as one op</text>
 <rect x="866" y="438" width="118" height="50" rx="7" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.3" stroke-dasharray="4 4"/><text x="925" y="463.5" fill="#64748B" font-size="12" font-weight="700" font-family="-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Helvetica,Arial,sans-serif" text-anchor="middle" dominant-baseline="middle">──→</text>
 <rect x="994" y="438" width="118" height="50" rx="7" fill="#FEF3C7" stroke="#D97706" stroke-width="1.3"/><text x="1053" y="456" fill="#92400E" font-size="12" font-weight="700" font-family="-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Helvetica,Arial,sans-serif" text-anchor="middle" dominant-baseline="middle">Agent Gate</text><text x="1053" y="473" fill="#475569" font-size="10" font-weight="500" font-family="'JetBrains Mono',SFMono-Regular,Menlo,Consolas,monospace" text-anchor="middle" dominant-baseline="middle">score</text>
 <rect x="1122" y="438" width="118" height="50" rx="7" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.3" stroke-dasharray="4 4"/><text x="1181" y="463.5" fill="#64748B" font-size="12" font-weight="700" font-family="-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Helvetica,Arial,sans-serif" text-anchor="middle" dominant-baseline="middle">──→</text>
-
-<line x1="40" y1="514" x2="1240" y2="514" stroke="#E2E8F0" stroke-width="1.2"/>
-<rect x="40.0" y="530.0" width="132.0" height="26.0" rx="13.0" fill="#EFF6FF" stroke="#1D4ED8" stroke-width="1.2"/><text x="106.0" y="543.5" fill="#1D4ED8" font-size="11.0" font-weight="700" font-family="-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Helvetica,Arial,sans-serif" text-anchor="middle" dominant-baseline="middle">Open to Agent</text>
-<rect x="184.0" y="530.0" width="184.0" height="26.0" rx="13.0" fill="#F0FDFA" stroke="#0F766E" stroke-width="1.2"/><text x="276.0" y="543.5" fill="#0F766E" font-size="11.0" font-weight="700" font-family="-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Helvetica,Arial,sans-serif" text-anchor="middle" dominant-baseline="middle">Fine-grained operator</text>
-<rect x="380.0" y="530.0" width="184.0" height="26.0" rx="13.0" fill="#F0FDF4" stroke="#15803D" stroke-width="1.2"/><text x="472.0" y="543.5" fill="#15803D" font-size="11.0" font-weight="700" font-family="-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Helvetica,Arial,sans-serif" text-anchor="middle" dominant-baseline="middle">Spanning workflow op</text>
-<rect x="576.0" y="530.0" width="236.0" height="26.0" rx="13.0" fill="#F5F3FF" stroke="#6D28D9" stroke-width="1.2"/><text x="694.0" y="543.5" fill="#6D28D9" font-size="11.0" font-weight="700" font-family="-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Helvetica,Arial,sans-serif" text-anchor="middle" dominant-baseline="middle">Nested child loop (New-Loop)</text>
-<rect x="824.0" y="530.0" width="212.0" height="26.0" rx="13.0" fill="#FEF3C7" stroke="#D97706" stroke-width="1.2"/><text x="930.0" y="543.5" fill="#92400E" font-size="11.0" font-weight="700" font-family="-apple-system,BlinkMacSystemFont,'Inter','Segoe UI',Helvetica,Arial,sans-serif" text-anchor="middle" dominant-baseline="middle">Mediated Agent Gate score</text>
 </svg>

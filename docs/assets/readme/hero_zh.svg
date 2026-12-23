@@ -42,11 +42,4 @@
 <line x1="364" y1="42" x2="364" y2="68" stroke="#334155" stroke-width="1.5"/>
 <text x="382" y="56" fill="#FBBF24" font-size="21" font-weight="700" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei',sans-serif" letter-spacing="1.2" dominant-baseline="middle">以一环 应万变</text>
 <text x="154" y="99" fill="#CBD5E1" font-size="14.5" font-weight="500" font-family="-apple-system,BlinkMacSystemFont,'Inter','PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Microsoft YaHei',sans-serif" dominant-baseline="middle">基于<tspan fill="#F8FAFC" font-weight="700">统一循环（Unified Loop）</tspan>与<tspan fill="#7DD3FC" font-weight="700">统一门控（Unified Gate）</tspan>的通用递归自我改进平台</text>
-
-<!-- Right Status Pills -->
-<rect x="1032" y="38" width="212" height="28" rx="14" fill="#1E293B" stroke="#F59E0B" stroke-opacity="0.55" stroke-width="1.2"/>
-<text x="1138" y="52.5" fill="#FCD34D" font-size="10.8" font-weight="700" font-family="'JetBrains Mono',SFMono-Regular,Menlo,Consolas,monospace" letter-spacing="0.5" text-anchor="middle" dominant-baseline="middle">RELEASE AC002 · MIT</text>
-
-<rect x="1032" y="80" width="212" height="28" rx="14" fill="#1E293B" stroke="#38BDF8" stroke-opacity="0.55" stroke-width="1.2"/>
-<text x="1138" y="94.5" fill="#7DD3FC" font-size="10.8" font-weight="700" font-family="'JetBrains Mono',SFMono-Regular,Menlo,Consolas,'PingFang SC','Noto Sans CJK SC',monospace" letter-spacing="0.5" text-anchor="middle" dominant-baseline="middle">41 项适配扩展 · SCP-LAB</text>
 </svg>
