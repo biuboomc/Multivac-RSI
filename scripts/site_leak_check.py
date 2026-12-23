@@ -341,7 +341,8 @@ ALLOWED_SUFFIXES = {
 }
 #: Public services this repository legitimately names.
 ALLOWED_HOSTS = {
-    "github.com", "githubusercontent.com", "github.io", "pypi.org", "files.pythonhosted.org",
+    "github.com", "githubusercontent.com", "github.io", "shields.io", "img.shields.io",
+    "pypi.org", "files.pythonhosted.org",
     "pythonhosted.org", "python.org", "docker.io", "docker.com", "hub.docker.com",
     "readthedocs.io", "readthedocs.org", "ietf.org", "rfc-editor.org", "w3.org",
     "schema.org", "json.org", "anthropic.com", "claude.ai", "claude.com",
