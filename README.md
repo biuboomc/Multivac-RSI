@@ -2,16 +2,15 @@
   <img src="docs/assets/readme/hero.svg" width="100%" alt="Multivac-RSI — Enabling general recursive self-improvement with a Unified Loop and Unified Gate.">
 
   <p align="center" style="display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:6px;margin:12px 0 8px;">
-    <img src="https://img.shields.io/badge/Release-AC002-D97706?style=flat-square" height="20" alt=""> <img src="https://img.shields.io/badge/Python-3.10%2B-1D4ED8?style=flat-square&logo=python&logoColor=white" height="20" alt=""> <img src="https://img.shields.io/badge/License-MIT-15803D?style=flat-square" height="20" alt=""> <img src="https://img.shields.io/badge/Extensions-41_Registered-0F766E?style=flat-square" height="20" alt=""> <img src="https://img.shields.io/badge/Devices-SCP--Lab-6D28D9?style=flat-square" height="20" alt="">
+    <a href="https://arxiv.org/abs/2612.39353"><img src="https://img.shields.io/badge/arXiv-2612.39353-B31B1B?style=flat-square&logo=arxiv&logoColor=white" height="20" alt=""></a> <img src="https://img.shields.io/badge/Release-AC002-D97706?style=flat-square" height="20" alt=""> <img src="https://img.shields.io/badge/Python-3.10%2B-1D4ED8?style=flat-square&logo=python&logoColor=white" height="20" alt=""> <img src="https://img.shields.io/badge/License-MIT-15803D?style=flat-square" height="20" alt=""> <img src="https://img.shields.io/badge/Extensions-41_Registered-0F766E?style=flat-square" height="20" alt=""> <img src="https://img.shields.io/badge/Devices-SCP--Lab-6D28D9?style=flat-square" height="20" alt="">
   </p>
 
-  <!-- Uncomment Paper / Stars / Issues badges once arXiv link is live and repository is set to Public:
-  <a href="https://arxiv.org/pdf/XXXX.XXXXX"><img src="https://img.shields.io/badge/Paper-A42C25?style=for-the-badge&logo=arxiv&logoColor=white" height="28" alt=""></a>
+  <!-- Uncomment Stars / Issues badges once repository is set to Public:
   <img src="https://img.shields.io/github/stars/biuboomc/Multivac-RSI?style=flat-square&logo=github" height="20" alt="">
   <img src="https://img.shields.io/github/issues/biuboomc/Multivac-RSI?style=flat-square" height="20" alt="">
   -->
   <p align="center" style="display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:8px;margin:6px 0 4px;">
-    <a href="https://biuboomc.github.io/multivac-rsi-site/"><img src="https://img.shields.io/badge/Project_Page-0F172A?style=for-the-badge&logo=googlechrome&logoColor=FBBF24" height="28" alt=""></a> <a href="https://biuboomc.github.io/multivac-rsi-site/#showcase"><img src="https://img.shields.io/badge/Showcase-0F766E?style=for-the-badge&logo=chartdotjs&logoColor=white" height="28" alt=""></a> <a href="https://biuboomc.github.io/multivac-rsi-site/#blog"><img src="https://img.shields.io/badge/Blog-1D4ED8?style=for-the-badge&logo=readthedocs&logoColor=white" height="28" alt=""></a> <a href="https://github.com/biuboomc/Multivac-RSI"><img src="https://img.shields.io/badge/Multivac--RSI-000000?style=for-the-badge&logo=github&logoColor=white" height="28" alt=""></a> <a href="README_zh.md"><img src="https://img.shields.io/badge/简体中文-README-B45309?style=for-the-badge" height="28" alt=""></a>
+    <a href="https://arxiv.org/pdf/2612.39353"><img src="https://img.shields.io/badge/Paper-A42C25?style=for-the-badge&logo=arxiv&logoColor=white" height="28" alt=""></a> <a href="https://biuboomc.github.io/multivac-rsi-site/"><img src="https://img.shields.io/badge/Project_Page-0F172A?style=for-the-badge&logo=googlechrome&logoColor=FBBF24" height="28" alt=""></a> <a href="https://biuboomc.github.io/multivac-rsi-site/#showcase"><img src="https://img.shields.io/badge/Showcase-0F766E?style=for-the-badge&logo=chartdotjs&logoColor=white" height="28" alt=""></a> <a href="https://biuboomc.github.io/multivac-rsi-site/#blog"><img src="https://img.shields.io/badge/Blog-1D4ED8?style=for-the-badge&logo=readthedocs&logoColor=white" height="28" alt=""></a> <a href="https://github.com/biuboomc/Multivac-RSI"><img src="https://img.shields.io/badge/Multivac--RSI-000000?style=for-the-badge&logo=github&logoColor=white" height="28" alt=""></a> <a href="README_zh.md"><img src="https://img.shields.io/badge/简体中文-README-B45309?style=for-the-badge" height="28" alt=""></a>
   </p>
 </div>
 
@@ -26,6 +25,7 @@
 - ✨ [Quick Start](#quick-start)
 - 🔧 [Ecosystem & Extensions (41)](#ecosystem-and-extensions)
 - 🗂️ [Documentation](#documentation)
+- 🙏 [Citation](#citation)
 - 🌻 [Contributing & Acknowledgements](#contributing--acknowledgements)
 
 ---
@@ -169,6 +169,24 @@ Custom tasks, `--patch` overlays, and cluster onboarding: [usage guide](docs/USA
 - **Extensions** — [registrations](docs/REGISTRATIONS.md) · [adapter contract](docs/ADAPTER_CONTRACT.md) · [task packages](docs/TASK_PACKAGE.md) · [evaluation adapters](docs/EVALUATION_ADAPTERS.md)
 - **Operations** — [Monitor console](docs/MONITOR_CONSOLE.md) · [run nodes](docs/RUN_NODES.md) · [storage & leases](docs/STORAGE.md) · [access policy](docs/RUN_ACCESS_POLICY.md)
 - **Status** — [release notes](docs/RELEASE_NOTES.md) · [known issues](docs/KNOWN_ISSUES.md) · [supported tasks](docs/SUPPORTED_TASKS.md) · [news](docs/NEWS.md) · [delivery state](docs/DELIVERY_STATE.md) · [full index](docs/README.md)
+
+---
+
+## Citation
+
+If you find Multivac-RSI useful in your research or engineering, please cite our paper ([PDF](https://arxiv.org/pdf/2612.39353) · [arXiv:2612.39353](https://arxiv.org/abs/2612.39353)):
+
+```bibtex
+@misc{chen2026multivacrsi,
+  title={Multivac-RSI: Enabling General Recursive Self-Improvement with a Unified Loop and Gate},
+  author={Guanxu Chen and Qihao Lin and Jingyi Yang and Xiaoya Lu and Xuhao Hu and Bo Zhang and Xia Hu and Zhuan Shi and Jing Shao},
+  year={2026},
+  eprint={2612.39353},
+  archivePrefix={arXiv},
+  primaryClass={cs.AI},
+  url={https://arxiv.org/abs/2612.39353}
+}
+```
 
 ---
 

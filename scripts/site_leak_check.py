@@ -346,7 +346,7 @@ ALLOWED_HOSTS = {
     "pythonhosted.org", "python.org", "docker.io", "docker.com", "hub.docker.com",
     "readthedocs.io", "readthedocs.org", "ietf.org", "rfc-editor.org", "w3.org",
     "schema.org", "json.org", "anthropic.com", "claude.ai", "claude.com",
-    "openai.com", "huggingface.co", "hf.co", "arxiv.org", "wikipedia.org",
+    "openai.com", "huggingface.co", "hf.co", "arxiv.org", "cs.ai", "wikipedia.org",  # cs.ai: arXiv primaryClass={cs.AI} in BibTeX
     "googleapis.com", "google.com", "cloudflare.com", "jsdelivr.net", "unpkg.com",
     "npmjs.com", "cdnjs.cloudflare.com", "nvidia.com", "developer.nvidia.com",
     "pytorch.org", "apache.org", "gnu.org", "kernel.org", "microsoft.com",

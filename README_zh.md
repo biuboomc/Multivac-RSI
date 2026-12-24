@@ -2,16 +2,15 @@
   <img src="docs/assets/readme/hero_zh.svg" width="100%" alt="">
 
   <p align="center" style="display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:6px;margin:12px 0 8px;">
-    <img src="https://img.shields.io/badge/Release-AC002-D97706?style=flat-square" height="20" alt=""> <img src="https://img.shields.io/badge/Python-3.10%2B-1D4ED8?style=flat-square&logo=python&logoColor=white" height="20" alt=""> <img src="https://img.shields.io/badge/License-MIT-15803D?style=flat-square" height="20" alt=""> <img src="https://img.shields.io/badge/Extensions-41_Registered-0F766E?style=flat-square" height="20" alt=""> <img src="https://img.shields.io/badge/Devices-SCP--Lab-6D28D9?style=flat-square" height="20" alt="">
+    <a href="https://arxiv.org/abs/2612.39353"><img src="https://img.shields.io/badge/arXiv-2612.39353-B31B1B?style=flat-square&logo=arxiv&logoColor=white" height="20" alt=""></a> <img src="https://img.shields.io/badge/Release-AC002-D97706?style=flat-square" height="20" alt=""> <img src="https://img.shields.io/badge/Python-3.10%2B-1D4ED8?style=flat-square&logo=python&logoColor=white" height="20" alt=""> <img src="https://img.shields.io/badge/License-MIT-15803D?style=flat-square" height="20" alt=""> <img src="https://img.shields.io/badge/Extensions-41_Registered-0F766E?style=flat-square" height="20" alt=""> <img src="https://img.shields.io/badge/Devices-SCP--Lab-6D28D9?style=flat-square" height="20" alt="">
   </p>
 
-  <!-- 论文 arXiv 链接上线及仓库转为 Public 后可取消注释：
-  <a href="https://arxiv.org/pdf/XXXX.XXXXX"><img src="https://img.shields.io/badge/Paper-A42C25?style=for-the-badge&logo=arxiv&logoColor=white" height="28" alt=""></a>
+  <!-- 仓库转为 Public 后可取消注释：
   <img src="https://img.shields.io/github/stars/biuboomc/Multivac-RSI?style=flat-square&logo=github" height="20" alt="">
   <img src="https://img.shields.io/github/issues/biuboomc/Multivac-RSI?style=flat-square" height="20" alt="">
   -->
   <p align="center" style="display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:8px;margin:6px 0 4px;">
-    <a href="https://biuboomc.github.io/multivac-rsi-site/"><img src="https://img.shields.io/badge/项目主页-0F172A?style=for-the-badge&logo=googlechrome&logoColor=FBBF24" height="28" alt=""></a> <a href="https://biuboomc.github.io/multivac-rsi-site/#showcase"><img src="https://img.shields.io/badge/实证案例-0F766E?style=for-the-badge&logo=chartdotjs&logoColor=white" height="28" alt=""></a> <a href="https://biuboomc.github.io/multivac-rsi-site/#blog"><img src="https://img.shields.io/badge/技术博客-1D4ED8?style=for-the-badge&logo=readthedocs&logoColor=white" height="28" alt=""></a> <a href="https://github.com/biuboomc/Multivac-RSI"><img src="https://img.shields.io/badge/Multivac--RSI-000000?style=for-the-badge&logo=github&logoColor=white" height="28" alt=""></a> <a href="README.md"><img src="https://img.shields.io/badge/English-README-B45309?style=for-the-badge" height="28" alt=""></a>
+    <a href="https://arxiv.org/pdf/2612.39353"><img src="https://img.shields.io/badge/Paper-A42C25?style=for-the-badge&logo=arxiv&logoColor=white" height="28" alt=""></a> <a href="https://biuboomc.github.io/multivac-rsi-site/"><img src="https://img.shields.io/badge/项目主页-0F172A?style=for-the-badge&logo=googlechrome&logoColor=FBBF24" height="28" alt=""></a> <a href="https://biuboomc.github.io/multivac-rsi-site/#showcase"><img src="https://img.shields.io/badge/实证案例-0F766E?style=for-the-badge&logo=chartdotjs&logoColor=white" height="28" alt=""></a> <a href="https://biuboomc.github.io/multivac-rsi-site/#blog"><img src="https://img.shields.io/badge/技术博客-1D4ED8?style=for-the-badge&logo=readthedocs&logoColor=white" height="28" alt=""></a> <a href="https://github.com/biuboomc/Multivac-RSI"><img src="https://img.shields.io/badge/Multivac--RSI-000000?style=for-the-badge&logo=github&logoColor=white" height="28" alt=""></a> <a href="README.md"><img src="https://img.shields.io/badge/English-README-B45309?style=for-the-badge" height="28" alt=""></a>
   </p>
 </div>
 
@@ -26,6 +25,7 @@
 - ✨ [快速开始](#快速开始)
 - 🔧 [生态与扩展 (41)](#生态与扩展)
 - 🗂️ [文档索引](#文档索引)
+- 🙏 [引用格式](#引用格式)
 - 🌻 [贡献与致谢](#贡献与致谢)
 
 ---
@@ -169,6 +169,24 @@ python3 -m multivac_rsi.runs
 - **扩展协议** —— [插件注册](docs/zh/REGISTRATIONS.md) · [适配器契约](docs/zh/ADAPTER_CONTRACT.md) · [任务包规范](docs/zh/TASK_PACKAGE.md) · [评测适配器](docs/zh/EVALUATION_ADAPTERS.md)
 - **运维治理** —— [Monitor 面板](docs/zh/MONITOR_CONSOLE.md) · [运行节点](docs/zh/RUN_NODES.md) · [存储与租约](docs/zh/STORAGE.md) · [访问策略](docs/zh/RUN_ACCESS_POLICY.md)
 - **状态披露** —— [版本说明](docs/zh/RELEASE_NOTES.md) · [已知问题](docs/zh/KNOWN_ISSUES.md) · [支持任务](docs/zh/SUPPORTED_TASKS.md) · [动态](docs/zh/NEWS.md) · [交付状态](docs/zh/DELIVERY_STATE.md) · [完整索引](docs/zh/README.md)
+
+---
+
+## 引用格式
+
+如果 Multivac-RSI 对你的研究或工程有所帮助，欢迎引用我们的论文（[PDF](https://arxiv.org/pdf/2612.39353) · [arXiv:2612.39353](https://arxiv.org/abs/2612.39353)）：
+
+```bibtex
+@misc{chen2026multivacrsi,
+  title={Multivac-RSI: Enabling General Recursive Self-Improvement with a Unified Loop and Gate},
+  author={Guanxu Chen and Qihao Lin and Jingyi Yang and Xiaoya Lu and Xuhao Hu and Bo Zhang and Xia Hu and Zhuan Shi and Jing Shao},
+  year={2026},
+  eprint={2612.39353},
+  archivePrefix={arXiv},
+  primaryClass={cs.AI},
+  url={https://arxiv.org/abs/2612.39353}
+}
+```
 
 ---
 
