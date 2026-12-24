@@ -192,7 +192,7 @@ python3 -m multivac_rsi.runs
 
 ## 贡献与致谢
 
-在源码目录执行 `pip install 'pytest>=8' && PYTHONPATH=src python3 -m pytest` 即可运行验证套件；核心架构不变量详见 [CONTRIBUTING.md](CONTRIBUTING.md)。感谢 RSIBench、PostTrainBench、Gödel Agent、AI4AI、Anthropic AAR、AISLE、OSWorld、WildClawBench、RoboCasa365、Harbor、EPFL Suite、ROADEF 2020/2026、MIPLIB、IEA Wind、GEPA、RSIHub、FlashRSI、SCP-Lab 及各集成社区的开源贡献。
+在源码目录执行 `pip install 'pytest>=8' && PYTHONPATH=src python3 -m pytest` 即可运行验证套件；核心架构不变量详见 [CONTRIBUTING.md](CONTRIBUTING.md)。感谢 [RSIBench](https://github.com/evolvent-ai/RSIBench-Data)、[PostTrainBench](https://github.com/aisa-group/PostTrainBench)、[Gödel Agent](https://github.com/Arvid-pku/Godel_Agent)、[AI4AI](https://github.com/FrontisAI/OpenRSI)、[Anthropic AAR](https://github.com/YuehHanChen/automated_alignment_researcher)、[AISLE](https://github.com/MasterAI-EAM/ai-scientists-last-exam)、[OSWorld](https://github.com/xlang-ai/OSWorld)、[WildClawBench](https://github.com/InternLM/WildClawBench)、[RoboCasa365](https://github.com/robocasa/robocasa)、[Harbor](https://github.com/harbor-framework/harbor)、[EPFL Suite](https://github.com/lsils/benchmarks)、[ROADEF 2020](https://github.com/rte-france/challenge-roadef-2020)/[2026](https://gitlab.com/Orange-OpenSource/network-optimization-tools/challenge-roadef-2026)、[MIPLIB](https://miplib.zib.de/)、[IEA Wind](https://github.com/IEAWindSystems/iea37-wflo-casestudies)、[GEPA](https://github.com/gepa-ai/gepa)、[RSIHub](https://github.com/simple-agent-lab/RSIHub)、[FlashRSI](https://github.com/RUC-NLPIR/FlashRSI)、[SCP-Lab](https://github.com/Sage-PhysicalAI/SCP-Lab) 及各集成社区的开源贡献。
 
 > *“数十年来，Multivac 协助人类设计飞船、规划航线，使人类得以抵达月球、火星与金星……但渐渐地，Multivac 学会了从更根本的层面回答更深邃的问题。”* —— 艾萨克·阿西莫夫，《最后的问题》（1956）
 
