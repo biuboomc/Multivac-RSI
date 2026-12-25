@@ -115,6 +115,8 @@ Across **36 formal runs (762 rounds, 1,017.9h)**, `Observe` takes only **4.5%** 
 | **Computer Use** | **OSWorld** *(Linux KVM desktop GUI)* & **WildClawBench** *(container workflows)* | **27B Weights** vs. **Harness** (`2L`) & KVM visual rollouts (`3L`) | **OSWorld**: `27B` weights `0% → 10%` (harness `0%`), `3L` KVM rollouts `0% → 20%` dev; **WildClawBench**: weights `0.149 → 0.178` (`+0.029`) |
 | **Robotics** | **RoboCasa365** *(3D household kitchen manipulation)* | Leased 3D sim demos + **Policy Weights** (`2L`) | 406 demos (77.7k frames) lift dev `4.2% → 12.5%` and sealed val & test to **`8.3%`** (vs. `0.0%` base test) |
 
+**Evaluation subsets:** To bound multi-round search and training costs, experiments evaluate fixed, split-isolated benchmark subsets — 12 qualification and 12 test instances on ROADEF 2026, 8 development and 8 reserved test cases on AISLE Color Safety, 4 chemical cases on AISLE Chemical pKa, 10- and 30-task category-balanced Ubuntu subsets on OSWorld (out of 369), 12 `atomic_seen` manipulation tasks across disjoint kitchen splits on RoboCasa365 (out of 365), 6 domain-balanced tasks (×5 repeats) on WildClawBench (out of 60), and an evolving 10→18-instance bank evaluated on 6 unseen test instances (×3 seeds) plus `n=100` (×5 seeds) on LABS.
+
 Full task metrics and split disclosures: [supported tasks](docs/SUPPORTED_TASKS.md) · [release notes](docs/RELEASE_NOTES.md).
 
 ---
