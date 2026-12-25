@@ -3,6 +3,8 @@
 Newest first. Moved here from the README on 2026-11-21.
 
 
+- **[2026/12/25]** **Multivac-RSI is open-sourced**: we publicly release **Multivac-RSI**, aiming to build a general-purpose recursive self-improvement platform for general tasks across general scenarios through an algorithmic **Unified Loop** and an environmental **Unified Gate** ([Paper PDF](https://arxiv.org/pdf/2612.39353) · [Project Page](https://biuboomc.github.io/multivac-rsi-site/)).
+
 - **[2026/11/20]** **AC002 is released**: the v0.2 development line — a little over nine hundred commits on top of
   AC001 — was consolidated and merged into `main`. `main` is fast-forwarded, no force push; the one commit `main` had
   that this line did not, AC001's release merge, is recorded as merged without changing the tree, because its tree is

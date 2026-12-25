@@ -1,14 +1,10 @@
 <div align="center">
-  <img src="docs/assets/readme/hero.svg" width="100%" alt="Multivac-RSI — Enabling general recursive self-improvement with a Unified Loop and Unified Gate.">
+  <img src="https://raw.githubusercontent.com/biuboomc/Multivac-RSI/main/docs/assets/readme/hero.svg" width="100%" alt="Multivac-RSI — Enabling general recursive self-improvement with a Unified Loop and Unified Gate.">
 
   <p align="center" style="display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:6px;margin:12px 0 8px;">
-    <a href="https://arxiv.org/abs/2612.39353"><img src="https://img.shields.io/badge/arXiv-2612.39353-B31B1B?style=flat-square&logo=arxiv&logoColor=white" height="20" alt=""></a> <img src="https://img.shields.io/badge/Release-AC002-D97706?style=flat-square" height="20" alt=""> <img src="https://img.shields.io/badge/Python-3.10%2B-1D4ED8?style=flat-square&logo=python&logoColor=white" height="20" alt=""> <img src="https://img.shields.io/badge/License-MIT-15803D?style=flat-square" height="20" alt=""> <img src="https://img.shields.io/badge/Extensions-41_Registered-0F766E?style=flat-square" height="20" alt=""> <img src="https://img.shields.io/badge/Devices-SCP--Lab-6D28D9?style=flat-square" height="20" alt="">
+    <a href="https://arxiv.org/abs/2612.39353"><img src="https://img.shields.io/badge/arXiv-2612.39353-B31B1B?style=flat-square&logo=arxiv&logoColor=white" height="20" alt=""></a> <img src="https://img.shields.io/badge/Release-AC002-D97706?style=flat-square" height="20" alt=""> <img src="https://img.shields.io/badge/Python-3.10%2B-1D4ED8?style=flat-square&logo=python&logoColor=white" height="20" alt=""> <img src="https://img.shields.io/badge/License-MIT-15803D?style=flat-square" height="20" alt=""> <img src="https://img.shields.io/badge/Extensions-41_Registered-0F766E?style=flat-square" height="20" alt=""> <img src="https://img.shields.io/badge/Devices-SCP--Lab-6D28D9?style=flat-square" height="20" alt=""> <a href="https://github.com/biuboomc/Multivac-RSI/stargazers"><img src="https://img.shields.io/github/stars/biuboomc/Multivac-RSI?style=flat-square&logo=github" height="20" alt=""></a> <a href="https://github.com/biuboomc/Multivac-RSI/issues"><img src="https://img.shields.io/github/issues/biuboomc/Multivac-RSI?style=flat-square" height="20" alt=""></a>
   </p>
 
-  <!-- Uncomment Stars / Issues badges once repository is set to Public:
-  <img src="https://img.shields.io/github/stars/biuboomc/Multivac-RSI?style=flat-square&logo=github" height="20" alt="">
-  <img src="https://img.shields.io/github/issues/biuboomc/Multivac-RSI?style=flat-square" height="20" alt="">
-  -->
   <p align="center" style="display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:8px;margin:6px 0 4px;">
     <a href="https://arxiv.org/pdf/2612.39353"><img src="https://img.shields.io/badge/Paper-A42C25?style=for-the-badge&logo=arxiv&logoColor=white" height="28" alt=""></a> <a href="https://biuboomc.github.io/multivac-rsi-site/"><img src="https://img.shields.io/badge/Project_Page-0F172A?style=for-the-badge&logo=googlechrome&logoColor=FBBF24" height="28" alt=""></a> <a href="https://biuboomc.github.io/multivac-rsi-site/#showcase"><img src="https://img.shields.io/badge/Showcase-0F766E?style=for-the-badge&logo=chartdotjs&logoColor=white" height="28" alt=""></a> <a href="https://biuboomc.github.io/multivac-rsi-site/#blog"><img src="https://img.shields.io/badge/Blog-1D4ED8?style=for-the-badge&logo=readthedocs&logoColor=white" height="28" alt=""></a> <a href="https://github.com/biuboomc/Multivac-RSI"><img src="https://img.shields.io/badge/Multivac--RSI-000000?style=for-the-badge&logo=github&logoColor=white" height="28" alt=""></a> <a href="README_zh.md"><img src="https://img.shields.io/badge/简体中文-README-B45309?style=for-the-badge" height="28" alt=""></a>
   </p>
@@ -33,7 +29,7 @@
 ## Introduction
 
 <p align="center">
-  <img src="docs/assets/readme/overview.png" width="100%" alt="">
+  <img src="https://raw.githubusercontent.com/biuboomc/Multivac-RSI/main/docs/assets/readme/overview.png" width="100%" alt="Multivac-RSI Architecture Overview">
 </p>
 
 *Evolve anything, connect any medium, experiment with any algorithm, and serve any purpose — all within one unified loop.*
@@ -45,7 +41,7 @@
 
 ## News
 
-*Upcoming release announcements and project updates will appear here.*
+- **[2026/12/25]** 🎉 We open-sourced **Multivac-RSI**, aiming to build a general-purpose recursive self-improvement platform for general tasks across general scenarios through an algorithmic **Unified Loop** and an environmental **Unified Gate** ([Paper PDF](https://arxiv.org/pdf/2612.39353) · [Project Page](https://biuboomc.github.io/multivac-rsi-site/)).
 
 ---
 
@@ -54,7 +50,7 @@
 ### I · Everything Is Configuration — Evolve anything, serve any purpose
 
 <p align="center">
-  <img src="docs/assets/readme/config.svg" width="100%" alt="">
+  <img src="https://raw.githubusercontent.com/biuboomc/Multivac-RSI/main/docs/assets/readme/config.svg" width="100%" alt="Everything Is Configuration">
 </p>
 
 Zero domain-specific heuristics live in the kernel. Swapping declarative contracts moves the exact same unified loop across **engineering**, **optimization**, **chemistry**, **computer use**, and **robotics** — *what you declare is enforced; what you leave open, the Agent explores*.
@@ -64,7 +60,7 @@ Zero domain-specific heuristics live in the kernel. Swapping declarative contrac
 ### II · One Unified Loop — Free agents, standalone algorithms, and algorithm libraries
 
 <p align="center">
-  <img src="docs/assets/readme/loop.svg" width="100%" alt="">
+  <img src="https://raw.githubusercontent.com/biuboomc/Multivac-RSI/main/docs/assets/readme/loop.svg" width="100%" alt="One Unified Loop">
 </p>
 
 Six programmable positions cleanly host three distinct abstraction tiers: custom **Free Agents** and recursive **`New-Loop`**s, standalone optimization algorithms such as **GEPA** (*Component*), and multi-method **algorithm libraries** (*Collections*) such as **`RSIHub`** (e.g. Hill Climb, ACE) and **`FlashRSI`** (e.g. OPRO). External coding agents can also delegate background runs via [`submit`, `status`, `fetch`](docs/INBOUND_ENTRY.md).
@@ -74,7 +70,7 @@ Six programmable positions cleanly host three distinct abstraction tiers: custom
 ### III · One Unified Gate — Connect any medium with leak-free verification
 
 <p align="center">
-  <img src="docs/assets/readme/gate.svg" width="100%" alt="">
+  <img src="https://raw.githubusercontent.com/biuboomc/Multivac-RSI/main/docs/assets/readme/gate.svg" width="100%" alt="One Unified Gate">
 </p>
 
 Agents never touch raw schedulers, held-out splits, or credentials. Standardized on **SCP-Lab** logical devices, the **Agent Gate** mediates **Managed** batch actions and **Leased** high-frequency environments while routing asymmetric multimodal observations and pinning immutable snapshots in the **Live Monitor, Audit Trail, and Artifact Store**.
@@ -84,13 +80,13 @@ Agents never touch raw schedulers, held-out splits, or credentials. Standardized
 ### IV · Loops Outside Loops — Meta-layers, co-evolution, and generations
 
 <p align="center">
-  <img src="docs/assets/readme/layers.svg" width="100%" alt="">
+  <img src="https://raw.githubusercontent.com/biuboomc/Multivac-RSI/main/docs/assets/readme/layers.svg" width="100%" alt="Multi-Layer RSI and Co-Evolution">
 </p>
 
 Self-similar loops stack **vertically** (`L2 → L1 → L0`, breaking deep plateaus by revising inner schedules, operators, and harnesses at round boundaries) and couple **horizontally** via the Evaluation Port to co-evolve solvers against synthesized test banks (`V₁ → V₂ → V₃`).
 
 <p align="center">
-  <img src="docs/assets/readme/generations.svg" width="100%" alt="">
+  <img src="https://raw.githubusercontent.com/biuboomc/Multivac-RSI/main/docs/assets/readme/generations.svg" width="100%" alt="Generational Weight and Policy Lineage">
 </p>
 
 Across **generations** (`G0 → G1 → G2`), agents and embodied policies collect traces or multimodal rollouts, update model weights on leased GPUs, and promote gate-verified checkpoints with auditable lineage.
@@ -101,7 +97,7 @@ Across **generations** (`G0 → G1 → G2`), agents and embodied policies collec
 
 <p align="center">
   <a href="https://biuboomc.github.io/multivac-rsi-site/#showcase">
-    <img src="docs/assets/readme/showcase_marquee.svg" width="100%" alt="">
+    <img src="https://raw.githubusercontent.com/biuboomc/Multivac-RSI/main/docs/assets/readme/showcase_marquee.svg" width="100%" alt="Multivac-RSI Live Empirical Showcase">
   </a>
 </p>
 
