@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="https://raw.githubusercontent.com/biuboomc/Multivac-RSI/main/docs/assets/readme/hero_zh.svg" width="100%" alt="Multivac-RSI — 以统一循环与统一门控赋能通用递归自我改进">
+  <img src="https://biuboomc.github.io/multivac-rsi-site/docs/assets/readme/hero_zh.svg" width="100%" alt="Multivac-RSI — 以统一循环与统一门控赋能通用递归自我改进">
 
   <p align="center" style="display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:6px;margin:12px 0 8px;">
     <a href="https://arxiv.org/abs/2612.39353"><img src="https://img.shields.io/badge/arXiv-2612.39353-B31B1B?style=flat-square&logo=arxiv&logoColor=white" height="20" alt=""></a> <img src="https://img.shields.io/badge/Release-AC002-D97706?style=flat-square" height="20" alt=""> <img src="https://img.shields.io/badge/Python-3.10%2B-1D4ED8?style=flat-square&logo=python&logoColor=white" height="20" alt=""> <img src="https://img.shields.io/badge/License-MIT-15803D?style=flat-square" height="20" alt=""> <img src="https://img.shields.io/badge/Extensions-41_Registered-0F766E?style=flat-square" height="20" alt=""> <img src="https://img.shields.io/badge/Devices-SCP--Lab-6D28D9?style=flat-square" height="20" alt=""> <a href="https://github.com/biuboomc/Multivac-RSI/stargazers"><img src="https://img.shields.io/github/stars/biuboomc/Multivac-RSI?style=flat-square&logo=github" height="20" alt=""></a> <a href="https://github.com/biuboomc/Multivac-RSI/issues"><img src="https://img.shields.io/github/issues/biuboomc/Multivac-RSI?style=flat-square" height="20" alt=""></a>
@@ -29,7 +29,7 @@
 ## 项目简介
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/biuboomc/Multivac-RSI/main/docs/assets/readme/overview.png" width="100%" alt="Multivac-RSI 总体架构">
+  <img src="https://biuboomc.github.io/multivac-rsi-site/docs/assets/readme/overview.png" width="100%" alt="Multivac-RSI 总体架构">
 </p>
 
 *进化任意对象、接入任意载体、实验任意算法、服务任意目标——尽在一个统一循环之中。*
@@ -50,7 +50,7 @@
 ### I · 万物皆配置 —— 进化任意对象，服务任意目标
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/biuboomc/Multivac-RSI/main/docs/assets/readme/config.svg" width="100%" alt="一切皆配置">
+  <img src="https://biuboomc.github.io/multivac-rsi-site/docs/assets/readme/config.svg" width="100%" alt="一切皆配置">
 </p>
 
 平台内核不含任何领域特定启发式。仅切换声明式配置契约，同一统一循环即可跨越**工程**、**优化**、**化学**、**计算机操控**与**机器人**五大领域 —— *配置所声明的，平台严格执行；配置所留白的，智能体自主探索*。
@@ -60,7 +60,7 @@
 ### II · 统一循环 —— 自由智能体、独立算法与算法库分层编排
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/biuboomc/Multivac-RSI/main/docs/assets/readme/loop.svg" width="100%" alt="统一循环">
+  <img src="https://biuboomc.github.io/multivac-rsi-site/docs/assets/readme/loop.svg" width="100%" alt="统一循环">
 </p>
 
 六个可编程槽位清晰承载三个不同层级的抽象：自定义 **Free Agent** 与递归嵌套 **`New-Loop`**、独立优化算法组件（如 **GEPA**，*Component*），以及多方法**算法库**（*Collections*，如包含 Hill Climb、ACE 等算法的 **`RSIHub`**，以及包含 OPRO 等算法的 **`FlashRSI`**）。外部编程智能体亦可通过 [`submit`、`status`、`fetch`](docs/zh/INBOUND_ENTRY.md) 异步委派进化任务。
@@ -70,7 +70,7 @@
 ### III · 统一门控 —— 接入任意载体与零泄漏验证
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/biuboomc/Multivac-RSI/main/docs/assets/readme/gate.svg" width="100%" alt="统一门控">
+  <img src="https://biuboomc.github.io/multivac-rsi-site/docs/assets/readme/gate.svg" width="100%" alt="统一门控">
 </p>
 
 智能体从不直接接触底层调度器、保留测试集或凭据。基于 **SCP-Lab** 逻辑设备协议，**统一门控**纳管 **Managed** 批处理动作与 **Leased** 高频直连环境，按非对称权限路由多模态观测，并将不可变快照全程关联至**实时监控、审计轨迹与产物仓库**。
@@ -80,13 +80,13 @@
 ### IV · 环外有环 —— 多层元监督、耦合共进化与跨代次谱系
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/biuboomc/Multivac-RSI/main/docs/assets/readme/layers.svg" width="100%" alt="多层元监督与耦合共进化">
+  <img src="https://biuboomc.github.io/multivac-rsi-site/docs/assets/readme/layers.svg" width="100%" alt="多层元监督与耦合共进化">
 </p>
 
 自相似循环向**纵向**叠加为多层元监督（`L2 → L1 → L0`，在轮次边界在线改写下层调度、算子与 Harness 以冲破长期平台期），向**横向**通过评测端口耦合为求解器与动态测试集（`V₁ → V₂ → V₃`）的协同进化。
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/biuboomc/Multivac-RSI/main/docs/assets/readme/generations.svg" width="100%" alt="跨代次权重与策略谱系">
+  <img src="https://biuboomc.github.io/multivac-rsi-site/docs/assets/readme/generations.svg" width="100%" alt="跨代次权重与策略谱系">
 </p>
 
 在**跨代次谱系**（`G0 → G1 → G2`）上，智能体与具身策略采集诊断轨迹或多模态交互序列，在租约 GPU 上更新模型权重，并将门控验证通过的检查点晋升为可溯源谱系。
@@ -97,7 +97,7 @@
 
 <p align="center">
   <a href="https://biuboomc.github.io/multivac-rsi-site/#showcase">
-    <img src="https://raw.githubusercontent.com/biuboomc/Multivac-RSI/main/docs/assets/readme/showcase_marquee_zh.svg" width="100%" alt="Multivac-RSI 实证亮点滑动展台">
+    <img src="https://biuboomc.github.io/multivac-rsi-site/docs/assets/readme/showcase_marquee_zh.svg" width="100%" alt="Multivac-RSI 实证亮点滑动展台">
   </a>
 </p>
 
