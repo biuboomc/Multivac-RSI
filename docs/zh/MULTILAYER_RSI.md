@@ -20,6 +20,14 @@ L0 运行（Agent：GPQA 造数据 → 训练 MiniCPM → 提交评测）
   是否归因由 Agent 自己判断。
 * hold 期间 L0 的网关拒绝开始新一轮（错误码 `layer_review`）；`eval.wait` 等观察操作照常。
 
+### 怎么判断 L2 的修改是否有效？
+
+在默认的 `accepted="base"` 配置下，假设 L2 改了 L1 的 `AGENTS.md`，下一轮 L0 的分数上升了。这个分数衡量的是 L0 的表现。默认开启的 `propagate_up` 还会把这次修改同步到 L2 及更高层的 harness。
+
+要单独检验 L1 改进 L0 的能力是否提高，可以在两组运行中都把 `propagate_up` 设为 `false`，从相同的 L0 harness 和历史记录出发，分别让修改前后的 L1 在相同预算下继续调整 L0。两组都让 L2 及更高层在后续各轮选择 `pass`，最后用新样例比较两组得到的 L0 harness。单条运行轨迹只能提供其中一组结果。
+
+[Multivac-RSI 第 5 节](https://arxiv.org/pdf/2612.39353#page=15) 区分了修改产物和修改生成产物的程序。[Wang 等人的综述第 6.3 节](https://wkqdzkd.github.io/Awesome-Reliable-Self-Evolving-Agents/Diving_into_Reliable_Self-Evolving_Agents_A_Survey.pdf#page=45) 讨论了这类比较需要控制哪些条件。
+
 ## 分层不是平台组件
 
 分层是 `multivac_rsi.loop_operations` 里的**一个注册算法对象**

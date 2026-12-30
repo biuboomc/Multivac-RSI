@@ -24,6 +24,14 @@ L0 run (Agent: GPQA data generation -> train MiniCPM -> submit evaluation)
 * During a hold, L0's gateway refuses requests to start a new round (error code `layer_review`);
   observation operations such as `eval.wait` proceed normally.
 
+### Did an L2 edit help?
+
+With the default `accepted="base"`, suppose L2 edits L1's `AGENTS.md` and the next L0 score goes up. That score belongs to L0. By default, `propagate_up` also changes the harness used by L2 and higher layers.
+
+To isolate the effect on L1, set `propagate_up` to `false` in both runs and start from the same L0 harness and history. Give the original and revised L1 the same budget to make further edits, have L2 and higher layers pass on subsequent rounds, and compare the resulting L0 harnesses on fresh cases. A single trajectory cannot supply both runs.
+
+This is the distinction between editing an artifact and editing the procedure that revises it ([Multivac-RSI, Section 5](https://arxiv.org/pdf/2612.39353#page=15)). [Wang et al., Section 6.3](https://wkqdzkd.github.io/Awesome-Reliable-Self-Evolving-Agents/Diving_into_Reliable_Self-Evolving_Agents_A_Survey.pdf#page=45) discuss the controls for this comparison.
+
 ## Layering Is Not a Platform Component
 
 Layering is **a registered algorithm object** in `multivac_rsi.loop_operations`
